@@ -5,7 +5,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,6 +29,7 @@ import com.planet.evolution.model.Memory;
 import com.planet.evolution.model.Player;
 import com.planet.evolution.model.Region;
 import com.planet.evolution.service.ChatRoomService;
+import com.planet.evolution.service.ClockService;
 import com.planet.evolution.service.PlayerService;
 import com.planet.evolution.simulation.EventType;
 import com.planet.evolution.simulation.EvolutionEngine;
@@ -41,6 +46,10 @@ import com.planet.evolution.ws.WorldBroadcaster;
 @RestController
 @RequestMapping("/api")
 public class ChatController {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+    private static final Pattern SPEED_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:(?:速度|倍速|调速)\\s*(\\d{1,3})\\s*(?:x|X|倍|倍速)?|(\\d{1,3})\\s*(?:x|X|倍|倍速))$");
 
     /** 没有 sessionId / 找不到玩家时，退回的默认玩家文明 id（兼容旧调用）。 */
     private static final long PLAYER_CIV_ID = 1L;
@@ -155,6 +164,8 @@ public class ChatController {
     private ChatRoomService chatRoomService;
     @Autowired(required = false)
     private WorldBroadcaster broadcaster;
+    @Autowired(required = false)
+    private ClockService clockService;
 
     /** 显式注入多人聊天服务（测试用）。 */
     public void setChatRoomService(ChatRoomService chatRoomService) {
@@ -164,6 +175,11 @@ public class ChatController {
     /** 显式注入 WebSocket 广播器（测试用）。 */
     public void setBroadcaster(WorldBroadcaster broadcaster) {
         this.broadcaster = broadcaster;
+    }
+
+    /** 显式注入时钟服务（测试用）。 */
+    public void setClockService(ClockService clockService) {
+        this.clockService = clockService;
     }
 
     /** 兼容旧直接构造调用（复用引擎自带锁，若引擎为空则新建）。 */
@@ -245,8 +261,14 @@ public class ChatController {
      * </ol>
      */
     private CommandResult executeCommand(String text, String sessionId) {
-        // ---------- 第 1 段：持读锁，认出玩家并拼 prompt ----------
-        String prompt;
+        // ---------- 第 0 段：本地确定性快速通道（零 LLM 调用） ----------
+        CommandResult fastResult = tryFastPath(text, sessionId);
+        if (fastResult != null) {
+            return fastResult;
+        }
+
+        // ---------- 第 1 段：持读锁，认出玩家并拼动态世界状态 ----------
+        String userPrompt;
         try {
             if (!acquireCommandReadLock()) {
                 return busyResult();
@@ -263,13 +285,14 @@ public class ChatController {
             if (aiNarrator == null) {
                 return new CommandResult(null, "AI 未启用，无法翻译指令");
             }
-            prompt = buildPrompt(text, player);
+            userPrompt = buildUserStatePrompt(text, player);
         } finally {
             stateLock.unlockRead();
         }
 
-        // ---------- 第 2 段：不持锁，调 AI 并解析 ----------
-        String reply = aiNarrator.narrate(prompt);
+        // ---------- 第 2 段：不持锁，走 SMART 模型 + JSON 模式调用 AI 并解析 ----------
+        String reply = aiNarrator.narrate(COMMAND_SYSTEM_PROMPT, userPrompt,
+                AiNarrator.ModelTier.SMART, true);
         if (reply == null) {
             return new CommandResult(null, "AI 未返回结果（可能未配置 API Key 或调用失败）");
         }
@@ -278,7 +301,6 @@ public class ChatController {
         try {
             cmd = parseCommand(reply);
         } catch (Exception e) {
-            // 本地小模型（如 qwen2.5:3b）经常不按 JSON 输出：把 AI 原文透给前端，才看得出它到底说了什么
             return new CommandResult(null, "指令失败：AI 说了：" + previewAiReply(reply));
         }
 
@@ -296,6 +318,67 @@ public class ChatController {
         } finally {
             stateLock.unlockWrite();
         }
+    }
+
+    /**
+     * 确定性本地指令快速通道（命中时直接执行，零 LLM 调用）：
+     * 暂停/恢复、倍速调节、待回应外交同意/拒绝、查看状态。
+     */
+    private CommandResult tryFastPath(String rawText, String sessionId) {
+        String trimmed = rawText.trim();
+        String compact = trimmed.replaceAll("[。！!.,，]", "").trim();
+
+        if (clockService != null) {
+            if ("暂停".equals(compact) || "暂停时间".equals(compact)) {
+                clockService.pause();
+                return new CommandResult("时间已暂停。", null);
+            }
+            if ("恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact)) {
+                clockService.resume();
+                return new CommandResult("时间已恢复。", null);
+            }
+            Matcher speedMatcher = SPEED_FAST_PATH_PATTERN.matcher(compact);
+            if (speedMatcher.matches()) {
+                String num = speedMatcher.group(1) != null ? speedMatcher.group(1) : speedMatcher.group(2);
+                int parsed = Integer.parseInt(num);
+                int applied = clockService.setSpeed(Math.max(1, Math.min(100, parsed)));
+                return new CommandResult("速度已设为 " + applied + "×。", null);
+            }
+        }
+
+        if ("状态".equals(compact) || "查看状态".equals(compact) || "我的状态".equals(compact)) {
+            return stateLock.withReadLock(() -> {
+                Civilization player = playerCivilization(sessionId);
+                if (player == null) {
+                    return new CommandResult(null, NO_CIV_MESSAGE);
+                }
+                String summary = String.format(
+                        "【%s】第 %d 年 · %s | 人口 %d | 科技 %d | 领土 %d 块 | 四柱 科技%d/民生%d/资源%d/军力%d",
+                        player.getName(), world.getYear(), player.currentEra(),
+                        player.getPopulation(), player.getTechLevel(), player.getTerritory().size(),
+                        player.getScience(), player.getWelfare(), player.getResource(), player.getMilitary());
+                return new CommandResult(summary, null);
+            });
+        }
+
+        if (engine != null && ("同意".equals(compact) || "接受".equals(compact)
+                || "拒绝".equals(compact) || "不同意".equals(compact))) {
+            boolean accept = "同意".equals(compact) || "接受".equals(compact);
+            return stateLock.withWriteLock(() -> {
+                Civilization player = playerCivilization(sessionId);
+                if (player == null) {
+                    return null;
+                }
+                if (engine.getPendingDiplomacy((int) player.getId()) == null) {
+                    return null;
+                }
+                List<CombatEvent> combatEvents = new ArrayList<>();
+                String result = doDiplomacy(player, accept ? STANCE_AGREE : STANCE_REJECT,
+                        accept ? "同意" : "拒绝", combatEvents);
+                return new CommandResult(result, null, combatEvents, engine.consumeChaosChange());
+            });
+        }
+        return null;
     }
 
     /** 把 AI 回复解析成结构化指令；纯计算、不碰世界，调用时不需要持锁。 */
@@ -1706,156 +1789,62 @@ public class ChatController {
                 : flat.substring(0, AI_REPLY_PREVIEW_CHARS) + "…";
     }
 
-    /** 容忍模型带 markdown 代码块或前后废话：截取第一个 { 到最后一个 }。 */
+    /** 容忍模型带 markdown 代码块或前后说明文字：复用 {@link AiNarrator#extractJson(String)} 提取 JSON。 */
     private JsonNode parseJson(String reply) throws Exception {
-        int start = reply.indexOf('{');
-        System.out.println("=== AI REPLY ===");
-        System.out.println(reply);
-        int end = reply.lastIndexOf('}');
-        if (start < 0 || end <= start) {
+        log.debug("AI raw reply: {}", reply);
+        String json = AiNarrator.extractJson(reply);
+        if (json == null) {
             throw new IllegalArgumentException("没有找到 JSON 对象");
-        }
-        String json = reply.substring(start, end + 1);
-        // 如果 JSON 不完整（缺少尾部），尝试在最后一个逗号处补齐 "]}"
-        if (!json.endsWith("]") && !json.endsWith("}")) {
-            int lastComma = json.lastIndexOf(',');
-            if (lastComma > start) {
-                json = json.substring(0, lastComma + 1) + "]";
-            }
         }
         return objectMapper.readTree(json);
     }
 
-    /** 构造交给 AI 的翻译 prompt：玩家原话 + 完整世界状态，让模型按意图挑出文明 id。 */
-    private String buildPrompt(String text, Civilization player) {
+    /** 静态系统指令（与动态世界状态分离，便于供应商 Prompt Cache 命中）。 */
+    private static final String COMMAND_SYSTEM_PROMPT = """
+            你是星球演化模拟器的指令翻译器。把玩家一句话翻译成单个 JSON 对象，只输出 JSON，不要解释或代码块。
+            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
+            规则：
+            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(世界科技>=7000)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/free(其他一切默认动作，绝不输出unknown)。
+            2. scope: ALL/STRONGEST/WEAKEST/NEIGHBOR/SELF/ONE/UNKNOWN；禁止输出文明id列表；仅 scope=ONE 时填 target。
+            3. research 必须带具体中文科技名（优先使用「可研究」列表），只说「研究」没带名字归为 list_research。
+            4. diplomacy 的 stance 仅填 agree/reject/war。
+            5. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
+            6. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
+            7. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
+            """;
+
+    /** 动态用户消息：压缩后的当前世界与玩家状态快照。 */
+    private String buildUserStatePrompt(String text, Civilization player) {
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是星球演化模拟器里的指令翻译器。把玩家的一句话翻译成 JSON，只输出 JSON，不要解释，不要代码块。\n")
-                .append("格式：{\"action\":\"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|free\",\"scope\":\"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN\",\"target\":\"具体名字（仅 scope=ONE 时填）\",\"reply\":\"回答内容（仅 action=ask 时填）\",\"stance\":\"agree|reject|war（仅 action=diplomacy 时填）\",\"failed\":false,\"reason\":\"仅 free 且做不到时填\",\"narrative\":\"仅 free 成功时填\",\"effects\":{\"tech\":0,\"population\":0,\"food\":0,\"resources\":0},\"newRegions\":[],\"event\":\"仅 free 成功时填\",\"pillars\":{\"science\":0,\"welfare\":0,\"resource\":0,\"military\":0},\"raw\":\"玩家原话\"}\n")
-                .append("action：ask=玩家在问问题，你在 reply 里直接回答；attack=出兵攻打某文明；nuke=核打击某文明；expand=占领相邻无主区域；develop_tech=发展科技；research=研究科技树上的某个科技；list_research=查看当前能研究什么；free=玩家在做其他任何事（默认动作，绝不能输出 unknown）。\n")
-                .append("scope 怎么填——AI 只输出范围标签，不再输出 id 列表，id 由后端展开：\n")
-                .append("- ALL = 全世界/所有人/所有文明/全部（expand 时指所有能连到的无主区域）\n")
-                .append("- STRONGEST = 最强的/最厉害的/最大的\n")
-                .append("- WEAKEST = 最弱的/最小的\n")
-                .append("- NEIGHBOR = 旁边的/隔壁的/邻居\n")
-                .append("- ONE = 指定了具体名字，名字填在 target\n")
-                .append("- SELF = expand 和 develop_tech 用\n")
-                .append("- UNKNOWN = 看不懂\n")
-                .append("- 绝对不要输出文明 id 列表\n\n")
-                .append("target 怎么填——仅在 scope=ONE 时填，是具体的文明名字或区域名：\n")
-                .append("- attack 和 nuke 的 ONE：按名字找文明，target 填文明名\n")
-                .append("- expand 的 ALL：玩家说「占领全世界」「占领所有无主区域」「占满」「都占了」→ scope=ALL，target 留空，后端会把所有和领土连得上的无主区域一次占完\n")
-                .append("- expand 的 ONE：玩家指定了区域名（比如「占领中亚」「往南亚扩张」），target 填那个区域名\n")
-                .append("- expand 的 SELF：玩家只说「扩张」「占一块地」没指定区域名，target 留空\n")
-                .append("- develop_tech 的 SELF：表示作用于自己，target 留空\n\n")
-                .append("research / list_research 怎么用（科技树）——先分清「点名研究某个科技」和「问能研究什么」：\n")
-                .append("- list_research（看清单）：玩家在问「能研究什么」，触发词例如「有什么能研究」「能研究什么」「可研究列表」「研究选项」「我现在能研究啥」「科技树还有什么」「有哪些科技能研究」「能研究的都有啥」「看看能研究什么」，以及任何「问可研究科技」的说法 → action=list_research，scope=SELF，target 留空，reply 留空\n")
-                .append("- research（点名研究）：玩家指定了具体科技名，触发词例如「研究青铜武器」「研发火药」「点核弹科技」「把激光武器搞出来」→ action=research，scope=ONE，target 填科技的中文名（只填名字，不要带「研究」「研发」「点」「科技」这些字）\n")
-                .append("- 关键判断：research 必须带具体科技名。玩家只说了「研究」「研发」却没带科技名（比如「研究」「研究一下」）→ 不要当成 research，当成 list_research\n")
-                .append("- 例外：问可研究科技的句子即使带疑问词（有什么 / 什么 / 哪些 / 能……吗），也一律用 list_research，不要用 ask、也不要用 research\n")
-                .append("- research 的 target 必须照抄下面「可研究」里给出的科技名，绝对不要编造名字；玩家想要的科技不在里面时，仍旧输出 action=research 和玩家说的名字，后端会给出提示\n")
-                .append("- list_research 只是查看清单，pillars 四根柱子全给 0\n\n")
-                .append("diplomacy（回应外交）——只在「世界状态」里出现「待回应的外交」时才可能用到：\n")
-                .append("- 玩家在回应那条外交时（同意 / 接受 / 答应 / 拒绝 / 不 / 开战 / 宣战）→ action=diplomacy\n")
-                .append("- stance 只填 agree（同意 / 接受 / 答应）、reject（拒绝 / 不）、war（开战 / 宣战）三者之一\n")
-                .append("- 针对哪条外交、对方是谁，全由后端取「最近一条」决定，你只填 stance，scope 留空或 UNKNOWN、target 留空\n")
-                .append("- 世界状态里没有「待回应的外交」时不要输出 diplomacy\n\n")
-                .append("action：attack=出兵攻打某文明；nuke=核打击某文明；expand=占领相邻无主区域；develop_tech=发展科技；research=研究某个科技；list_research=查看可研究的科技；diplomacy=回应最近一条待处理的外交；free=其他一切情况（默认，绝不能输出 unknown）。\n")
-                .append("scope 列出的含义：ALL=全世界，STRONGEST=最强的，WEAKEST=最弱的，NEIGHBOR=旁边的/邻居，ONE=指定名字，SELF=自己，UNKNOWN=看不懂。\n")
-                .append("- 绝对不要输出文明 id 列表；AI 只负责输出 scope 和 target（当 scope=ONE 时），后端由 expandScope 展开具体 id。\n\n")
-                .append("- attack 只能打与玩家接壤的文明；nuke 需要世界总科技 ≥ 7000\n\n")
-                .append("自由行动（free）——动作判断的铁律：\n")
-                .append("- 只有下面这几种「明确指令」才用固定动作：\n")
-                .append("  · 「打 / 进攻 / 攻击 XX」→ attack\n")
-                .append("  · 「核弹 / 核平 XX」→ nuke\n")
-                .append("  · 「占领 / 扩张 XX」→ expand\n")
-                .append("  · 「研究 XX」→ research（只带科技名时）\n")
-                .append("  · 明确提问（带 吗 / 呢 / 怎么 / 为什么 / 谁 / 什么）→ ask\n")
-                .append("- 其他任何情况，一律 action=free。free 是默认选项，不是例外；绝不要返回 unknown，也不要硬套成 expand。\n")
-                .append("free 怎么判断能不能做——先查这张能力门槛表（检查玩家是否已解锁对应科技树节点）：\n")
-                .append("  星际航行/月球基地/殖民火星 → 需要解锁「火箭」（太空分支）\n")
-                .append("  卫星/空间站 → 需要解锁「卫星」（太空分支）\n")
-                .append("  核弹/核武器/核打击 → 需要解锁「核弹」（军事分支）\n")
-                .append("  火箭/飞出地球/登月 → 需要解锁「火箭」（太空分支）\n")
-                .append("  电力/发电/汽车/内燃机 → 需要解锁「自动化」（经济分支）\n")
-                .append("  蒸汽机/铁路/火车 → 需要解锁「铁路」（经济分支）\n")
-                .append("  火药/大航海/远洋/印刷 → 需要解锁「指南针」（太空分支）\n")
-                .append("  冶金/钢铁/城市/长城/铸剑 → 需要解锁「工厂」（经济分支）\n")
-                .append("  农业/灌溉 → 需要解锁「农业改良」（经济分支）\n")
-                .append("  文字/房屋/车轮 → 需要解锁「哲学」（社会分支）\n")
-                .append("  其他行动不受科技门槛限制，可以直接尝试。\n")
-                .append("  效果必须符合当前时代：石器时代没有火箭节点，飞不出地球。\n")
-                .append("  · 这张表只作参考，最终以后端判定为准：后端会检查玩家的已解锁科技列表，")
-                .append("已解锁节点一定放行、未解锁一定失败，所以你不用担心判断错误。\n")
-                .append("free 的两种输出：\n")
-                .append("  1) 科技不够（做不到）→ {\"action\":\"free\",\"failed\":true,\"reason\":\"你的文明还没掌握XX技术（需要科技 N，当前 M）\"}\n")
-                .append("  2) 科技够（做得到）→ {\"action\":\"free\",\"failed\":false,\"narrative\":\"一两句话描述发生了什么\",\"effects\":{\"tech\":0,\"population\":0,\"food\":0,\"resources\":0},\"newRegions\":[],\"event\":\"事件描述\"}\n")
-                .append("- 效果必须有代价，不能凭空增加东西：造东西消耗资源和人口，发明消耗资源，探索消耗资源和食物。\n")
-                .append("- effects：tech / population 作用在玩家文明，food / resources 作用在世界；不需要的项写 0，可以为负。\n")
-                .append("- 数值上限（超出自动截断）：tech 单次 ±5000；population 单次 ±1000000；food / resources 单次 ±5000000。\n")
-                .append("- newRegions：只有真的开辟了新地盘才填（例如「飞出地球」→ [\"近地轨道\",\"月球\"]），否则留空数组 []。\n")
-                .append("- 明确告诉 AI：玩家说什么就用合理的代价和结果回应。不要拒绝，不要说「做不到」（只有科技不够时用 failed+reason 说明原因）。\n")
-                .append("- free 例子：\n")
-                .append("  · 石器时代说「飞出地球」→ {\"action\":\"free\",\"failed\":true,\"reason\":\"你的文明还没解锁【火箭】（需要先研究对应的科技），这件事暂时做不到。\"}\n")
-                .append("  · 点了火箭科技后说「飞出地球」→ {\"action\":\"free\",\"failed\":false,\"narrative\":\"你的火箭冲出大气层，人类第一次进入太空。\",\"effects\":{\"tech\":500,\"population\":0,\"food\":0,\"resources\":-500000},\"newRegions\":[\"近地轨道\",\"月球\"],\"event\":\"发射火箭，挺进太空\"}\n")
-                .append("  · 「建长城」（需要工厂节点）→ 成功，effects.population=-50000，effects.resources=-200000，event:\"建造了长城\"\n")
-                .append("  · 「发明文字」（需要哲学节点）→ 成功，effects.tech=100，event:\"发明了文字\"\n")
-                .append("  · 「教猴子用火」→ 自己编一个合理结果\n")
-                .append("  · 「和文明-3 联姻」→ 自己编一个合理结果\n\n")
-                .append("pillars 怎么填——玩家王国有四根柱子（参考《王权》），每根 0~100，初始都是 50。\n")
-                .append("你要顺手判断「这条指令会让哪几根柱子怎么动」，填在 pillars 里，四个字段都要给：\n")
-                .append("- 发展科技（develop_tech）→ science 加、welfare 减、resource 减\n")
-                .append("- 研究科技（research）→ science 加、welfare 减、resource 减；查看清单（list_research）→ 全 0\n")
-                .append("- 打仗 / 核弹（attack、nuke）→ military 减、resource 减、welfare 减\n")
-                .append("- 扩张 / 占领（expand）→ military 加、resource 减\n")
-                .append("- 休养生息、休整、安抚民心这类主动休整指令 → welfare 加、resource 减\n")
-                .append("- 每个字段的取值必须在 -10 到 +10 之间（含），按这条指令的力度给，别都给 +10\n")
-                .append("- 每根柱子都往上或往下推一点，不要四根全 0；力度小就给 ±1~±3\n")
-                .append("- action=ask（玩家只是在问问题）时四根柱子全给 0：问问题不算治国动作\n")
-                .append("- 自由行动（action=free）按玩家行动的力度给四柱变化（-10~+10），拿不准就全给 0\n")
-                .append("- pillars 只影响玩家自己的王国，和世界总科技、文明人口不是一回事，不要混\n\n")
-                .append("action=ask：玩家在问问题、而不是下命令时用它，回答写在 reply 字段里：\n")
-                .append("- 问情况 / 问建议 / 问会发生什么（「现在世界怎么样」「哪个文明最强」「我该怎么办」「打他会不会赢」）→ action=ask，reply 里直接写出给玩家的回答\n")
-                .append("- 疑问词（吗 / 呢 / 怎么 / 为什么 / 哪 / 谁 / 什么 / 会不会 / 怎么样）→ 大概率是 ask；唯一例外是「问可研究科技」（有什么能研究 / 能研究什么 / 可研究列表 / 研究选项）→ 那是 list_research，不是 ask\n")
-                .append("- 动词开头、祈使句（打 / 核 / 占 / 发展 / 研究 / 灭了 / 扩张）→ 大概率是命令，按 scope/target 格式输出\n")
-                .append("- 上面这些明确动作之外的一切情况一律 action=free（玩家说什么都能尝试），绝不输出 unknown，也不要硬套成 expand\n")
-                .append("- ask 的 reply 用中文写给人看，可以引用上面的世界状态；不要在 reply 里再嵌 JSON，也不要解释格式；ask 时 scope/target 留空或 UNKNOWN 即可，后端不会执行任何动作\n")
-                .append("- 所有统计类问题（还剩几个文明、总人口多少、世界总科技多少）直接用世界状态里给出的数字回答，不要自己数、不要估算\n\n");
-        prompt.append("世界状态：\n");
-        prompt.append("- 年份：").append(world.getYear()).append('\n');
-        prompt.append("- 玩家（下指令的人）：id=").append(player.getId())
-                .append("，名称=").append(player.getName())
-                .append("，人口=").append(player.getPopulation())
-                .append("，科技=").append(player.getTechLevel()).append('\n');
-        prompt.append("- 玩家王国四柱（0~100，贴近 0 或 100 都会崩溃，越靠近两端越危险）：science=")
-                .append(player.getScience()).append("，welfare=").append(player.getWelfare())
-                .append("，resource=").append(player.getResource())
-                .append("，military=").append(player.getMilitary()).append('\n');
-        prompt.append("- 玩家领土：").append(describeRegions(player.getTerritory())).append('\n');
-        prompt.append("- 可扩张的相邻无主区域：").append(describeExpandable(player)).append('\n');
-        prompt.append("- 玩家科技树：已解锁 ").append(player.getUnlockedTechs().size()).append(" 项")
+        prompt.append("年份=").append(world.getYear())
+                .append(" | 世界科技=").append(worldTech())
+                .append(" | 存活他国=").append(aliveCivCountExcludingPlayer(player))
+                .append(" | 世界人口=").append(totalPopulation()).append('\n');
+        prompt.append("玩家: id=").append(player.getId())
+                .append(", 名=").append(player.getName())
+                .append(", 人口=").append(player.getPopulation())
+                .append(", 科技=").append(player.getTechLevel())
+                .append(", 四柱=").append(player.getScience()).append('/')
+                .append(player.getWelfare()).append('/')
+                .append(player.getResource()).append('/')
+                .append(player.getMilitary()).append('\n');
+        prompt.append("领土: ").append(describeRegions(player.getTerritory())).append('\n');
+        prompt.append("可扩张: ").append(describeExpandable(player)).append('\n');
+        prompt.append("已解锁科技: ").append(player.getUnlockedTechs().size())
                 .append(player.getUnlockedTechs().isEmpty() ? "" : describeUnlockedTechs(player)).append('\n');
-        prompt.append("- 玩家五种资源点：").append(TechTree.costText(player.pointMap()))
-                .append("（解锁科技按类型扣点：军事节点吃军事点、社会节点吃文化点、太空节点吃科学点、"
-                        + "经济节点吃工业/农业点；花不起后端会提示「资源点不够」）\n");
-        prompt.append("- 玩家可研究（research 的 target 只能用这些名字）：")
-                .append(describeAvailableResearch(player)).append('\n');
-        prompt.append("- 世界总科技：").append(worldTech())
-                .append("（核子时代门槛 ").append(NUKE_TECH_REQUIRED).append("）\n");
-        prompt.append("- 存活文明总数：").append(aliveCivCountExcludingPlayer(player))
-                .append("（不含玩家，人口>0）\n");
-        prompt.append("- 世界总人口：").append(totalPopulation()).append('\n');
-        // 待回应的外交：让 AI 知道玩家可能在回应它（有才写，没有就不占上下文）
+        prompt.append("资源点: ").append(TechTree.costText(player.pointMap())).append('\n');
+        prompt.append("可研究: ").append(describeAvailableResearch(player)).append('\n');
         if (engine != null) {
             EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy((int) player.getId());
             if (pending != null) {
-                prompt.append("- 待回应的外交：").append(pending.civName())
-                        .append("（id=").append(pending.civId()).append("）").append(pending.actionLabel())
-                        .append("，事件：").append(pending.message()).append('\n');
+                prompt.append("待回应外交: ").append(pending.civName())
+                        .append("(id=").append(pending.civId()).append(") ")
+                        .append(pending.actionLabel()).append(" — ").append(pending.message()).append('\n');
             }
         }
-        prompt.append("- 存活文明：\n").append(describeCivs(player));
-        prompt.append("- 最近事件（最新在前）：\n").append(describeRecentEvents());
-        prompt.append('\n').append("玩家原话：").append(text);
+        prompt.append("存活文明:\n").append(describeCivs(player));
+        prompt.append("最近事件:\n").append(describeRecentEvents());
+        prompt.append("\n玩家指令: ").append(text);
         return prompt.toString();
     }
 

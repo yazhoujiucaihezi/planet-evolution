@@ -1617,6 +1617,12 @@ li.event .empty { color: var(--civ-muted); }
   font-size: 12.5px;
 }
 .form-row input, .form-row select { width: 100%; padding: 7px 10px; }
+.ai-key-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.ai-key-row input { flex: 1 1 auto; min-width: 0; }
+.ai-key-row button { flex: 0 0 auto; padding: 6px 9px; font-size: 11.5px; }
+.ai-key-hint { font-size: 11.5px; color: var(--civ-muted); font-variant-numeric: tabular-nums; }
+.ai-status-ok { color: #7be399 !important; }
+.ai-status-err { color: #ff9c96 !important; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .era-picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
 .gameover-title { font-family: var(--font-display); font-size: 26px; color: var(--gold-bright); margin: 0 0 12px; }

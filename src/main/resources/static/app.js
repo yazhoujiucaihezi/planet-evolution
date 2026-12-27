@@ -189,36 +189,118 @@ function openChoiceModal(title, message, choices) {
   });
 }
 
-// ==================== AI 模型设置模态框（Phase 2 预留壳） ====================
+// ==================== AI 模型设置模态框（对接 /api/ai/*） ====================
 
-const AI_PROVIDER_PRESETS = {
-  deepseek: { baseUrl: 'https://api.deepseek.com/v1', fast: 'deepseek-chat', smart: 'deepseek-reasoner' },
-  minimax: { baseUrl: 'https://api.minimax.chat/v1', fast: 'MiniMax-M2.5', smart: 'MiniMax-M2.5' },
-  siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', fast: 'Qwen/Qwen2.5-7B-Instruct', smart: 'deepseek-ai/DeepSeek-V3' },
-  openai: { baseUrl: 'https://api.openai.com/v1', fast: 'gpt-4o-mini', smart: 'gpt-4o' },
-  ollama: { baseUrl: 'http://localhost:11434/v1', fast: 'qwen2.5:7b', smart: 'qwen2.5:14b' },
-};
+const DEFAULT_AI_PROVIDERS = [
+  { id: 'deepseek', label: 'DeepSeek', defaultBaseUrl: 'https://api.deepseek.com/v1', defaultFastModel: 'deepseek-chat', defaultSmartModel: 'deepseek-reasoner', requiresKey: true },
+  { id: 'minimax', label: 'MiniMax', defaultBaseUrl: 'https://api.minimax.chat/v1', defaultFastModel: 'MiniMax-M2.5', defaultSmartModel: 'MiniMax-M2.5', requiresKey: true },
+  { id: 'siliconflow', label: 'SiliconFlow', defaultBaseUrl: 'https://api.siliconflow.cn/v1', defaultFastModel: 'Qwen/Qwen2.5-7B-Instruct', defaultSmartModel: 'Qwen/Qwen2.5-72B-Instruct', requiresKey: true },
+  { id: 'openai', label: 'OpenAI / Custom', defaultBaseUrl: 'https://api.openai.com/v1', defaultFastModel: 'gpt-4o-mini', defaultSmartModel: 'gpt-4o', requiresKey: true },
+  { id: 'ollama', label: 'Ollama (本地)', defaultBaseUrl: 'http://127.0.0.1:11434/v1', defaultFastModel: 'qwen2.5:7b', defaultSmartModel: 'qwen2.5:14b', requiresKey: false },
+];
 
-function loadAiSettingsToForm() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem('planet_ai_settings') || '{}') || {}; } catch (e) { saved = {}; }
-  const provider = saved.provider || 'deepseek';
-  const preset = AI_PROVIDER_PRESETS[provider] || AI_PROVIDER_PRESETS.deepseek;
-  $('aiProvider').value = provider;
-  $('aiFastModel').value = saved.fastModel || preset.fast;
-  $('aiSmartModel').value = saved.smartModel || preset.smart;
-  $('aiBaseUrl').value = saved.baseUrl || preset.baseUrl;
-  $('aiApiKey').value = saved.apiKey || '';
+let aiProvidersCatalog = DEFAULT_AI_PROVIDERS.slice();
+let aiLastSettings = null;
+
+function setAiStatusText(message, kind) {
+  const el = $('aiSettingsStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.classList.remove('ai-status-ok', 'ai-status-err');
+  if (kind === 'ok') el.classList.add('ai-status-ok');
+  else if (kind === 'err') el.classList.add('ai-status-err');
 }
 
-function openAiSettingsModal() {
-  loadAiSettingsToForm();
-  $('aiSettingsStatus').textContent = '配置将保存在浏览器本地，Phase 2 接通后端接口后自动生效。';
+function populateAiProviderSelect(providers, selectedId) {
+  const sel = $('aiProvider');
+  if (!sel) return;
+  const list = Array.isArray(providers) && providers.length > 0 ? providers : DEFAULT_AI_PROVIDERS;
+  aiProvidersCatalog = list;
+  sel.textContent = '';
+  for (const p of list) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label || p.id;
+    sel.appendChild(opt);
+  }
+  if (selectedId && list.some((p) => p.id === selectedId)) {
+    sel.value = selectedId;
+  }
+}
+
+function updateAiKeyHints(settings) {
+  const hint = $('aiKeyHint');
+  const clearBtn = $('aiClearKey');
+  const keyInput = $('aiApiKey');
+  const providerObj = aiProvidersCatalog.find((p) => p.id === $('aiProvider').value);
+  const requiresKey = providerObj ? providerObj.requiresKey !== false : true;
+  const hasKey = Boolean(settings && settings.hasApiKey);
+  const masked = (settings && settings.apiKeyMasked) || '';
+
+  if (clearBtn) clearBtn.hidden = !hasKey;
+  if (keyInput) {
+    keyInput.value = '';
+    if (hasKey) {
+      keyInput.placeholder = `已配置 ${masked || '***'}，留空保持不变`;
+    } else if (!requiresKey) {
+      keyInput.placeholder = '本地模型无需 API Key（可留空）';
+    } else {
+      keyInput.placeholder = '输入 API Key';
+    }
+  }
+  if (hint) {
+    if (hasKey) hint.textContent = `已配置 ${masked || '***'}，留空保持不变`;
+    else if (!requiresKey) hint.textContent = '当前服务商免密钥（本地部署）';
+    else hint.textContent = '尚未配置 API Key';
+  }
+}
+
+function applyAiSettingsToForm(settings) {
+  aiLastSettings = settings || null;
+  if (settings && Array.isArray(settings.providers) && settings.providers.length > 0) {
+    populateAiProviderSelect(settings.providers, settings.provider);
+  } else {
+    populateAiProviderSelect(aiProvidersCatalog, settings && settings.provider);
+  }
+  const providerObj = aiProvidersCatalog.find((p) => p.id === $('aiProvider').value) || DEFAULT_AI_PROVIDERS[0];
+  $('aiBaseUrl').value = (settings && settings.baseUrl) || providerObj.defaultBaseUrl || '';
+  $('aiFastModel').value = (settings && settings.fastModel) || providerObj.defaultFastModel || '';
+  $('aiSmartModel').value = (settings && settings.smartModel) || providerObj.defaultSmartModel || '';
+  const timeoutVal = settings && typeof settings.timeoutSeconds === 'number' ? settings.timeoutSeconds : 25;
+  $('aiTimeoutSeconds').value = String(Math.max(5, Math.min(120, Math.round(timeoutVal))));
+  updateAiKeyHints(settings);
+}
+
+async function openAiSettingsModal() {
   $('aiSettingsModal').hidden = false;
+  setAiStatusText('正在加载服务端 AI 配置…', '');
+  try {
+    const data = await api('/api/ai/settings', { cache: 'no-store' });
+    applyAiSettingsToForm(data);
+    setAiStatusText('配置保存于服务端本地文件 ai-config.local.json（密钥全程脱敏）。', '');
+  } catch (err) {
+    applyAiSettingsToForm(aiLastSettings || { provider: 'deepseek', hasApiKey: false, timeoutSeconds: 25 });
+    setAiStatusText('读取服务端配置失败：' + err.message, 'err');
+  }
 }
 
 function closeAiSettingsModal() {
   $('aiSettingsModal').hidden = true;
+}
+
+function buildAiOverridePayload() {
+  const payload = {
+    provider: $('aiProvider').value,
+    baseUrl: $('aiBaseUrl').value.trim(),
+    fastModel: $('aiFastModel').value.trim(),
+    smartModel: $('aiSmartModel').value.trim(),
+    timeoutSeconds: Math.max(5, Math.min(120, Math.round(Number($('aiTimeoutSeconds').value) || 25))),
+  };
+  const rawKey = $('aiApiKey').value.trim();
+  if (rawKey && !rawKey.includes('***')) {
+    payload.apiKey = rawKey;
+  }
+  return payload;
 }
 
 function bindAiSettingsModal() {
@@ -227,32 +309,85 @@ function bindAiSettingsModal() {
   $('aiSettingsModal').addEventListener('click', (e) => {
     if (e.target === $('aiSettingsModal')) closeAiSettingsModal();
   });
+
   $('aiProvider').addEventListener('change', (e) => {
-    const preset = AI_PROVIDER_PRESETS[e.target.value];
+    const preset = aiProvidersCatalog.find((p) => p.id === e.target.value);
     if (!preset) return;
-    $('aiBaseUrl').value = preset.baseUrl;
-    $('aiFastModel').value = preset.fast;
-    $('aiSmartModel').value = preset.smart;
+    $('aiBaseUrl').value = preset.defaultBaseUrl || '';
+    $('aiFastModel').value = preset.defaultFastModel || '';
+    $('aiSmartModel').value = preset.defaultSmartModel || '';
+    updateAiKeyHints(aiLastSettings);
   });
-  $('saveAiSettings').addEventListener('click', () => {
-    const cfg = {
-      provider: $('aiProvider').value,
-      fastModel: $('aiFastModel').value.trim(),
-      smartModel: $('aiSmartModel').value.trim(),
-      baseUrl: $('aiBaseUrl').value.trim(),
-      apiKey: $('aiApiKey').value.trim(),
-    };
-    localStorage.setItem('planet_ai_settings', JSON.stringify(cfg));
-    $('aiSettingsStatus').textContent = '已保存到本地浏览器（等待 Phase 2 后端接通）。';
-    showNotice('AI 模型配置已保存', 2000);
-  });
-  $('testAiConnection').addEventListener('click', () => {
-    const url = $('aiBaseUrl').value.trim();
-    if (!url) {
-      $('aiSettingsStatus').textContent = '请先填写 Base URL。';
-      return;
+
+  $('saveAiSettings').addEventListener('click', async () => {
+    const btn = $('saveAiSettings');
+    btn.disabled = true;
+    setAiStatusText('正在保存配置…', '');
+    try {
+      const payload = buildAiOverridePayload();
+      const res = await post('/api/ai/settings', payload);
+      if (res && res.ok) {
+        applyAiSettingsToForm(res.settings || aiLastSettings);
+        setAiStatusText('✓ 配置已保存到服务端并即时生效。', 'ok');
+        showNotice('AI 模型配置已保存', 2500);
+      } else {
+        setAiStatusText('✗ 保存失败：' + ((res && (res.error || res.message)) || '未知错误'), 'err');
+      }
+    } catch (err) {
+      setAiStatusText('✗ 保存失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
     }
-    $('aiSettingsStatus').textContent = `预留接口已就绪（目标：${url}），Phase 2 后端连通性接口上线后将执行真实探测。`;
+  });
+
+  $('aiClearKey').addEventListener('click', async () => {
+    const ok = await openConfirmModal(
+      '清除已保存的 API Key',
+      '确认清除服务端本地保存的 API Key 吗？需要重新填写后才能调用需要密钥的模型服务商。',
+      '确认清除',
+      '取消'
+    );
+    if (!ok) return;
+    const btn = $('aiClearKey');
+    btn.disabled = true;
+    try {
+      const res = await post('/api/ai/settings', { clearApiKey: true });
+      if (res && res.ok) {
+        applyAiSettingsToForm(res.settings || { ...aiLastSettings, hasApiKey: false, apiKeyMasked: '' });
+        setAiStatusText('✓ 已清除服务端保存的 API Key。', 'ok');
+        showNotice('API Key 已清除', 2500);
+      } else {
+        setAiStatusText('✗ 清除失败：' + ((res && (res.error || res.message)) || '未知错误'), 'err');
+      }
+    } catch (err) {
+      setAiStatusText('✗ 清除失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('testAiConnection').addEventListener('click', async () => {
+    const btn = $('testAiConnection');
+    btn.disabled = true;
+    btn.textContent = '测试中…';
+    setAiStatusText('正在向目标模型端点发送连通性探测（最多 8 秒）…', '');
+    try {
+      const payload = buildAiOverridePayload();
+      const res = await post('/api/ai/test', payload);
+      const latency = res && typeof res.latencyMs === 'number' ? `${res.latencyMs}ms` : '-';
+      const model = (res && res.model) || payload.fastModel || '-';
+      const detail = (res && res.message) || '';
+      if (res && res.ok) {
+        setAiStatusText(`✓ 连接成功 · 模型 ${model} · 延迟 ${latency}${detail ? ' · ' + detail : ''}`, 'ok');
+      } else {
+        setAiStatusText(`✗ 连接失败 · 模型 ${model} · 延迟 ${latency}${detail ? ' · ' + detail : ''}`, 'err');
+      }
+    } catch (err) {
+      setAiStatusText('✗ 测试请求失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连接';
+    }
   });
 }
 

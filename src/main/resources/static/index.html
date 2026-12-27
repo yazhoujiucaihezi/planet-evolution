@@ -528,9 +528,20 @@
         </label>
         <label class="form-row">
           <span>API Key</span>
-          <input id="aiApiKey" type="password" placeholder="仅保存在本地浏览器（Phase 2 接通后端）">
+          <div class="ai-key-row">
+            <input id="aiApiKey" type="password" autocomplete="off" placeholder="输入新的 API Key（留空保持不变）">
+            <button id="aiClearKey" class="btn-war-sm" type="button" hidden>清除密钥</button>
+          </div>
         </label>
-        <p id="aiSettingsStatus" class="note">配置将保存在浏览器本地，Phase 2 接通后端接口后自动生效。</p>
+        <div class="form-row">
+          <span>密钥状态</span>
+          <span id="aiKeyHint" class="ai-key-hint">正在读取服务端配置…</span>
+        </div>
+        <label class="form-row">
+          <span>超时(秒)</span>
+          <input id="aiTimeoutSeconds" type="number" min="5" max="120" value="25">
+        </label>
+        <p id="aiSettingsStatus" class="note">配置保存于服务端本地文件 ai-config.local.json（密钥全程脱敏显示）。</p>
         <div class="modal-actions">
           <button id="testAiConnection" type="button">测试连接</button>
           <button id="saveAiSettings" class="btn-primary-gold" type="button">保存配置</button>
