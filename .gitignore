@@ -1,0 +1,20 @@
+# 构建产物
+target/
+logs/
+*.log
+*.pid
+
+# 本地密钥与存档数据库
+start-backend.ps1
+ai-config.local.json
+saves/*.db
+saves/*.db-journal
+saves/*.db-wal
+
+# IDE
+.idea/
+*.iml
+
+# 系统
+.DS_Store
+Thumbs.db
