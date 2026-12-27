@@ -2,8 +2,11 @@ package com.planet.evolution.model;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /** 世界状态：年份、星球、文明列表。 */
 public class World {
@@ -47,6 +50,7 @@ public class World {
         }
         region.setOwnerCivId((int) civilization.getId());
         civilization.addRegion(region.getId());
+        exploreAround(civilization);
     }
 
     /** 区域地图。 */
@@ -105,36 +109,65 @@ public class World {
     // ==================== 探索（黑雾） ====================
 
     /**
-     * 把该文明已占的领土及其一圈接壤区域标记为已探索。
-     * 每次玩家扩张领土后调用，让新领土和它周边的黑雾散开。
+     * 把该文明已占的领土及其一圈接壤区域标记为该文明已探索。
+     * 同时对文明 id=1 兼容更新旧的全局 {@code Region.explored} 标记。
      */
     public void exploreAround(Civilization civilization) {
         if (civilization == null) {
             return;
         }
+        boolean updateLegacyFlag = civilization.getId() == 1L;
         for (Integer regionId : civilization.getTerritory()) {
             Region owned = regionMap.get(regionId);
             if (owned == null) {
                 continue;
             }
-            owned.setExplored(true);
+            civilization.markExplored(owned.getId());
+            if (updateLegacyFlag) {
+                owned.setExplored(true);
+            }
             for (Integer neighborId : owned.getNeighbors()) {
                 Region neighbor = regionMap.get(neighborId);
                 if (neighbor != null) {
-                    neighbor.setExplored(true);
+                    civilization.markExplored(neighbor.getId());
+                    if (updateLegacyFlag) {
+                        neighbor.setExplored(true);
+                    }
                 }
             }
         }
     }
 
-    /** 新游戏用：全部区域回到黑雾。 */
+    /**
+     * 计算指定文明的可见区域集合：自身已探索区域 ∪ 所有存活同盟文明已探索区域。
+     */
+    public Set<Integer> visibleRegionsFor(Civilization viewer) {
+        if (viewer == null) {
+            return Collections.emptySet();
+        }
+        Set<Integer> visible = new LinkedHashSet<>(viewer.getExploredRegions());
+        for (Civilization other : civilizations) {
+            if (other.getId() == viewer.getId() || other.getPopulation() <= 0) {
+                continue;
+            }
+            if (viewer.isAlliedWith(other.getId()) && other.isAlliedWith(viewer.getId())) {
+                visible.addAll(other.getExploredRegions());
+            }
+        }
+        return visible;
+    }
+
+    /** 新游戏用：全部区域回到黑雾（含各文明独立视野）。 */
     public void clearExploration() {
         for (Region region : regionMap.all()) {
             region.setExplored(false);
         }
+        for (Civilization civilization : civilizations) {
+            civilization.replaceExploredRegions(Collections.emptyList());
+        }
     }
 
-    /** 存档用：当前已探索区域 id（按 id 升序）。 */
+    /** 存档用：当前文明 1 的已探索区域 id（按 id 升序，兼容旧存档字段）。 */
     public List<Integer> exploredRegionIds() {
         List<Integer> ids = new ArrayList<>();
         for (Region region : regionMap.all()) {
@@ -145,6 +178,22 @@ public class World {
         return ids;
     }
 
+    /** 存档用：恢复各文明独立探索视野映射。 */
+    public void restoreCivExploration(Map<Integer, Set<Integer>> civExplored) {
+        if (civExplored == null) {
+            return;
+        }
+        for (Map.Entry<Integer, Set<Integer>> entry : civExplored.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            Civilization civ = findCivilization(entry.getKey());
+            if (civ != null) {
+                civ.replaceExploredRegions(entry.getValue());
+            }
+        }
+    }
+
     /**
      * 恢复存档用：按存档里的已探索区域重新点亮。
      * 旧存档没有该字段（exploredIds 为 null）时，退回按玩家领土重算一圈，保证与开局一致。
@@ -152,13 +201,19 @@ public class World {
     public void restoreExploration(List<Integer> exploredIds, long playerCivId) {
         clearExploration();
         if (exploredIds == null) {
-            exploreAround(findCivilization(playerCivId));
+            for (Civilization civ : civilizations) {
+                exploreAround(civ);
+            }
             return;
         }
+        Civilization legacyPlayer = findCivilization(playerCivId);
         for (Integer regionId : exploredIds) {
             Region region = regionId == null ? null : regionMap.get(regionId);
             if (region != null) {
                 region.setExplored(true);
+                if (legacyPlayer != null) {
+                    legacyPlayer.markExplored(region.getId());
+                }
             }
         }
     }

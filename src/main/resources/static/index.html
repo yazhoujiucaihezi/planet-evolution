@@ -6,7 +6,7 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- 地图：占满整个屏幕（六种手绘风地形纹理 + 羊皮纸迷雾 + 叠加产出层） -->
+  <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
   <svg id="mainMap" viewBox="0 0 1000 500">
     <defs>
       <!-- 航海图径向海洋渐变 -->
@@ -22,7 +22,7 @@
         <path d="M 22 0 L 22 44 M 0 22 L 44 22" fill="none" stroke="rgba(165, 205, 232, 0.04)" stroke-width="0.35"/>
       </pattern>
 
-      <!-- 地形 1：平原（暖橄榄金草甸与起伏田垄） -->
+      <!-- 地形 1：平原 -->
       <pattern id="terrain-plains" width="24" height="24" patternUnits="userSpaceOnUse">
         <rect width="24" height="24" fill="#8fa354"/>
         <path d="M -2 6 Q 6 3 12 6 T 26 6" fill="none" stroke="#a6b868" stroke-width="1.2" opacity="0.55"/>
@@ -33,7 +33,7 @@
         <circle cx="19" cy="4" r="0.65" fill="#d6d88b" opacity="0.5"/>
       </pattern>
 
-      <!-- 地形 2：森林（深邃林地绿与层叠树冠） -->
+      <!-- 地形 2：森林 -->
       <pattern id="terrain-forest" width="22" height="22" patternUnits="userSpaceOnUse">
         <rect width="22" height="22" fill="#355f3b"/>
         <circle cx="5" cy="6" r="3.4" fill="#25482b" opacity="0.72"/>
@@ -48,7 +48,7 @@
         <circle cx="2.5" cy="17.5" r="1.6" fill="#4f8854" opacity="0.66"/>
       </pattern>
 
-      <!-- 地形 3：雨林（浓郁翡翠热带冠层与蕨叶高光） -->
+      <!-- 地形 3：雨林 -->
       <pattern id="terrain-jungle" width="20" height="20" patternUnits="userSpaceOnUse">
         <rect width="20" height="20" fill="#1e6244"/>
         <circle cx="5" cy="5" r="4.0" fill="#154a32" opacity="0.78"/>
@@ -61,23 +61,20 @@
         <path d="M 11 2 Q 14 5 12 8" fill="none" stroke="#4ea86d" stroke-width="0.7" opacity="0.45"/>
       </pattern>
 
-      <!-- 地形 4：山地（赭石岩脊与雪顶峰峦） -->
+      <!-- 地形 4：山地 -->
       <pattern id="terrain-mountain" width="26" height="22" patternUnits="userSpaceOnUse">
         <rect width="26" height="22" fill="#7c7061"/>
-        <!-- 山峰 1 -->
         <polygon points="1,13 7,3 13,13" fill="#5b5145" opacity="0.88"/>
         <polygon points="7,3 13,13 7.5,13" fill="#9a8d7b" opacity="0.78"/>
         <polygon points="4.8,6.6 7,3 9.2,6.6 7.9,5.9 7,7.2 6.1,5.9" fill="#f0ece3" opacity="0.92"/>
-        <!-- 山峰 2 -->
         <polygon points="12,18 19,6 26,18" fill="#4f463b" opacity="0.9"/>
         <polygon points="19,6 26,18 19.6,18" fill="#a89b89" opacity="0.8"/>
         <polygon points="16.4,10.5 19,6 21.6,10.5 20.1,9.7 19,11.1 17.9,9.7" fill="#f4f1ea" opacity="0.94"/>
-        <!-- 碎岩纹 -->
         <path d="M 0 19 L 5 15 L 10 19" fill="none" stroke="#463d33" stroke-width="0.7" opacity="0.6"/>
         <circle cx="13" cy="3" r="0.6" fill="#d8d2c7" opacity="0.45"/>
       </pattern>
 
-      <!-- 地形 5：沙漠（金沙丘陵与风蚀波纹） -->
+      <!-- 地形 5：沙漠 -->
       <pattern id="terrain-desert" width="28" height="20" patternUnits="userSpaceOnUse">
         <rect width="28" height="20" fill="#d2ad68"/>
         <path d="M -2 6 Q 5 1 13 6 T 30 6" fill="#e0c283" opacity="0.72"/>
@@ -89,7 +86,7 @@
         <circle cx="15" cy="18" r="0.5" fill="#f5e3b5" opacity="0.5"/>
       </pattern>
 
-      <!-- 地形 6：苔原（冷灰冰霜与雪线点刻） -->
+      <!-- 地形 6：苔原 -->
       <pattern id="terrain-tundra" width="24" height="20" patternUnits="userSpaceOnUse">
         <rect width="24" height="20" fill="#9eb0b8"/>
         <path d="M -2 5 Q 6 3 13 6 T 26 5" fill="none" stroke="#edf4f7" stroke-width="1.3" opacity="0.72"/>
@@ -132,35 +129,93 @@
     <g id="fxLayer" pointer-events="none"></g>
   </svg>
 
-  <!-- 顶部资源条（浮层，48px） -->
+  <!-- 顶部皇家海军蓝产出栏（50px） -->
   <header class="topbar">
-    <button id="toggleSidebar" class="icon-btn" title="折叠 / 展开面板" aria-label="折叠 / 展开面板">☰</button>
-    <h1 id="planetName">星球演化</h1>
-    <div class="topbar-stats">
-      <span class="stat">人口 <b id="population">-</b></span>
-      <span class="stat-sep">·</span>
-      <span class="stat">科技 <b id="techTotal">-</b></span>
-      <span class="stat-sep">·</span>
-      <span class="stat">科技点 <b id="myTechPoints">-</b></span>
-      <span class="stat-sep">·</span>
-      <span class="stat">时代 <b id="era">-</b></span>
-      <span class="stat-sep">·</span>
-      <span class="stat">年份 <b id="year">-</b></span>
+    <button id="toggleSidebar" class="icon-btn" type="button" title="折叠 / 展开王国面板" aria-label="折叠 / 展开王国面板">☰</button>
+    <div class="topbar-brand">
+      <svg class="brand-crest" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <ellipse cx="12" cy="12" rx="4.5" ry="10" fill="none" stroke="currentColor" stroke-width="1.1"/>
+        <path d="M2 12h20M4.2 7h15.6M4.2 17h15.6" fill="none" stroke="currentColor" stroke-width="0.9" opacity="0.7"/>
+      </svg>
+      <h1 id="planetName">星球演化</h1>
     </div>
-    <div id="playerInfo" class="player-info" hidden>
-      <span id="playerName" class="player-name">-</span>
-      <span class="player-civ">控制：<span id="playerCiv">-</span></span>
+
+    <div class="topbar-stats">
+      <span class="stat stat-pop">
+        <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="6.2" r="3.1" fill="currentColor"/>
+          <path d="M3.5 16.8c0-3.2 2.9-5.3 6.5-5.3s6.5 2.1 6.5 5.3" fill="currentColor"/>
+        </svg>
+        <span class="stat-label">人口</span> <b id="population">-</b>
+      </span>
+      <span class="stat-sep">◆</span>
+      <span class="stat stat-tech">
+        <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M8 2.5h4v2l3.8 8.9a2.6 2.6 0 0 1-2.4 3.6H6.6a2.6 2.6 0 0 1-2.4-3.6L8 4.5z" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M6.4 12.2h7.2l1.4 3.2a1 1 0 0 1-.9 1.4H5.9a1 1 0 0 1-.9-1.4z" fill="currentColor" opacity="0.75"/>
+        </svg>
+        <span class="stat-label">科技</span> <b id="techTotal">-</b>
+      </span>
+      <span class="stat-sep">◆</span>
+      <span class="stat stat-points">
+        <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <polygon points="10,2 17,6.5 17,13.5 10,18 3,13.5 3,6.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <circle cx="10" cy="10" r="2.8" fill="currentColor"/>
+        </svg>
+        <span class="stat-label" id="myPointsLabel">科技点</span> <b id="myTechPoints">-</b>
+      </span>
+      <span class="stat-sep">◆</span>
+      <span class="stat stat-era">
+        <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 2l2.3 4.8L17.5 8l-3.8 3.6.9 5.4L10 14.3 5.4 17l.9-5.4L2.5 8l5.2-1.2z" fill="currentColor"/>
+        </svg>
+        <span class="stat-label">时代</span> <b id="era">-</b>
+      </span>
+      <span class="stat-sep">◆</span>
+      <span class="stat stat-year">
+        <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M10 5.5v4.8l3.2 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <span class="stat-label">年份</span> <b id="year">-</b>
+      </span>
+    </div>
+
+    <div class="topbar-right">
+      <div id="leaderRibbon" class="leader-ribbon" aria-label="存活文明"></div>
+      <div id="playerInfo" class="player-info" hidden>
+        <span class="player-crown" aria-hidden="true">♛</span>
+        <span id="playerName" class="player-name">-</span>
+        <span class="player-civ">控制：<span id="playerCiv">-</span></span>
+      </div>
+      <button id="openAiSettings" class="icon-btn ai-gear-btn" type="button" title="AI 模型设置" aria-label="AI 模型设置">⚙</button>
     </div>
   </header>
 
   <!-- 错误/通知提示 -->
   <p id="error" class="error" hidden></p>
 
-  <!-- 左侧面板（浮层，可折叠） -->
+  <!-- 左上角：文明 VI 科技树圆形金边徽章（带青色进度弧） -->
+  <button id="openTechTree" class="tech-medallion" type="button" title="打开科技树" aria-label="打开科技树">
+    <svg class="tech-ring-svg" viewBox="0 0 64 64" aria-hidden="true">
+      <circle class="tech-ring-bg" cx="32" cy="32" r="28"/>
+      <circle id="techProgressRing" class="tech-ring-fg" cx="32" cy="32" r="28" stroke-dasharray="175.93" stroke-dashoffset="175.93"/>
+    </svg>
+    <span class="tech-medallion-inner">
+      <svg class="tech-flask-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 3h6v2l5 10.6A3.2 3.2 0 0 1 17.1 20H6.9A3.2 3.2 0 0 1 4 15.6L9 5z" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M7.2 13.8h9.6l2.1 4.2a1.1 1.1 0 0 1-1 1.6H6.1a1.1 1.1 0 0 1-1-1.6z" fill="currentColor" opacity="0.8"/>
+      </svg>
+      <span class="tech-medallion-label">科技树</span>
+    </span>
+  </button>
+
+  <!-- 左侧折叠王国面板（所有区块直接在 HTML 声明） -->
   <aside id="sidePanel" class="sidebar">
     <div class="sidebar-header">
-      <span class="sidebar-title">控制面板</span>
-      <button id="sidebarCollapseBtn" class="collapse-btn" title="折叠面板">◀</button>
+      <span class="sidebar-title">王国总览</span>
+      <button id="sidebarCollapseBtn" class="collapse-btn" type="button" title="折叠面板">◀</button>
     </div>
     <div class="sidebar-body">
       <section class="side-block">
@@ -171,6 +226,19 @@
           <dt>世界时代</dt><dd id="worldEra">-</dd>
           <dt>剩余年数</dt><dd id="yearsLeft">-</dd>
         </dl>
+      </section>
+
+      <section class="side-block" id="pointsBlock">
+        <h2>五种资源点</h2>
+        <p class="note points-line" id="pointsLine">-</p>
+      </section>
+
+      <section class="side-block" id="chaosBlock">
+        <h2>世界混乱度</h2>
+        <div class="pillar-track chaos-track">
+          <div class="pillar-fill" id="chaosFill"></div>
+        </div>
+        <p class="note" id="chaosLine">-</p>
       </section>
 
       <section class="side-block">
@@ -200,29 +268,11 @@
       </section>
 
       <section class="side-block">
-        <h2>时间</h2>
+        <h2>政务操作</h2>
         <div class="side-controls">
-          <label class="side-field">推进年数
-            <input id="years" type="number" min="1" max="10000" value="10">
-          </label>
-          <button id="advance">推进</button>
-          <button id="runToMajor">大事模式</button>
-          <button id="skipEra">跳过时代</button>
-          <button id="pause">暂停</button>
-          <button id="resume">恢复</button>
-          <label class="side-field">速度 1~100
-            <input id="speed" type="number" min="1" max="100" value="1">
-          </label>
-          <button id="setSpeed">设置速度</button>
-        </div>
-      </section>
-
-      <section class="side-block">
-        <h2>操作</h2>
-        <div class="side-controls">
-          <button id="openTechTree">科技树</button>
-          <button id="saveWorld">保存世界</button>
-          <button id="newGame">新游戏</button>
+          <button id="switchCiv" type="button">切换文明</button>
+          <button id="saveWorld" type="button">保存世界</button>
+          <button id="newGame" type="button">新游戏</button>
           <label class="side-field">AI 参与度
             <select id="aiLevel">
               <option value="normal">普通</option>
@@ -234,39 +284,46 @@
     </div>
   </aside>
 
-  <!-- 小地图（浮层，右下角） -->
-  <div id="miniMapContainer" class="mini-map-container" title="点击缩略图移动主地图">
-    <svg id="miniMap" viewBox="0 0 1000 500"></svg>
-  </div>
-
-  <!-- 地图视角与地形数值工具条（浮层，左下角） -->
-  <div id="terrainToolbar" class="terrain-toolbar" aria-label="地图视角与地形图例">
-    <div id="terrainLegend" class="terrain-legend" hidden>
-      <div class="terrain-legend-head">
-        <span>六大地形数值图例</span>
-        <button id="closeTerrainLegend" class="legend-close" type="button" title="收起">×</button>
-      </div>
-      <div id="terrainLegendBody" class="terrain-legend-body"></div>
-      <div id="defenseScaleNote" class="defense-scale-note" hidden>
-        <span class="scale-label">低防/平原</span>
-        <span class="scale-bar"></span>
-        <span class="scale-label">天险/高海拔</span>
-      </div>
-    </div>
-    <div class="terrain-btn-row">
+  <!-- 左下角：古铜金框小地图 + 地图镜片与缩放工具 -->
+  <div id="miniMapContainer" class="mini-map-container" title="点击缩略图移动主地图 · WASD / 方向键平移地图，滚轮缩放，Y 切换产出图标">
+    <div class="mini-map-toolbar">
       <div class="lens-group" role="group" aria-label="地图镜片">
         <button id="lensTerrain" class="lens-btn active" type="button" data-lens="terrain" title="显示地形纹理与淡色疆界">地形与产出</button>
         <button id="lensPolitical" class="lens-btn" type="button" data-lens="political" title="突出国家政治版图">政治版图</button>
         <button id="lensDefense" class="lens-btn" type="button" data-lens="defense" title="按防御加成与海拔着色">防御/海拔</button>
       </div>
+    </div>
+    <div class="mini-map-subbar">
       <button id="toggleYields" class="lens-btn yield-toggle active" type="button" title="快捷键 Y：开关地图产出图标">产出图标 (Y)</button>
       <button id="toggleTerrainLegend" class="lens-btn" type="button" title="展开/收起 6 大地形数值图例">图例</button>
+      <div class="zoom-group" role="group" aria-label="地图缩放">
+        <button id="zoomIn" class="zoom-btn" type="button" title="放大">+</button>
+        <button id="zoomOut" class="zoom-btn" type="button" title="缩小">−</button>
+        <button id="zoomReset" class="zoom-btn" type="button" title="重置视角（WASD / 方向键平移地图，滚轮缩放，Y 切换产出图标）">↺</button>
+      </div>
+    </div>
+    <div class="mini-map-frame">
+      <svg id="miniMap" viewBox="0 0 1000 500"></svg>
     </div>
   </div>
 
-  <!-- 区域详情（浮层，右侧滑出） -->
+  <!-- 地形数值图例（在小地图右侧展开，不遮挡左侧王国面板） -->
+  <div id="terrainLegend" class="terrain-legend" hidden>
+    <div class="terrain-legend-head">
+      <span>六大地形数值图例</span>
+      <button id="closeTerrainLegend" class="legend-close" type="button" title="收起">×</button>
+    </div>
+    <div id="terrainLegendBody" class="terrain-legend-body"></div>
+    <div id="defenseScaleNote" class="defense-scale-note" hidden>
+      <span class="scale-label">低防/平原</span>
+      <span class="scale-bar"></span>
+      <span class="scale-label">天险/高海拔</span>
+    </div>
+  </div>
+
+  <!-- 右侧区域档案卡（位于回合轮盘上方） -->
   <div id="regionDetail" class="region-detail" hidden>
-    <button id="closeRegionDetail" class="region-close" title="关闭">×</button>
+    <button id="closeRegionDetail" class="region-close" type="button" title="关闭">×</button>
     <h3 id="regionName">-</h3>
     <div class="region-owner">
       <span class="civ-color" id="civColor"></span>
@@ -288,77 +345,176 @@
     </div>
   </div>
 
-  <!-- 底部输入条（浮层） -->
+  <!-- 底部中央：帝国诏令栏 & 红蜡封外交使节条 -->
   <footer class="bottombar">
-    <div class="command-row">
-      <input id="commandText" type="text" placeholder="例如：攻打南亚 / 发展科技 / 扩张 / 建长城 / 飞出地球">
-      <button id="sendCommand">发送</button>
-      <button id="toggleEvents" class="events-toggle" aria-expanded="false">
-        <span id="eventsCaret" class="caret">▸</span>
-        <span>历史事件</span>
-        <span id="eventCount" class="badge"></span>
-      </button>
-    </div>
-    <!-- 外交提示条：有 AI 外交待回应时出现，点按钮 = 在输入框发「同意」/「拒绝」 -->
     <div id="diplomacyBar" class="diplomacy-bar" hidden>
+      <span class="wax-seal" aria-hidden="true">封</span>
       <span id="diplomacyText" class="diplomacy-text"></span>
       <span class="diplomacy-actions">
-        <button id="diplomacyAgree" type="button">同意</button>
-        <button id="diplomacyReject" type="button">拒绝</button>
+        <button id="diplomacyAgree" class="btn-agree" type="button">同意</button>
+        <button id="diplomacyReject" class="btn-reject" type="button">拒绝</button>
       </span>
     </div>
-    <p id="commandResult" class="note">支持：进攻、扩张、研究，以及任何自由行动。</p>
+
+    <div class="imperial-bar">
+      <span class="imperial-badge" aria-hidden="true">帝国诏令</span>
+      <div class="command-row">
+        <input id="commandText" type="text" placeholder="颁布诏令：攻打南亚 / 发展科技 / 扩张 / 建长城 / 飞出地球">
+        <button id="sendCommand" class="btn-primary-gold" type="button">颁布</button>
+        <button id="toggleEvents" class="events-toggle" type="button" aria-expanded="false">
+          <span id="eventsCaret" class="caret">▸</span>
+          <span>编年史</span>
+          <span id="eventCount" class="badge"></span>
+        </button>
+      </div>
+      <p id="commandResult" class="note">支持：进攻、扩张、研究，以及任何自由行动。</p>
+    </div>
   </footer>
 
-  <!-- 历史事件面板（从底部滑上来，占屏幕下半） -->
+  <!-- 右下角：文明 VI 标志性圆形回合轮盘 -->
+  <div id="turnWheelCluster" class="turn-wheel-cluster" aria-label="时间与回合控制">
+    <div class="speed-arc" role="group" aria-label="演化倍率">
+      <button type="button" class="speed-pill active" data-speed="1">1x</button>
+      <button type="button" class="speed-pill" data-speed="5">5x</button>
+      <button type="button" class="speed-pill" data-speed="10">10x</button>
+      <button type="button" class="speed-pill" data-speed="50">50x</button>
+    </div>
+
+    <div id="timePopover" class="time-popover" hidden>
+      <div class="time-popover-head">纪元与速率设置</div>
+      <label class="side-field">推进年数
+        <input id="years" type="number" min="1" max="10000" value="10">
+      </label>
+      <label class="side-field">速度 1~100
+        <input id="speed" type="number" min="1" max="100" value="1">
+      </label>
+      <div class="popover-actions">
+        <button id="setSpeed" type="button">设置速度</button>
+        <button id="runToMajor" type="button">大事模式</button>
+        <button id="skipEra" type="button">跳过时代</button>
+      </div>
+    </div>
+
+    <div class="wheel-aux">
+      <button id="pause" class="wheel-aux-btn" type="button" title="暂停演化" aria-label="暂停演化">⏸</button>
+      <button id="resume" class="wheel-aux-btn" type="button" title="恢复演化" aria-label="恢复演化">▶</button>
+      <button id="toggleTimeSettings" class="wheel-aux-btn" type="button" title="高级时间设置" aria-label="高级时间设置">⚙</button>
+    </div>
+
+    <button id="advance" class="turn-globe" type="button" title="推进指定年数">
+      <span class="turn-globe-inner">
+        <span class="turn-globe-eyebrow">推进</span>
+        <span id="advanceLabel" class="turn-globe-title">下一纪</span>
+      </span>
+    </button>
+  </div>
+
+  <!-- 帝国编年史（从底部中央滑起） -->
   <div id="eventsPanel" class="events-panel-float">
     <div class="events-panel-header">
-      <span>历史事件</span>
-      <button id="closeEventsPanel" class="close-btn" title="关闭">×</button>
+      <span>帝国编年史 · 历史事件</span>
+      <button id="closeEventsPanel" class="close-btn" type="button" title="关闭">×</button>
     </div>
     <div id="eventsBody" class="events-body-float">
       <ul id="events"></ul>
     </div>
   </div>
 
-  <!-- 科技树全屏遮罩 -->
-  <div id="techPanel" class="tech-overlay" hidden>
-    <div class="tech-dialog">
+  <!-- 科技树：文明 VI 5 时代 × 4 分支横卷面板 -->
+  <div id="techPanel" class="tech-overlay tech-parchment-backdrop" hidden>
+    <div class="tech-dialog tech-dialog-wide">
       <div class="tech-head">
-        <h2>科技树</h2>
-        <button id="closeTechTree" class="tech-close">关闭</button>
+        <div class="tech-head-title">
+          <h2>科技树 · 五纪四脉</h2>
+          <p class="note" id="techSummary">-</p>
+        </div>
+        <div class="tech-legend-inline">
+          <span class="tk-pill unlocked">✓ 已研究</span>
+          <span class="tk-pill available">◆ 可研究</span>
+          <span class="tk-pill locked">◇ 未解锁</span>
+          <span class="tk-pill excl">互斥 ×2</span>
+        </div>
+        <button id="closeTechTree" class="tech-close" type="button">关闭</button>
       </div>
-      <p class="note" id="techSummary">-</p>
-      <div class="tech-branches">
-        <div class="tech-branch">
-          <h3>军事</h3>
-          <div class="tech-nodes" id="techBranchMilitary"></div>
+      <div id="techMatrixHost" class="tech-matrix-host"></div>
+      <!-- 兼容保留分支容器引用 -->
+      <div class="tech-branches" hidden>
+        <div class="tech-branch"><div class="tech-nodes" id="techBranchMilitary"></div></div>
+        <div class="tech-branch"><div class="tech-nodes" id="techBranchEconomy"></div></div>
+        <div class="tech-branch"><div class="tech-nodes" id="techBranchSociety"></div></div>
+        <div class="tech-branch"><div class="tech-nodes" id="techBranchSpace"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI 模型设置模态框（Phase 2 预留壳） -->
+  <div id="aiSettingsModal" class="tech-overlay" hidden>
+    <div class="tech-dialog modal-compact">
+      <div class="tech-head">
+        <h2>AI 模型与叙事设置</h2>
+        <button id="closeAiSettings" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="modal-form">
+        <label class="form-row">
+          <span>模型服务商</span>
+          <select id="aiProvider">
+            <option value="deepseek">DeepSeek</option>
+            <option value="minimax">MiniMax</option>
+            <option value="siliconflow">SiliconFlow</option>
+            <option value="openai">OpenAI / Custom</option>
+            <option value="ollama">Ollama (本地)</option>
+          </select>
+        </label>
+        <label class="form-row">
+          <span>快速模型</span>
+          <input id="aiFastModel" type="text" placeholder="如 deepseek-chat">
+        </label>
+        <label class="form-row">
+          <span>推理模型</span>
+          <input id="aiSmartModel" type="text" placeholder="如 deepseek-reasoner">
+        </label>
+        <label class="form-row">
+          <span>Base URL</span>
+          <input id="aiBaseUrl" type="text" placeholder="https://api.deepseek.com/v1">
+        </label>
+        <label class="form-row">
+          <span>API Key</span>
+          <input id="aiApiKey" type="password" placeholder="仅保存在本地浏览器（Phase 2 接通后端）">
+        </label>
+        <p id="aiSettingsStatus" class="note">配置将保存在浏览器本地，Phase 2 接通后端接口后自动生效。</p>
+        <div class="modal-actions">
+          <button id="testAiConnection" type="button">测试连接</button>
+          <button id="saveAiSettings" class="btn-primary-gold" type="button">保存配置</button>
         </div>
-        <div class="tech-branch">
-          <h3>经济</h3>
-          <div class="tech-nodes" id="techBranchEconomy"></div>
-        </div>
-        <div class="tech-branch">
-          <h3>社会</h3>
-          <div class="tech-nodes" id="techBranchSociety"></div>
-        </div>
-        <div class="tech-branch">
-          <h3>太空</h3>
-          <div class="tech-nodes" id="techBranchSpace"></div>
-        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用游戏内模态框（替代原生 prompt / confirm） -->
+  <div id="appModal" class="tech-overlay" hidden>
+    <div class="tech-dialog modal-compact">
+      <div class="tech-head">
+        <h2 id="appModalTitle">提示</h2>
+        <button id="appModalClose" class="tech-close" type="button">关闭</button>
+      </div>
+      <p id="appModalMessage" class="modal-message"></p>
+      <div id="appModalBody" class="modal-body"></div>
+      <div class="modal-actions">
+        <button id="appModalCancel" type="button">取消</button>
+        <button id="appModalConfirm" class="btn-primary-gold" type="button">确定</button>
       </div>
     </div>
   </div>
 
   <!-- 开局选时代 -->
   <div id="eraPicker" class="tech-overlay" hidden>
-    <div class="tech-dialog" style="width:min(560px,100%)">
+    <div class="tech-dialog modal-compact">
       <div class="tech-head">
         <h2>选择开局时代</h2>
-        <button id="closeEraPicker" class="tech-close">关闭</button>
+        <button id="closeEraPicker" class="tech-close" type="button">关闭</button>
       </div>
       <p class="note">选一个时代重开一局（会清空当前世界，无法恢复）。</p>
-      <div id="eraPickerList" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px;"></div>
+      <div id="eraPickerList" class="era-picker-grid"></div>
     </div>
   </div>
 
@@ -368,16 +524,16 @@
   <!-- 核弹爆炸文字弹窗 -->
   <div id="nukePopup" class="nuke-popup"></div>
 
-  <!-- 事件弹窗容器（右上角堆叠） -->
+  <!-- 事件弹窗容器（右侧金边通知堆叠） -->
   <div id="eventToasts" class="event-toasts"></div>
 
-  <!-- 时代晋升金光遮罩 -->
+  <!-- 时代晋升黄金时代横幅（顶部居中、不阻挡操作） -->
   <div id="eraFlash" class="era-flash"></div>
 
   <!-- 结算画面 -->
   <div id="gameOverOverlay" class="tech-overlay" hidden>
-    <div class="tech-dialog" style="width:min(520px,100%);text-align:center">
-      <h2 style="font-size:24px;color:#4a9eff;margin:0 0 12px">这一局结束了</h2>
+    <div class="tech-dialog modal-compact" style="text-align:center">
+      <h2 class="gameover-title">帝国编年终章</h2>
       <p id="gameOverReason" class="note" style="font-size:14px">-</p>
       <dl class="stats" style="margin-top:16px;text-align:left">
         <dt>国家</dt><dd id="overName">-</dd>
@@ -385,8 +541,8 @@
         <dt>最终人口</dt><dd id="overPop">-</dd>
         <dt>最终科技</dt><dd id="overTech">-</dd>
       </dl>
-      <div style="margin-top:16px">
-        <button id="playAgain">再来一局</button>
+      <div class="modal-actions" style="justify-content:center;margin-top:18px">
+        <button id="playAgain" class="btn-primary-gold" type="button">再来一局</button>
       </div>
     </div>
   </div>

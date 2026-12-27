@@ -159,7 +159,7 @@ class TerrainMechanicsTest {
         assertTrue(terrains.stream().anyMatch(t -> "mountain".equals(t.id()) && t.defenseBonus() == 60));
         assertTrue(terrains.stream().anyMatch(t -> "plains".equals(t.id()) && t.foodYield() == 3));
 
-        List<RegionView> regions = controller.getRegions();
+        List<RegionView> regions = controller.getRegions(null);
         assertEquals(30, regions.size());
         RegionView eastAsia = regions.stream().filter(r -> r.id() == 1).findFirst().orElseThrow();
         assertEquals("forest", eastAsia.terrain());
@@ -174,7 +174,7 @@ class TerrainMechanicsTest {
         WorldController controllerWithService = new WorldController(
                 new com.planet.evolution.service.impl.WorldServiceImpl(world, engine, mapper, null, lock),
                 null, world, engine, null, mapper, null, null, lock);
-        WorldController.RegionDetail detail = controllerWithService.getRegionDetail(5);
+        WorldController.RegionDetail detail = controllerWithService.getRegionDetail(5, null);
         assertNotNull(detail);
         Map<String, Object> td = detail.terrainDetail();
         assertNotNull(td);

@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -1151,36 +1152,79 @@ public class ChatController {
 
     /** 当前待回应的 AI 外交（前端「外交提示条」轮询这个接口）。没有时 pending=false。 */
     @GetMapping("/diplomacy")
-    public DiplomacyState diplomacy() {
+    public DiplomacyState diplomacy(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
-            EvolutionEngine.PendingDiplomacy pending = engine == null ? null : engine.getPendingDiplomacy();
+            if (engine == null) {
+                return DiplomacyState.none();
+            }
+            Civilization player = playerCivilization(sessionId);
+            if (player == null) {
+                return DiplomacyState.none();
+            }
+            int civId = (int) player.getId();
+            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(civId);
             if (pending == null) {
                 return DiplomacyState.none();
             }
-            // prompt 已经拼好（如「文明-3请求结盟」），前端直接接在「有人在等你回应：」后面
             return new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
                     pending.actionLabel(), pending.civName() + pending.summary(), pending.year());
         });
     }
 
     /**
-     * 回应「最近一条」待处理的 AI 外交。
-     *
-     * <p>针对哪条外交不由 AI 决定，而是取引擎里挂起的那条；AI 只负责把玩家的话归类成
-     * 同意 / 拒绝 / 开战（stance），识别不出时用关键词兜底。
+     * 确定性本地外交回应接口（零 LLM 调用）：
+     * 接受 {@code {"sessionId":"...","accept":true/false}}，在统一写锁下立即结算调用方文明队头外交提案。
+     */
+    @PostMapping("/diplomacy/respond")
+    public DiplomacyRespondResult respondDiplomacy(
+            @RequestBody(required = false) DiplomacyRespondRequest request) {
+        if (engine == null) {
+            return new DiplomacyRespondResult(false, "AI 外交未启用。", 0);
+        }
+        String sessionId = request == null ? null : request.sessionId();
+        boolean accept = request != null && Boolean.TRUE.equals(request.accept());
+        return stateLock.withWriteLock(() -> {
+            Civilization player = playerCivilization(sessionId);
+            if (player == null) {
+                return new DiplomacyRespondResult(false, NO_CIV_MESSAGE, 0);
+            }
+            int civId = (int) player.getId();
+            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(civId);
+            if (pending == null) {
+                return new DiplomacyRespondResult(false, "当前没有待回应的外交。", 0);
+            }
+            List<CombatEvent> combatEvents = new ArrayList<>();
+            String stance = accept ? STANCE_AGREE : STANCE_REJECT;
+            String message = doDiplomacy(player, stance, accept ? "同意" : "拒绝", combatEvents);
+            int remaining = engine.pendingDiplomacyCount(civId);
+            return new DiplomacyRespondResult(true, message, remaining);
+        });
+    }
+
+    /** 外交快速回应请求体。 */
+    public record DiplomacyRespondRequest(String sessionId, Boolean accept) {
+    }
+
+    /** 外交快速回应响应体。 */
+    public record DiplomacyRespondResult(boolean ok, String message, int remainingCount) {
+    }
+
+    /**
+     * 回应「最近一条」待处理的 AI 外交（按调用方文明自己的队列出队结算）。
      */
     private String doDiplomacy(Civilization player, String stance, String text,
             List<CombatEvent> combatEvents) {
         if (engine == null) {
             return "AI 外交未启用。";
         }
-        EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy();
+        int playerCivId = (int) player.getId();
+        EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(playerCivId);
         if (pending == null) {
             return "当前没有待回应的外交。";
         }
         Civilization envoy = findCivilization(pending.civId());
         if (envoy == null || envoy.getPopulation() <= 0) {
-            engine.clearDiplomacy();
+            engine.clearDiplomacy(playerCivId);
             return pending.civName() + "已经灭亡，这条外交作废。";
         }
 
@@ -1191,7 +1235,8 @@ public class ChatController {
 
         String result;
         if (STANCE_WAR.equals(resolved)) {
-            // 玩家选择开战：无论对方提的是什么，直接开打，关系恶化
+            player.breakAlliance(envoy.getId());
+            envoy.breakAlliance(player.getId());
             result = "你对" + civName + "开战。" + doAttack(player, List.of(envoy.getId()), combatEvents);
             rememberBothWays(player, envoy, year, "开战",
                     "我们对" + civName + "开战", player.getName() + "对我们开战", -1.0, DIPLOMACY_WAR_RELATION);
@@ -1201,7 +1246,7 @@ public class ChatController {
             result = rejectDiplomacy(player, envoy, action);
         }
 
-        engine.clearDiplomacy();
+        engine.clearDiplomacy(playerCivId);
         record(year, EventType.PLAYER_COMMAND,
                 "【" + player.getName() + "】回应【" + civName + "】的外交（" + pending.actionLabel() + "）："
                         + (STANCE_WAR.equals(resolved) ? "开战" : STANCE_AGREE.equals(resolved) ? "同意" : "拒绝"),
@@ -1221,9 +1266,11 @@ public class ChatController {
         }
         switch (action) {
             case ALLIANCE -> {
+                player.formAlliance(envoy.getId());
+                envoy.formAlliance(player.getId());
                 rememberBothWays(player, envoy, year, "结盟",
                         "我们与" + civName + "结盟", "我们与" + playerName + "结盟", 1.0, 30);
-                return "你接受了" + civName + "的结盟请求，双方关系 +30。";
+                return "你接受了" + civName + "的结盟请求，双方缔结同盟并共享视野（关系 +30）。";
             }
             case MARRIAGE -> {
                 rememberBothWays(player, envoy, year, "联姻",
@@ -1260,6 +1307,8 @@ public class ChatController {
                             "我们对" + civName + "作出让步", "我们对" + playerName + "施压得逞", 0.5, 10);
             case WAR -> {
                 // 对方已宣战，玩家选择迎战
+                player.breakAlliance(envoy.getId());
+                envoy.breakAlliance(player.getId());
                 return "你选择迎战。" + doAttack(player, List.of(envoy.getId()), combatEvents);
             }
             default -> {
@@ -1379,15 +1428,9 @@ public class ChatController {
      * 没带 sessionId 或找不到该玩家：退回文明 id=1，兼容旧调用。
      */
     private Civilization playerCivilization(String sessionId) {
-        if (sessionId != null && !sessionId.isBlank() && playerService != null) {
-            Player player = playerService.get(sessionId);
-            if (player != null) {
-                int civId = player.getControlledCivId();
-                if (civId > 0) {
-                    return aliveOrNull(findCivilization(civId));
-                }
-                return null;   // 玩家已登录，但还没分配到文明
-            }
+        if (playerService != null) {
+            int civId = playerService.resolveCivId(sessionId);
+            return civId > 0 ? aliveOrNull(findCivilization(civId)) : null;
         }
         return aliveOrNull(findCivilization(PLAYER_CIV_ID));
     }
@@ -1579,7 +1622,7 @@ public class ChatController {
         prompt.append("- 世界总人口：").append(totalPopulation()).append('\n');
         // 待回应的外交：让 AI 知道玩家可能在回应它（有才写，没有就不占上下文）
         if (engine != null) {
-            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy();
+            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy((int) player.getId());
             if (pending != null) {
                 prompt.append("- 待回应的外交：").append(pending.civName())
                         .append("（id=").append(pending.civId()).append("）").append(pending.actionLabel())

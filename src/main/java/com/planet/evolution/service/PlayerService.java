@@ -1,8 +1,10 @@
 package com.planet.evolution.service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -66,6 +68,9 @@ public class PlayerService {
         return false;
     }
 
+    /** 默认玩家文明 id（仅在无在线玩家 / 兼容旧单人调用时作为回退）。 */
+    public static final int DEFAULT_PLAYER_CIV_ID = 1;
+
     /** 在线玩家当前控制的文明 id（去重，忽略 0 / 负数）。终止判定据此判断「还有没有玩家的文明活着」。 */
     public List<Integer> controlledCivIds() {
         List<Integer> ids = new ArrayList<>();
@@ -76,6 +81,41 @@ public class PlayerService {
             }
         }
         return ids;
+    }
+
+    /**
+     * 当前所有被玩家控制的文明 id 集合（去重）。
+     * 当没有任何已登记玩家控制有效文明时，回退到 {@code {1}} 以兼容单人/离线脚本。
+     */
+    public Set<Integer> getControlledCivIds() {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (Player player : listOnline()) {
+            int civId = player.getControlledCivId();
+            if (civId > 0) {
+                ids.add(civId);
+            }
+        }
+        if (ids.isEmpty()) {
+            ids.add(DEFAULT_PLAYER_CIV_ID);
+        }
+        return ids;
+    }
+
+    /**
+     * 解析请求会话对应的文明 id：
+     * <ul>
+     *   <li>带有效 sessionId 且已找到玩家：返回其 controlledCivId（未分配时返回 0，绝不串到文明 1）；</li>
+     *   <li>sessionId 为空或找不到玩家：回退到默认文明 id=1（兼容旧单人调用）。</li>
+     * </ul>
+     */
+    public int resolveCivId(String sessionId) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            Player player = players.get(sessionId);
+            if (player != null) {
+                return Math.max(0, player.getControlledCivId());
+            }
+        }
+        return DEFAULT_PLAYER_CIV_ID;
     }
 
     /** 当前在线玩家列表（按心跳超时过滤）。 */

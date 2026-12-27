@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.springframework.web.bind.annotation.GetMapping;
@@ -143,17 +144,13 @@ public class WorldController {
      * 没带 sessionId 或认不出该玩家：退回文明 id=1，兼容旧调用。
      */
     private Civilization playerCivilization(String sessionId) {
-        if (sessionId != null && !sessionId.isBlank()) {
-            Player player = playerService.get(sessionId);
-            if (player != null) {
-                int civId = player.getControlledCivId();
-                if (civId <= 0) {
-                    return null;   // 已登录但还没分到独立文明
-                }
-                return world.findCivilization(civId);
-            }
+        int civId = playerService != null
+                ? playerService.resolveCivId(sessionId)
+                : (int) PLAYER_CIV_ID;
+        if (civId <= 0) {
+            return null;   // 已登录但还没分到独立文明
         }
-        return world.findCivilization(PLAYER_CIV_ID);
+        return world.findCivilization(civId);
     }
 
     // ==================== 玩家接口 ====================
@@ -403,11 +400,13 @@ public class WorldController {
 
     /**
      * 所有区域及其归属（含真实地形数值与战略资源）。ownerCivId 为 0 表示无主，ownerCivName 为 null。
-     * explored 为 false 表示玩家尚未探索到（前端显示为黑雾）。
+     * explored 按调用方玩家文明独立视野 ∪ 存活同盟文明视野计算。
      */
     @GetMapping("/regions")
-    public List<RegionView> getRegions() {
+    public List<RegionView> getRegions(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
+            Civilization viewer = playerCivilization(sessionId);
+            Set<Integer> visible = viewer == null ? Set.of() : world.visibleRegionsFor(viewer);
             List<RegionView> views = new ArrayList<>();
             for (Region region : world.getRegionMap().all()) {
                 int ownerId = region.getOwnerCivId();
@@ -420,19 +419,19 @@ public class WorldController {
                         }
                     }
                 }
-                views.add(toRegionView(region, ownerId, ownerName));
+                views.add(toRegionView(region, ownerId, ownerName, visible.contains(region.getId())));
             }
             return views;
         });
     }
 
-    private static RegionView toRegionView(Region region, int ownerId, String ownerName) {
+    private static RegionView toRegionView(Region region, int ownerId, String ownerName, boolean explored) {
         return new RegionView(
                 region.getId(),
                 region.getName(),
                 ownerId,
                 ownerName,
-                region.isExplored(),
+                explored,
                 region.getTerrain(),
                 region.getTerrainLabel(),
                 region.getFoodYield(),
@@ -447,17 +446,18 @@ public class WorldController {
     }
 
     /**
-     * 区域详情：返回指定区域的完整信息。
-     * 无主时 ownerCivId=0，ownerStats 为 null。
-     * 未探索区域也返回详情（前端判断是否可点击）。
+     * 区域详情：返回指定区域的完整信息（explored 按调用方文明及其同盟视野计算）。
      */
     @GetMapping("/regions/{id}/detail")
-    public RegionDetail getRegionDetail(@PathVariable int id) {
+    public RegionDetail getRegionDetail(@PathVariable int id,
+            @RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
             Region region = world.getRegionMap().get(id);
             if (region == null) {
                 return null;
             }
+            Civilization viewer = playerCivilization(sessionId);
+            boolean explored = viewer != null && world.visibleRegionsFor(viewer).contains(region.getId());
 
             int ownerId = region.getOwnerCivId();
             String ownerName = null;
@@ -512,7 +512,7 @@ public class WorldController {
             terrainDetail.put("summary", region.tacticalSummary());
 
             return new RegionDetail(region.getId(), region.getName(), ownerId, ownerName,
-                    neighborNames, region.isExplored(), ownerStats, recentEvents, terrainDetail);
+                    neighborNames, explored, ownerStats, recentEvents, terrainDetail);
         });
     }
 
@@ -542,9 +542,9 @@ public class WorldController {
      * <p>这里只做「读 + 按分支分组」，不碰任何研究逻辑。
      */
     @GetMapping("/tech-tree")
-    public TechTreeResponse getTechTree() {
+    public TechTreeResponse getTechTree(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
-            Civilization player = world.findCivilization(PLAYER_CIV_ID);
+            Civilization player = playerCivilization(sessionId);
             // 玩家不存在时按「什么都没解锁、资源点全 0」处理，面板仍能展示完整科技树结构
             List<String> playerUnlocked = player == null
                     ? new ArrayList<>()
@@ -594,13 +594,17 @@ public class WorldController {
      * 即同组已选时 ×2）。互斥组不再硬性拦人，只加价。成功返回 result，任一校验失败返回 error。
      */
     @PostMapping("/research")
-    public ResearchResult research(@RequestBody(required = false) ResearchRequest request) {
+    public ResearchResult research(@RequestBody(required = false) ResearchRequest request,
+            @RequestParam(required = false) String sessionId) {
         String techId = request == null ? null : request.techId();
         if (techId == null || techId.isBlank()) {
             return new ResearchResult(null, "请提供 techId");
         }
+        String effectiveSessionId = (request != null && request.sessionId() != null && !request.sessionId().isBlank())
+                ? request.sessionId()
+                : sessionId;
         return stateLock.withWriteLock(() -> {
-            Civilization player = world.findCivilization(PLAYER_CIV_ID);
+            Civilization player = playerCivilization(effectiveSessionId);
             if (player == null || player.getPopulation() <= 0) {
                 return new ResearchResult(null, "玩家文明不存在或已灭亡");
             }
@@ -885,8 +889,11 @@ public class WorldController {
             Map<String, Integer> playerPoints, int playerEraIndex, String playerEra) {
     }
 
-    /** 直接研究请求体：techId 是科技树节点的 id。 */
-    public record ResearchRequest(String techId) {
+    /** 直接研究请求体：techId 是科技树节点的 id，sessionId 可选（兼容单人）。 */
+    public record ResearchRequest(String techId, String sessionId) {
+        public ResearchRequest(String techId) {
+            this(techId, null);
+        }
     }
 
     /** 直接研究响应：成功给 result，校验失败给 error，另一个字段为 null。 */

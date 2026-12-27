@@ -109,6 +109,15 @@ public class Civilization {
     private int resource = PILLAR_INITIAL;
     private int military = PILLAR_INITIAL;
 
+    /** 结盟关系阈值（关系 > 50 视为盟友，可共享视野）。 */
+    public static final int ALLY_RELATION_THRESHOLD = 50;
+
+    /** 该文明对其他文明的显式同盟集合（对称维护，结盟时立即共享视野）。 */
+    private final Set<Long> allies = new LinkedHashSet<>();
+
+    /** 该文明独立已探索的区域 id 集合（支持每文明独立黑雾与盟友视野共享）。 */
+    private final Set<Integer> exploredRegions = new LinkedHashSet<>();
+
     /** 已解锁的科技节点 id，按解锁先后有序（只读视图见 {@link #getUnlockedTechs()}）。 */
     private final Set<String> unlockedTechs = new LinkedHashSet<>();
 
@@ -741,6 +750,111 @@ public class Civilization {
             for (Integer id : regionIds) {
                 if (id != null) {
                     territory.add(id);
+                }
+            }
+        }
+    }
+
+    // ==================== 独立探索视野（黑雾）与同盟 ====================
+
+    /** 该文明已探索的区域 id 只读快照。 */
+    public Set<Integer> getExploredRegions() {
+        synchronized (exploredRegions) {
+            return Collections.unmodifiableSet(new LinkedHashSet<>(exploredRegions));
+        }
+    }
+
+    /** 是否已探索指定区域。 */
+    public boolean hasExplored(int regionId) {
+        synchronized (exploredRegions) {
+            return exploredRegions.contains(regionId);
+        }
+    }
+
+    /** 标记单个区域为该文明已探索。 */
+    public void markExplored(int regionId) {
+        if (regionId <= 0) {
+            return;
+        }
+        synchronized (exploredRegions) {
+            exploredRegions.add(regionId);
+        }
+    }
+
+    /** 批量标记多个区域为已探索。 */
+    public void addAllExplored(Collection<Integer> regionIds) {
+        if (regionIds == null) {
+            return;
+        }
+        synchronized (exploredRegions) {
+            for (Integer id : regionIds) {
+                if (id != null && id > 0) {
+                    exploredRegions.add(id);
+                }
+            }
+        }
+    }
+
+    /** 整表替换已探索区域（存档恢复用）。 */
+    public void replaceExploredRegions(Collection<Integer> regionIds) {
+        synchronized (exploredRegions) {
+            exploredRegions.clear();
+            if (regionIds != null) {
+                for (Integer id : regionIds) {
+                    if (id != null && id > 0) {
+                        exploredRegions.add(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /** 与目标文明缔结显式同盟。 */
+    public void formAlliance(long otherCivId) {
+        if (otherCivId <= 0 || otherCivId == id) {
+            return;
+        }
+        synchronized (allies) {
+            allies.add(otherCivId);
+        }
+    }
+
+    /** 解除与目标文明的显式同盟。 */
+    public void breakAlliance(long otherCivId) {
+        synchronized (allies) {
+            allies.remove(otherCivId);
+        }
+    }
+
+    /** 是否与目标文明处于同盟状态（显式结盟或关系值 > 50）。 */
+    public boolean isAlliedWith(long otherCivId) {
+        if (otherCivId <= 0 || otherCivId == id) {
+            return false;
+        }
+        synchronized (allies) {
+            if (allies.contains(otherCivId)) {
+                return true;
+            }
+        }
+        return relationTo(otherCivId) > ALLY_RELATION_THRESHOLD;
+    }
+
+    /** 显式同盟列表只读快照（存档用）。 */
+    public Set<Long> getAllies() {
+        synchronized (allies) {
+            return Collections.unmodifiableSet(new LinkedHashSet<>(allies));
+        }
+    }
+
+    /** 恢复存档用：整表替换显式同盟。 */
+    public void replaceAllies(Collection<Long> allyIds) {
+        synchronized (allies) {
+            allies.clear();
+            if (allyIds != null) {
+                for (Long allyId : allyIds) {
+                    if (allyId != null && allyId > 0 && allyId != id) {
+                        allies.add(allyId);
+                    }
                 }
             }
         }

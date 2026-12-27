@@ -1,13 +1,17 @@
 package com.planet.evolution.simulation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -264,6 +268,25 @@ public class EvolutionEngine {
     /** 返回引擎使用的统一状态锁。 */
     public WorldStateLock getStateLock() {
         return stateLock;
+    }
+
+    /** 显式注入 PlayerService（测试 / 非 Spring 环境用）。 */
+    public void setPlayerService(PlayerService playerService) {
+        this.playerService = playerService;
+    }
+
+    /** 当前所有由玩家控制的文明 id 集合（未注入或无在线玩家时回退到 {1}）。 */
+    Set<Integer> playerControlledCivIds() {
+        if (playerService == null) {
+            return Set.of((int) PLAYER_CIV_ID);
+        }
+        Set<Integer> ids = playerService.getControlledCivIds();
+        return ids.isEmpty() ? Set.of((int) PLAYER_CIV_ID) : ids;
+    }
+
+    /** 判断指定文明是否由在线玩家控制。 */
+    boolean isPlayerControlledCiv(long civId) {
+        return playerControlledCivIds().contains((int) civId);
     }
 
     /** 设置是否启用 AI 叙事。 */
@@ -723,53 +746,95 @@ public class EvolutionEngine {
             String summary, String message, int year) {
     }
 
-    /** 当前待回应的外交（没有则 null）。只在 tick 线程写，HTTP 线程读，故 volatile。 */
-    private volatile PendingDiplomacy pendingDiplomacy;
+    /** 各玩家文明独立的待回应外交队列：targetCivId -> FIFO Deque。 */
+    private final Map<Integer, Deque<PendingDiplomacy>> pendingDiplomacyQueues = new ConcurrentHashMap<>();
 
-    /** 当前待回应的外交；没有则返回 null。 */
-    public PendingDiplomacy getPendingDiplomacy() {
-        return pendingDiplomacy;
+    /** 向指定目标玩家文明的外交队列入队一条提案（线程安全）。 */
+    public void enqueueDiplomacy(int targetCivId, PendingDiplomacy proposal) {
+        if (targetCivId <= 0 || proposal == null) {
+            return;
+        }
+        stateLock.withWriteLock(() ->
+                pendingDiplomacyQueues.computeIfAbsent(targetCivId, k -> new ArrayDeque<>()).addLast(proposal));
     }
 
-    /** 清掉待回应外交（玩家回应后、或对方已灭时调用）。 */
+    /** 获取指定文明的队头待回应外交（没有则返回 null）。 */
+    public PendingDiplomacy getPendingDiplomacy(int targetCivId) {
+        return stateLock.withReadLock(() -> {
+            Deque<PendingDiplomacy> queue = pendingDiplomacyQueues.get(targetCivId);
+            return (queue == null || queue.isEmpty()) ? null : queue.peekFirst();
+        });
+    }
+
+    /** 兼容旧调用：返回文明 1 的队头待回应外交。 */
+    public PendingDiplomacy getPendingDiplomacy() {
+        return getPendingDiplomacy((int) PLAYER_CIV_ID);
+    }
+
+    /** 弹出并移除指定文明的队头待回应外交（没有则返回 null）。 */
+    public PendingDiplomacy pollPendingDiplomacy(int targetCivId) {
+        return stateLock.withWriteLock(() -> {
+            Deque<PendingDiplomacy> queue = pendingDiplomacyQueues.get(targetCivId);
+            if (queue == null || queue.isEmpty()) {
+                return null;
+            }
+            PendingDiplomacy head = queue.pollFirst();
+            if (queue.isEmpty()) {
+                pendingDiplomacyQueues.remove(targetCivId);
+            }
+            return head;
+        });
+    }
+
+    /** 指定文明队列中剩余待回应外交条数。 */
+    public int pendingDiplomacyCount(int targetCivId) {
+        return stateLock.withReadLock(() -> {
+            Deque<PendingDiplomacy> queue = pendingDiplomacyQueues.get(targetCivId);
+            return queue == null ? 0 : queue.size();
+        });
+    }
+
+    /** 兼容旧调用：弹出文明 1 的队头待回应外交。 */
     public void clearDiplomacy() {
-        pendingDiplomacy = null;
+        pollPendingDiplomacy((int) PLAYER_CIV_ID);
+    }
+
+    /** 清空指定文明的队头外交（响应后或对方已灭亡时调用）。 */
+    public void clearDiplomacy(int targetCivId) {
+        pollPendingDiplomacy(targetCivId);
     }
 
     /**
      * 每年一次的 AI 主动外交判定（随机，不是固定周期）。
-     *
-     * <p>流程：找出与玩家接壤的国家 → 随机挑一个 → 按它和玩家的关系算触发概率
-     * （基础 1%，盟友 / 死敌再 +2%，中立只有 1%）→ 命中后按关系分档决定它来干什么 →
-     * 写一条 {@link EventType#AI_EVENT} 并把这条外交挂起等玩家回应。
+     * 对每个由在线玩家控制的存活文明独立检查接壤 AI 国家，提案入队该文明自己的外交队列。
      */
     private void checkDiplomacy(int year) {
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        if (player == null || player.getPopulation() <= 0) {
-            return;
-        }
-        List<Civilization> neighbors = borderingCivilizations(player);
-        if (neighbors.isEmpty()) {
-            return;
-        }
-        // 随机挑一个和玩家接壤的国家当来使
-        Civilization envoy = neighbors.get(random.nextInt(neighbors.size()));
-        int relation = player.relationTo(envoy.getId());
+        for (int targetCivId : playerControlledCivIds()) {
+            Civilization player = world.findCivilization(targetCivId);
+            if (player == null || player.getPopulation() <= 0) {
+                continue;
+            }
+            List<Civilization> neighbors = borderingCivilizations(player);
+            if (neighbors.isEmpty()) {
+                continue;
+            }
+            Civilization envoy = neighbors.get(random.nextInt(neighbors.size()));
+            int relation = player.relationTo(envoy.getId());
 
-        // 概率：基础 1%；盟友（>50）/ 死敌（<-50）额外 +2%；中立（含 ±50 边界）只有 1%
-        double chance = DIPLOMACY_BASE_CHANCE;
-        if (relation > DIPLOMACY_ALLY_RELATION || relation < DIPLOMACY_RIVAL_RELATION) {
-            chance += DIPLOMACY_EXTREME_EXTRA;
-        }
-        if (random.nextDouble() >= chance) {
-            return;
-        }
+            double chance = DIPLOMACY_BASE_CHANCE;
+            if (relation > DIPLOMACY_ALLY_RELATION || relation < DIPLOMACY_RIVAL_RELATION) {
+                chance += DIPLOMACY_EXTREME_EXTRA;
+            }
+            if (random.nextDouble() >= chance) {
+                continue;
+            }
 
-        DiplomacyAction action = diplomacyActionFor(relation);
-        String message = diplomacyMessage(envoy.getName(), action);
-        record(year, EventType.AI_EVENT, message, action.getRarity());
-        pendingDiplomacy = new PendingDiplomacy(envoy.getId(), envoy.getName(), action.name(),
-                action.getLabel(), action.getSummary(), message, year);
+            DiplomacyAction action = diplomacyActionFor(relation);
+            String message = diplomacyMessage(envoy.getName(), action);
+            record(year, EventType.AI_EVENT, message, action.getRarity());
+            enqueueDiplomacy(targetCivId, new PendingDiplomacy(envoy.getId(), envoy.getName(), action.name(),
+                    action.getLabel(), action.getSummary(), message, year));
+        }
     }
 
     /** 按关系值选本次外交动作：>50 结盟档，20~50 友好档，-20~20 中立档，-50~-20 敌意档，<-50 宣战。 */
@@ -1321,11 +1386,11 @@ public class EvolutionEngine {
         }
         int chaos = chaosLevel;
 
-        // 警觉（20~50）：所有 AI 国家每年对玩家 -1 关系
+        // 警觉（20~50）：所有 AI 国家每年对玩家文明 -1 关系
         if (chaos >= CHAOS_TIER_WARN) {
             for (Civilization civilization : world.getCivilizations()) {
-                if (civilization.getPopulation() > 0 && civilization.getId() != PLAYER_CIV_ID) {
-                    civilization.adjustRelation(PLAYER_CIV_ID, -1);
+                if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
+                    civilization.adjustRelation(player.getId(), -1);
                 }
             }
         }
@@ -1371,7 +1436,7 @@ public class EvolutionEngine {
         List<Civilization> coalition = new ArrayList<>();
         if (members == null) {
             for (Civilization civilization : world.getCivilizations()) {
-                if (civilization.getPopulation() > 0 && civilization.getId() != PLAYER_CIV_ID) {
+                if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
                     coalition.add(civilization);
                 }
             }
@@ -1385,7 +1450,7 @@ public class EvolutionEngine {
         StringBuilder names = new StringBuilder();
         for (Civilization member : coalition) {
             names.append("【").append(member.getName()).append("】");
-            member.adjustRelation(PLAYER_CIV_ID, -50);
+            member.adjustRelation(player.getId(), -50);
             coalitionMembers.add(member.getId());
         }
         record(year, EventType.WAR,
@@ -1438,18 +1503,25 @@ public class EvolutionEngine {
                 picked.add(id);
             }
         }
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        if (player != null && player.getPopulation() > 0) {
-            for (Civilization neighbor : borderingCivilizations(player)) {
-                picked.add(neighbor.getId());
-                if (picked.size() >= AI_DECISION_BATCH) {
-                    break;
+        for (int playerCivId : playerControlledCivIds()) {
+            Civilization player = world.findCivilization(playerCivId);
+            if (player != null && player.getPopulation() > 0) {
+                for (Civilization neighbor : borderingCivilizations(player)) {
+                    if (!isPlayerControlledCiv(neighbor.getId())) {
+                        picked.add(neighbor.getId());
+                    }
+                    if (picked.size() >= AI_DECISION_BATCH) {
+                        break;
+                    }
                 }
+            }
+            if (picked.size() >= AI_DECISION_BATCH) {
+                break;
             }
         }
         List<Civilization> byActivity = new ArrayList<>();
         for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getPopulation() > 0 && civilization.getId() != PLAYER_CIV_ID) {
+            if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
                 byActivity.add(civilization);
             }
         }
@@ -1591,7 +1663,7 @@ public class EvolutionEngine {
         boolean refreshLong = year % LONG_GOAL_UPDATE_INTERVAL == 0;
         List<Civilization> targets = new ArrayList<>();
         for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getPopulation() > 0 && civilization.getId() != PLAYER_CIV_ID) {
+            if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
                 targets.add(civilization);
             }
         }
@@ -1709,7 +1781,7 @@ public class EvolutionEngine {
                 break;   // 一批最多 5 个，多余的直接丢弃
             }
             Civilization civilization = findCivilization(node.path("civId").asLong(-1));
-            if (civilization == null || civilization.getId() == PLAYER_CIV_ID
+            if (civilization == null || isPlayerControlledCiv(civilization.getId())
                     || civilization.getPopulation() <= 0) {
                 continue;
             }
@@ -1915,7 +1987,7 @@ public class EvolutionEngine {
                 .append("- 某个文明只要有任何一柱低于 20，就必须选\"修复内政\"，不许扩张、不许开战\n")
                 .append("- 每个文明后面标了它的性格，决策必须符合性格：好战爱开战、和平爱结盟、")
                 .append("科技至上爱发展科技、商业爱发展经济、宗教人口多且敌视异教、扩张爱占地\n")
-                .append("- 玩家文明（id=").append(PLAYER_CIV_ID).append("）不参与决策，不要给它写 civDecisions\n")
+                .append("- 玩家文明（ids=").append(playerControlledCivIds()).append("）不参与决策，不要给它写 civDecisions\n")
                 .append("- affectedCivIds 和 targetCivId 只能用下面列出的存活文明 id，不要编造\n\n");
         prompt.append("世界状态：\n");
         prompt.append("- 当前年份：").append(year).append('\n');
@@ -1938,7 +2010,7 @@ public class EvolutionEngine {
                     .append(civilization.getWelfare()).append('/')
                     .append(civilization.getResource()).append('/')
                     .append(civilization.getMilitary())
-                    .append(civilization.getId() == PLAYER_CIV_ID ? "（玩家，不参与决策）" : "")
+                    .append(isPlayerControlledCiv(civilization.getId()) ? "（玩家，不参与决策）" : "")
                     .append('\n');
             // 最近 5 条记忆：让 AI 知道它跟谁有过节、跟谁有交情
             for (Memory memory : civilization.recentMemories(MEMORY_IN_PROMPT)) {
@@ -2048,7 +2120,7 @@ public class EvolutionEngine {
     private void applyCivDecision(int year, JsonNode decision) {
         Civilization civilization = findCivilization(decision.path("civId").asLong(-1));
         // 玩家文明不参与 AI 决策；已灭亡的文明也不再行动
-        if (civilization == null || civilization.getId() == PLAYER_CIV_ID
+        if (civilization == null || isPlayerControlledCiv(civilization.getId())
                 || civilization.getPopulation() <= 0) {
             return;
         }
@@ -2303,8 +2375,10 @@ public class EvolutionEngine {
         if (moveCost > 1.2) {
             attackerLossRate = clamp(attackerLossRate + (moveCost - 1.2) * 0.08, 0.0, 0.90);
         }
-        // 战争标记：双方和平年数清零（状态指标据此加民怨 / 紧张度、扣文化）
+        // 战争标记：双方和平年数清零，解除显式同盟
         noteWar(attacker, defender);
+        attacker.breakAlliance(defender.getId());
+        defender.breakAlliance(attacker.getId());
         // 威望：损失更小的一方算「打赢了」
         if (attackerLossRate <= defenderLossRate) {
             attacker.addPrestige(PRESTIGE_WIN_WAR);
@@ -2388,6 +2462,7 @@ public class EvolutionEngine {
         }
         best.setOwnerCivId((int) civilization.getId());
         civilization.addRegion(best.getId());
+        world.exploreAround(civilization);
         // 建新城：威望 +20
         noteNewCity(civilization);
         return "至" + best.getName() + "（" + best.getTerrainLabel() + "）";
@@ -2868,12 +2943,13 @@ public class EvolutionEngine {
         // 文明 id 计数与命名计数一并归零：重开后的「人类」必须还是 id=1（玩家文明）
         nextCivilizationId = 1;
         world.resetCivilizationIdCounter();
-        // 混乱度每局开局重置为 0，反玩家同盟一并解散
+        // 混乱度每局开局重置为 0，反玩家同盟与所有外交队列一并清空
         chaosLevel = 0;
         chaosAccumulated = 0;
         chaosAccumulatedReason = null;
         playerPeaceYears = 0;
         coalitionMembers.clear();
+        stateLock.withWriteLock(pendingDiplomacyQueues::clear);
         // 重开后的第一个文明仍是玩家（id=1）：点亮它的领土与一圈邻区，其余回到黑雾
         Civilization player = world.spawnCivilization("人类");
         world.exploreAround(player);
@@ -3178,7 +3254,7 @@ public class EvolutionEngine {
             if (civilization.getPopulation() <= 0) {
                 continue;
             }
-            boolean player = civilization.getId() == PLAYER_CIV_ID;
+            boolean player = isPlayerControlledCiv(civilization.getId());
             if (player && isResearchActive()) {
                 continue;
             }

@@ -9,8 +9,10 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -246,7 +248,8 @@ public class SaveService {
                         multipliersOf(civilization),
                         civilization.getPeaceYears(),
                         civilization.getUnrest(), civilization.getCulture(),
-                        civilization.getPrestige(), civilization.getTension()));
+                        civilization.getPrestige(), civilization.getTension(),
+                        new LinkedHashSet<>(civilization.getAllies())));
             }
             List<GameEvent> events = new ArrayList<>();
             for (GameEvent event : worldMapper.selectEvents()) {
@@ -259,11 +262,17 @@ public class SaveService {
             for (Region region : world.getRegionMap().all()) {
                 regionTerrains.put(region.getId(), region.getTerrain());
             }
+            // 各文明独立探索视野
+            Map<Integer, Set<Integer>> civExploredRegions = new LinkedHashMap<>();
+            for (Civilization civilization : world.getCivilizations()) {
+                civExploredRegions.put((int) civilization.getId(),
+                        new LinkedHashSet<>(civilization.getExploredRegions()));
+            }
             return new WorldSave(world.getYear(), planet.getName(), planet.getTemperature(),
                     planet.getHabitability(), engine.getFood(), engine.getResources(),
                     engine.currentEraIndex(), civilizations, events, world.exploredRegionIds(),
                     engine.getResearchMode(), engine.getSeeds(), engine.isGameOver(), engine.getGameOverReason(),
-                    regionTerrains, engine.getChaosLevel());
+                    regionTerrains, engine.getChaosLevel(), civExploredRegions);
         });
     }
 
@@ -312,14 +321,25 @@ public class SaveService {
                     civilization.replaceMemories(c.memories());
                     // 目标：旧存档没有这几个字段（读出 null）时按「还没有目标」处理
                     civilization.replaceGoals(c.shortTermGoal(), c.longTermGoal(), c.goalProgress());
+                    // 显式同盟：旧存档没有这个字段（读出 null）时按空集合处理
+                    civilization.replaceAllies(c.allies());
                     world.restoreCivilization(civilization);
                 }
             }
 
             world.setYear(save.year());
 
-            // 探索状态：civilizations 已放回，旧存档缺这一项时按玩家领土重算一圈（exploredRegionIds 为 null）
+            // 探索状态：优先恢复各文明独立探索视野；旧存档缺该字段时回退到旧 exploredRegionIds / 领土重算
             world.restoreExploration(save.exploredRegionIds(), PLAYER_CIV_ID);
+            if (save.civExploredRegions() != null) {
+                world.restoreCivExploration(save.civExploredRegions());
+            } else {
+                for (Civilization civilization : world.getCivilizations()) {
+                    if (civilization.getExploredRegions().isEmpty()) {
+                        world.exploreAround(civilization);
+                    }
+                }
+            }
 
             // 地形：旧存档没有这个字段（读出 null）时保留 RegionMap 构造时的默认分配
             if (save.regionTerrains() != null) {
@@ -363,7 +383,8 @@ public class SaveService {
             double food, double resources, int currentEraIndex,
             List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
             String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
-            Map<Integer, String> regionTerrains, Integer chaosLevel) {
+            Map<Integer, String> regionTerrains, Integer chaosLevel,
+            Map<Integer, Set<Integer>> civExploredRegions) {
     }
 
     /**
@@ -383,7 +404,7 @@ public class SaveService {
             List<String> unlockedTechs, String personality, Map<String, Integer> relations,
             List<Memory> memories, String shortTermGoal, String longTermGoal, Integer goalProgress,
             Map<String, Integer> points, Map<String, Double> multipliers, Integer peaceYears,
-            Integer unrest, Integer culture, Integer prestige, Integer tension) {
+            Integer unrest, Integer culture, Integer prestige, Integer tension, Set<Long> allies) {
     }
 
     /** 存档里缺四柱字段（旧存档）时按初始值 50 处理。 */
