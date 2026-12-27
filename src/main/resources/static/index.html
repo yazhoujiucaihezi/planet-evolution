@@ -193,6 +193,7 @@
         <span id="playerName" class="player-name">-</span>
         <span class="player-civ">控制：<span id="playerCiv">-</span></span>
       </div>
+      <button id="openSaveSlots" class="icon-btn save-top-btn" type="button" title="多槽位存档管理" aria-label="多槽位存档管理">💾</button>
       <button id="openAiSettings" class="icon-btn ai-gear-btn" type="button" title="AI 模型设置" aria-label="AI 模型设置">⚙</button>
     </div>
   </header>
@@ -547,6 +548,22 @@
           <button id="saveAiSettings" class="btn-primary-gold" type="button">保存配置</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 多槽位存档管理模态框（SQLite 持久化） -->
+  <div id="saveSlotsModal" class="tech-overlay" hidden>
+    <div class="tech-dialog modal-save-slots">
+      <div class="tech-head">
+        <h2>帝国档案 · 存档管理</h2>
+        <button id="closeSaveSlots" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="save-create-row">
+        <input id="saveSlotName" type="text" maxlength="60" placeholder="输入存档名称（留空自动以年份命名）">
+        <button id="createSaveSlot" class="btn-primary-gold" type="button">保存新档</button>
+      </div>
+      <p id="saveSlotsStatus" class="note">支持多槽位 SQLite 存档，读取后会覆盖当前运行中的世界状态。</p>
+      <ul id="saveSlotsList" class="save-slots-list"></ul>
     </div>
   </div>
 

@@ -36,6 +36,7 @@ import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.GameEvent;
 import com.planet.evolution.simulation.TechNode;
 import com.planet.evolution.simulation.TechTree;
+import com.planet.evolution.simulation.TerrainCalculator;
 import com.planet.evolution.model.World;
 import com.planet.evolution.ws.WorldBroadcaster;
 
@@ -329,6 +330,12 @@ public class ChatController {
         String compact = trimmed.replaceAll("[。！!.,，]", "").trim();
 
         if (clockService != null) {
+            boolean isSpeedOrPause = "暂停".equals(compact) || "暂停时间".equals(compact)
+                    || "恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact)
+                    || SPEED_FAST_PATH_PATTERN.matcher(compact).matches();
+            if (isSpeedOrPause && playerService != null && playerService.onlineCount() > 1) {
+                return new CommandResult("多人模式下请使用时间轮/投票按钮调整暂停或倍速。", null);
+            }
             if ("暂停".equals(compact) || "暂停时间".equals(compact)) {
                 clockService.pause();
                 return new CommandResult("时间已暂停。", null);
@@ -702,7 +709,7 @@ public class ChatController {
         long playerPopulation = player.getPopulation();
         long defenderPopulation = defender.getPopulation();
         int defenseBonus = region.getDefenseBonus();
-        double defenseMultiplier = 1.0 + defenseBonus / 100.0;
+        double defenseMultiplier = TerrainCalculator.defenseMultiplier(defenseBonus);
         double moveCost = region.getMoveCost();
         double effectiveDefenderPop = defenderPopulation * defenseMultiplier;
         double ratio = effectiveDefenderPop <= 0 ? Double.MAX_VALUE
@@ -736,8 +743,9 @@ public class ChatController {
             balance = "劣势";
         }
         // 高行军消耗地形额外增加攻方损耗
-        if (moveCost > 1.2) {
-            playerLossRate = Math.min(0.90, playerLossRate + (moveCost - 1.2) * 0.08);
+        double attrition = TerrainCalculator.moveAttrition(moveCost);
+        if (attrition > 0.0) {
+            playerLossRate = Math.min(0.90, playerLossRate + attrition);
         }
 
         long defenderLoss = Math.round(defenderPopulation * defenderLossRate);
@@ -1013,10 +1021,10 @@ public class ChatController {
             return "没有与领土接壤的无主区域可以扩张。";
         }
         Region region = candidates.get(0);
-        double bestScore = region.getHabitability() / Math.max(0.5, region.getMoveCost());
+        double bestScore = TerrainCalculator.expansionScore(region);
         for (int i = 1; i < candidates.size(); i++) {
             Region candidate = candidates.get(i);
-            double score = candidate.getHabitability() / Math.max(0.5, candidate.getMoveCost());
+            double score = TerrainCalculator.expansionScore(candidate);
             if (score > bestScore) {
                 bestScore = score;
                 region = candidate;

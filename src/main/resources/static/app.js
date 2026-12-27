@@ -89,6 +89,209 @@ function withSession(path) {
   return `${path}${sep}sessionId=${encodeURIComponent(sessionId)}`;
 }
 
+// ==================== 多槽位存档管理模态框（对接 /api/saves） ====================
+
+function setSaveStatusText(message, kind) {
+  const el = $('saveSlotsStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.classList.remove('ai-status-ok', 'ai-status-err');
+  if (kind === 'ok') el.classList.add('ai-status-ok');
+  else if (kind === 'err') el.classList.add('ai-status-err');
+}
+
+function formatSaveTimestamp(raw) {
+  if (!raw) return '-';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw);
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+function renderSaveSlotsList(slots) {
+  const list = $('saveSlotsList');
+  if (!list) return;
+  list.textContent = '';
+
+  const items = Array.isArray(slots) ? slots : [];
+  if (items.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'save-empty';
+    empty.textContent = '暂无 SQLite 存档，点击上方「保存新档」创建第一份档案。';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const slot of items) {
+    if (!slot) continue;
+    const li = document.createElement('li');
+    li.className = 'save-slot-card';
+
+    const info = document.createElement('div');
+    info.className = 'save-slot-info';
+
+    const title = document.createElement('div');
+    title.className = 'save-slot-title';
+    title.textContent = `${slot.name || ('存档 #' + slot.id)}`;
+
+    const meta = document.createElement('div');
+    meta.className = 'save-slot-meta';
+    const yearText = typeof slot.year === 'number' ? `Y${num(slot.year)}` : 'Y?';
+    const eraText = slot.era || '未知时代';
+    const civText = typeof slot.civCount === 'number' ? `${slot.civCount} 个文明` : '- 文明';
+    meta.textContent = `#${slot.id} · ${yearText} · ${eraText} · ${civText} · ${formatSaveTimestamp(slot.createdAt)}`;
+
+    info.appendChild(title);
+    info.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'save-slot-actions';
+
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'btn-primary-gold';
+    loadBtn.textContent = '读取';
+    loadBtn.addEventListener('click', () => loadSaveSlot(slot));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-war-sm';
+    delBtn.textContent = '删除';
+    delBtn.addEventListener('click', () => deleteSaveSlot(slot));
+
+    actions.appendChild(loadBtn);
+    actions.appendChild(delBtn);
+
+    li.appendChild(info);
+    li.appendChild(actions);
+    list.appendChild(li);
+  }
+}
+
+async function fetchSaveSlots() {
+  setSaveStatusText('正在读取存档列表…', '');
+  try {
+    const slots = await api('/api/saves', { cache: 'no-store' });
+    renderSaveSlotsList(slots);
+    setSaveStatusText(`共 ${Array.isArray(slots) ? slots.length : 0} 份存档（SQLite 本地持久化）。`, '');
+  } catch (err) {
+    renderSaveSlotsList([]);
+    setSaveStatusText('存档接口暂不可用：' + err.message, 'err');
+    if (err && err.status === 404) {
+      showNotice('多槽位存档接口尚未就绪（404）', 3000);
+    }
+  }
+}
+
+async function openSaveSlotsModal() {
+  const modal = $('saveSlotsModal');
+  if (!modal) return;
+  modal.hidden = false;
+  await fetchSaveSlots();
+  setTimeout(() => $('saveSlotName')?.focus(), 30);
+}
+
+function closeSaveSlotsModal() {
+  const modal = $('saveSlotsModal');
+  if (modal) modal.hidden = true;
+}
+
+async function createSaveSlotAction() {
+  const input = $('saveSlotName');
+  const btn = $('createSaveSlot');
+  const name = input ? input.value.trim() : '';
+  if (btn) btn.disabled = true;
+  setSaveStatusText('正在写入存档…', '');
+  try {
+    const res = await post('/api/saves', { name });
+    if (res && res.ok) {
+      if (input) input.value = '';
+      const slotName = (res.slot && res.slot.name) || name || '新存档';
+      setSaveStatusText(`✓ 已保存「${slotName}」`, 'ok');
+      showNotice(`已保存：${slotName}`, 2500);
+      await fetchSaveSlots();
+    } else {
+      const msg = (res && (res.message || res.error)) || '保存失败';
+      setSaveStatusText('✗ ' + msg, 'err');
+      showError('保存存档失败：' + msg);
+    }
+  } catch (err) {
+    setSaveStatusText('✗ 保存失败：' + err.message, 'err');
+    showError('保存存档失败：' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadSaveSlot(slot) {
+  const label = slot.name || ('存档 #' + slot.id);
+  const ok = await openConfirmModal(
+    `读取存档：${label}`,
+    `确认读取「${label}」（Y${slot.year ?? '?'} · ${slot.era || '未知时代'}）？当前世界状态将被覆盖。`,
+    '立即读取',
+    '取消'
+  );
+  if (!ok) return;
+
+  setSaveStatusText(`正在读取「${label}」…`, '');
+  try {
+    const res = await post(`/api/saves/${encodeURIComponent(slot.id)}/load`, {});
+    if (res && res.ok) {
+      closeSaveSlotsModal();
+      showNotice(res.message || `已读取存档「${label}」`, 3500);
+      await Promise.all([refresh(), refreshTechRingSilently()]);
+      if (!$('techPanel').hidden) await loadTechTree();
+    } else {
+      const msg = (res && (res.message || res.error)) || '读取失败';
+      setSaveStatusText('✗ ' + msg, 'err');
+      showError('读取存档失败：' + msg);
+    }
+  } catch (err) {
+    setSaveStatusText('✗ 读取失败：' + err.message, 'err');
+    showError('读取存档失败：' + err.message);
+  }
+}
+
+async function deleteSaveSlot(slot) {
+  const label = slot.name || ('存档 #' + slot.id);
+  const ok = await openConfirmModal(
+    `删除存档：${label}`,
+    `确认永久删除存档「${label}」？此操作不可撤销。`,
+    '确认删除',
+    '取消'
+  );
+  if (!ok) return;
+
+  try {
+    const res = await api(`/api/saves/${encodeURIComponent(slot.id)}`, { method: 'DELETE' });
+    if (res && res.ok) {
+      showNotice(res.message || `已删除存档「${label}」`, 2500);
+      await fetchSaveSlots();
+    } else {
+      const msg = (res && (res.message || res.error)) || '删除失败';
+      setSaveStatusText('✗ ' + msg, 'err');
+      showError('删除存档失败：' + msg);
+    }
+  } catch (err) {
+    setSaveStatusText('✗ 删除失败：' + err.message, 'err');
+    showError('删除存档失败：' + err.message);
+  }
+}
+
+function bindSaveSlotsModal() {
+  $('openSaveSlots').addEventListener('click', openSaveSlotsModal);
+  $('closeSaveSlots').addEventListener('click', closeSaveSlotsModal);
+  $('saveSlotsModal').addEventListener('click', (e) => {
+    if (e.target === $('saveSlotsModal')) closeSaveSlotsModal();
+  });
+  $('createSaveSlot').addEventListener('click', createSaveSlotAction);
+  $('saveSlotName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      createSaveSlotAction();
+    }
+  });
+}
+
 // ==================== 通用游戏内模态框（替代原生 prompt / confirm） ====================
 
 let _modalResolve = null;
@@ -1976,7 +2179,7 @@ const PAN_KEY_MAP = {
 };
 
 function isAnyModalOpen() {
-  const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'appModal', 'gameOverOverlay'];
+  const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay'];
   for (const id of modalIds) {
     const el = $(id);
     if (el && !el.hidden) return true;
@@ -2497,11 +2700,7 @@ function bind() {
     if (civ) await switchToCiv(civ.id, civ.name);
   });
 
-  $('saveWorld').addEventListener('click', () => run(async () => {
-    const result = await post('/api/world/save');
-    if (result && result.saved) showNotice('世界已保存');
-    else showError('保存失败：' + ((result && result.error) || '未知错误'));
-  }));
+  $('saveWorld').addEventListener('click', openSaveSlotsModal);
 
   $('aiLevel').addEventListener('change', (event) => run(() => setAiLevel(event.target.value)));
 
@@ -2528,6 +2727,7 @@ function bind() {
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     if (!$('appModal').hidden) closeAppModal(null);
+    else if (!$('saveSlotsModal').hidden) closeSaveSlotsModal();
     else if (!$('aiSettingsModal').hidden) closeAiSettingsModal();
     else if (!$('techPanel').hidden) closeTechTree();
     else if (!$('eraPicker').hidden) closeEraPicker();
@@ -2612,6 +2812,7 @@ function bind() {
     }
   });
 
+  bindSaveSlotsModal();
   bindAiSettingsModal();
   initMapEvents();
   initMapTooltip();

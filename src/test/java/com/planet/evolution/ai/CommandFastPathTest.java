@@ -93,5 +93,21 @@ class CommandFastPathTest {
 
         // Zero LLM calls for any fast-path command!
         verifyNoInteractions(mockLlm);
+
+        // When onlineCount > 1, typed pause/speed fast-path must NOT bypass multiplayer voting
+        Player p2 = playerService.join("Bob");
+        p2.setControlledCivId(2);
+        ChatController.CommandResult mpPause = chat.command(
+                new ChatController.CommandRequest("暂停", p1.getSessionId()));
+        assertNull(mpPause.error());
+        assertTrue(mpPause.result().contains("投票"));
+        ChatController.CommandResult mpSpeed = chat.command(
+                new ChatController.CommandRequest("速度 50", p1.getSessionId()));
+        assertNull(mpSpeed.error());
+        assertTrue(mpSpeed.result().contains("投票"));
+        // pause() and setSpeed(50) NOT called additionally
+        verify(clockService, org.mockito.Mockito.times(1)).pause();
+        verify(clockService, org.mockito.Mockito.never()).setSpeed(50);
+        verifyNoInteractions(mockLlm);
     }
 }

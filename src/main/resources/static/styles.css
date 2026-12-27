@@ -228,7 +228,7 @@ body {
   border-color: var(--gold-bright);
   background: rgba(30, 55, 88, 0.98);
 }
-.ai-gear-btn {
+.ai-gear-btn, .save-top-btn {
   width: 32px;
   height: 32px;
   padding: 0;
@@ -1377,6 +1377,64 @@ li.event .empty { color: var(--civ-muted); }
 }
 .tech-dialog-wide { width: min(1240px, 96vw); }
 .modal-compact { width: min(500px, 94vw); }
+.modal-save-slots { width: min(600px, 94vw); }
+.save-create-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  align-items: center;
+}
+.save-create-row input { flex: 1 1 auto; width: auto; padding: 8px 10px; font-size: 13px; }
+.save-create-row button { flex: 0 0 auto; white-space: nowrap; }
+.save-slots-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 340px;
+  overflow-y: auto;
+  display: grid;
+  gap: 8px;
+}
+.save-slots-list::-webkit-scrollbar { width: 4px; }
+.save-slots-list::-webkit-scrollbar-thumb { background: var(--gold-dim); border-radius: 2px; }
+.save-slot-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(8, 17, 30, 0.82);
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  border-radius: 8px;
+}
+.save-slot-card:hover { border-color: var(--gold-bright); }
+.save-slot-info { min-width: 0; flex: 1 1 auto; }
+.save-slot-title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-slot-meta {
+  font-size: 11.5px;
+  color: var(--civ-muted);
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.save-slot-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.save-slot-actions button { padding: 5px 10px; font-size: 12px; }
+.save-empty {
+  text-align: center;
+  padding: 20px 10px;
+  color: var(--civ-muted);
+  font-size: 12.5px;
+  background: rgba(8, 17, 30, 0.45);
+  border: 1px dashed rgba(201, 162, 75, 0.25);
+  border-radius: 8px;
+}
 
 .tech-head {
   display: flex;

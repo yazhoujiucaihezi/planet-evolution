@@ -14,7 +14,12 @@ chcp 936 >nul
 
 set "PROJECT_DIR=%~dp0"
 if "%PROJECT_DIR:~-1%"=="\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
-set "MVN=D:\JAVA\IDEA\IntelliJ IDEA 2026.1\plugins\maven\lib\maven3\bin\mvn.cmd"
+set "MVN="
+where mvn.cmd >nul 2>&1 && for /f "delims=" %%m in ('where mvn.cmd') do if not defined MVN set "MVN=%%m"
+if not defined MVN where mvn >nul 2>&1 && for /f "delims=" %%m in ('where mvn') do if not defined MVN set "MVN=%%m"
+if not defined MVN if defined MAVEN_HOME if exist "%MAVEN_HOME%\bin\mvn.cmd" set "MVN=%MAVEN_HOME%\bin\mvn.cmd"
+if not defined MVN if exist "D:\JAVA\IDEA\IntelliJ IDEA 2026.1\plugins\maven\lib\maven3\bin\mvn.cmd" set "MVN=D:\JAVA\IDEA\IntelliJ IDEA 2026.1\plugins\maven\lib\maven3\bin\mvn.cmd"
+if not defined MVN if exist "C:\Program Files\JetBrains\IntelliJ IDEA\plugins\maven\lib\maven3\bin\mvn.cmd" set "MVN=C:\Program Files\JetBrains\IntelliJ IDEA\plugins\maven\lib\maven3\bin\mvn.cmd"
 set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 if not defined PORT set "PORT=8080"
@@ -49,8 +54,8 @@ if "%SKIP_BUILD%"=="1" (
   echo [2/4] 已指定 SKIP_BUILD=1，跳过构建。
 ) else (
   echo [2/4] 正在离线构建（mvn -o clean package），首次可能较慢...
-  if not exist "%MVN%" (
-    echo [错误] 找不到 IDEA 自带的 Maven：
+  if not defined MVN (
+    echo [错误] 未找到 Maven（请加入 PATH、设置 MAVEN_HOME 或安装 IDEA）：
     echo        %MVN%
     goto :fail
   )

@@ -228,6 +228,23 @@ public class SaveService {
         save();
     }
 
+    /** 导出当前世界快照对象（供多槽位存档复用，已持读锁）。 */
+    public WorldSave exportSnapshot() {
+        return snapshot();
+    }
+
+    /** 导出当前世界快照 JSON（供 SQLite 多槽位存档复用）。 */
+    public String exportSnapshotJson() throws IOException {
+        return objectMapper.writeValueAsString(snapshot());
+    }
+
+    /** 从 JSON 字符串反序列化并恢复世界状态（已持写锁）。 */
+    public WorldSave importSnapshotJson(String json) throws IOException {
+        WorldSave save = objectMapper.readValue(json, WorldSave.class);
+        restore(save);
+        return save;
+    }
+
     /** 收集当前世界状态（读锁保护，支持在持有写锁时同线程安全重入）。 */
     WorldSave snapshot() {
         return stateLock.withReadLock(() -> {

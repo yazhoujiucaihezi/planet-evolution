@@ -954,16 +954,15 @@ public class EvolutionEngine {
         return new TerrainStats(foodSum / count, prodSum / count, sciSum / count, habSum / count);
     }
 
-    /** 地形产出 -> 资源点/四柱倍率，平滑钳制在 [0.85, 1.25]。 */
+    /** 地形产出 -> 资源点/四柱倍率，委托纯工具类 {@link TerrainCalculator}。 */
     private static double terrainYieldMultiplier(double avgYield) {
-        return clamp(0.85 + (avgYield / 4.0) * 0.40, 0.85, 1.25);
+        return TerrainCalculator.yieldMultiplier(avgYield);
     }
 
-    /** 地形人口增长/承载力倍率：综合宜居度与平均粮产，平滑钳制在 [0.75, 1.30]。 */
+    /** 地形人口增长/承载力倍率，委托纯工具类 {@link TerrainCalculator}。 */
     private double terrainGrowthMultiplier(Civilization civilization) {
         TerrainStats stats = terrainStatsOf(civilization);
-        double blended = 0.6 * stats.avgHabitability() + 0.4 * (stats.avgFood() / 2.0);
-        return clamp(blended, 0.75, 1.30);
+        return TerrainCalculator.growthMultiplier(stats.avgHabitability(), stats.avgFood());
     }
 
     /** 把产出（按系数折算后）加到某种资源点上；小数部分留到下一年，不会被取整吞掉。 */
@@ -2352,7 +2351,7 @@ public class EvolutionEngine {
         Region contested = contestedRegionOf(attacker, defender);
         int defenseBonus = contested == null ? 0 : contested.getDefenseBonus();
         double moveCost = contested == null ? TerrainType.PLAINS.getMoveCost() : contested.getMoveCost();
-        double defenseMultiplier = 1.0 + defenseBonus / 100.0;
+        double defenseMultiplier = TerrainCalculator.defenseMultiplier(defenseBonus);
 
         double ratio = powerOf(attacker) / (powerOf(defender) * defenseMultiplier);
         double attackerLossRate;
@@ -2372,8 +2371,9 @@ public class EvolutionEngine {
             balance = "攻方吃亏";
         }
         // 高行军消耗地形会略微增加进攻方额外损耗
-        if (moveCost > 1.2) {
-            attackerLossRate = clamp(attackerLossRate + (moveCost - 1.2) * 0.08, 0.0, 0.90);
+        double attrition = TerrainCalculator.moveAttrition(moveCost);
+        if (attrition > 0.0) {
+            attackerLossRate = clamp(attackerLossRate + attrition, 0.0, 0.90);
         }
         // 战争标记：双方和平年数清零，解除显式同盟
         noteWar(attacker, defender);
@@ -2450,7 +2450,7 @@ public class EvolutionEngine {
         double bestScore = -1.0;
         for (Region region : world.getRegionMap().all()) {
             if (region.isUnowned() && borders(civilization, region)) {
-                double score = region.getHabitability() / Math.max(0.5, region.getMoveCost());
+                double score = TerrainCalculator.expansionScore(region);
                 if (score > bestScore) {
                     bestScore = score;
                     best = region;
