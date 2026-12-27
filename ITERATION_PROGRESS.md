@@ -1,20 +1,24 @@
 # Planet Evolution Self-Iteration Progress
 
-> Coordinator: Antigravity Swarm (workers: `working`, `check`)
+> PM/Coordinator: Antigravity Swarm (workers: `@working` Frontend, `@backend` Backend, `@check` QA read-only)
 > Auto-save & pause rule: Stop new iterations when 5h `quota_remaining <= 10%`.
 
-## Roadmap (Frontend Civ VI First)
+## Roadmap (Terrain-First Numeric Mechanics -> Civ VI HUD -> Multiplayer -> AI -> Architecture)
 
-- [ ] **Iter 1 (Frontend Civ VI Part 1)**: Parchment map & Fog of War, Royal Navy & Antique Gold HUD, Top Yield Bar + Leader Portrait Ribbon, Top-Left Tech Medallion, Bottom-Left Gilded Minimap & Lenses, Bottom-Right Civ VI Turn Wheel, Bottom-Center Decree & Diplomacy Wax-Seal Bar, P0 XSS escaping & pacing fixes.
-- [ ] **Iter 2 (Frontend Civ VI Part 2)**: Branching Civ VI Tech Tree with Era headers & SVG connectors, in-app modals replacing native `prompt()`/`confirm()`, Golden Age Era Banner, AI Settings Modal shell, live browser visual QA.
-- [ ] **Iter 3 (Backend Phase 0)**: `@Scheduled` clock (`WorldClockScheduler`), unified `WorldStateLock`, `TechTree` 8 self-penalty fixes, `RegionMap` bidirectional symmetry, `WorldController.agree()` cleanup, JUnit 5 tests.
-- [ ] **Iter 4 (Phase 1A Multiplayer)**: Remove `PLAYER_CIV_ID = 1L` hardcoding, per-civ Fog of War + alliance vision sharing, per-civ diplomacy queue + deterministic `POST /api/diplomacy/respond`.
-- [ ] **Iter 5 (Phase 1B Real-Time)**: WebSocket `/ws/world` push + HTTP fallback, bounded event history & cursor pagination, per-region event index, session TTL/reconnect, PvP diplomacy & chat.
-- [ ] **Iter 6 (Phase 2 AI Engine)**: Multi-provider `AiConfigService` + `AiSettingsController`, Fast/Smart routing, timeouts/retries/SLF4J, split `NarrativeExecutor` pools, local command fast-path.
-- [ ] **Iter 7 (Phase 3 Architecture & Persistence)**: SQLite multi-slot saves, `EvolutionEngine`/`ChatController` modularization, portable `start.bat`/`run.ps1`, full regression.
+- [x] **Backend Phase 0**: `@Scheduled` clock (`WorldClockScheduler`), unified `WorldStateLock`, `TechTree` 8 self-penalty fixes, `RegionMap` bidirectional symmetry, `WorldController.agree()` cleanup, JUnit 5 tests (11/11 PASS, `@check` VERDICT: PASS).
+- [ ] **Real Numeric Terrain Sprint (Current)**:
+  - `@backend`: `TerrainType` 6-terrain numeric yields, per-region `elevation`/`fertility`/`strategicResource`, wired into `EvolutionEngine` combat/growth/four pillars/expansion + `/api/world/terrains` + `TerrainMechanicsTest`.
+  - `@working`: Civ VI 6-terrain SVG patterns, sepia parchment Fog of War, translucent empire tint + double-line cultural borders, on-map numeric yield overlay (`Y` toggle), Terrain/Political/Defense lenses, terrain legend & inspector numeric stats, global `escapeHtml()` XSS fix.
+  - `@check` + Live Browser Screenshot Check for user before full Civ VI HUD!
+- [ ] **Civ VI Full HUD & Tech Tree (After User Terrain Check)**: Royal Navy & Antique Gold HUD, Top Leader Ribbon, circular Tech Tree medallion, bottom-right Turn Wheel, 5-era × 4-branch SVG Tech Tree, custom modals, AI Settings modal shell.
+- [ ] **Phase 1A Multiplayer Isolation**: Remove `PLAYER_CIV_ID = 1L`, per-civ Fog of War + alliance vision sharing, per-civ diplomacy queue + deterministic `POST /api/diplomacy/respond`.
+- [ ] **Phase 1B Real-Time WebSocket**: `/ws/world` push + HTTP fallback, bounded events & cursor pagination, per-region event index, session TTL/reconnect, PvP diplomacy & chat.
+- [ ] **Phase 2 AI Engine**: Multi-provider `AiConfigService` + `AiSettingsController`, Fast/Smart routing, timeouts/retries/SLF4J, split `NarrativeExecutor` pools, local command fast-path.
+- [ ] **Phase 3 Persistence & Modularization**: SQLite multi-slot saves, `EvolutionEngine`/`ChatController` decomposition, portable `start.bat`/`run.ps1`, full regression.
 
 ## Iteration Log
 
 | Iter | Commit | Status | 5h Quota | Notes |
 | --- | --- | --- | --- | --- |
-| Baseline | pending | init | 68% | Initial snapshot before Civ VI frontend redesign |
+| Baseline | `404b7c7` | done | 68% | Initial snapshot before Civ VI frontend & swarm self-iteration |
+| Backend Phase 0 | pending | done | 57% | `WorldStateLock`, `WorldClockScheduler`, `TechTree` & `RegionMap` fixes, 11/11 JUnit 5 PASS (`@check` PASS) |

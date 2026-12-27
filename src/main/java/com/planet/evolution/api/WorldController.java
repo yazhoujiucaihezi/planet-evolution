@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
 import com.planet.evolution.mapper.WorldMapper;
@@ -67,10 +68,11 @@ public class WorldController {
     private final WorldMapper worldMapper;
     private final PlayerService playerService;
     private final VoteService voteService;
+    private final WorldStateLock stateLock;
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
             EvolutionEngine engine, SaveService saveService, WorldMapper worldMapper,
-            PlayerService playerService, VoteService voteService) {
+            PlayerService playerService, VoteService voteService, WorldStateLock stateLock) {
         this.worldService = worldService;
         this.clockService = clockService;
         this.world = world;
@@ -79,6 +81,7 @@ public class WorldController {
         this.worldMapper = worldMapper;
         this.playerService = playerService;
         this.voteService = voteService;
+        this.stateLock = stateLock;
     }
 
     /**
@@ -89,45 +92,46 @@ public class WorldController {
      */
     @GetMapping
     public WorldStateResponse getWorld(@RequestParam(required = false) String sessionId) {
-        Planet planet = world.getPlanet();
+        return stateLock.withReadLock(() -> {
+            Planet planet = world.getPlanet();
 
-        List<WorldStateResponse.CivilizationView> civilizations = new ArrayList<>();
-        long population = 0;
-        int techTotal = 0;
-        for (Civilization civilization : world.getCivilizations()) {
-            population += civilization.getPopulation();
-            techTotal += civilization.getTechLevel();
-            civilizations.add(new WorldStateResponse.CivilizationView(civilization.getId(),
-                    civilization.getName(), civilization.getFoundedYear(), civilization.getPopulation(),
-                    civilization.getTechLevel()));
-        }
-        int year = world.getYear();
-        // civilizations 仍返回全表（含灭亡文明）；两个计数为存活/累计口径
-        WorldStateResponse.WorldState state = new WorldStateResponse.WorldState(year, planet.getName(),
-                planet.getTemperature(), planet.getHabitability(), engine.getFood(), engine.getResources(),
-                population, techTotal, world.aliveCivilizationCount(), world.extinctCivilizationCount(),
-                engine.currentEra());
-        // 四柱属于「该玩家当前控制的文明」：不存在或已灭亡时给 null，前端留空
-        WorldStateResponse.Pillars pillars = null;
-        Civilization player = playerCivilization(sessionId);
-        if (player != null && player.getPopulation() > 0) {
-            pillars = new WorldStateResponse.Pillars(player.getScience(), player.getWelfare(),
-                    player.getResource(), player.getMilitary());
-        }
-        // 玩家概览：五种资源点 / 四个状态指标 / 个人时代（国家不存在时为 null）
-        WorldStateResponse.PlayerView playerView = null;
-        if (player != null) {
-            playerView = new WorldStateResponse.PlayerView(player.getId(), player.getName(),
-                    player.getFoundedYear(), player.getPopulation(), player.getTechLevel(),
-                    player.currentEra(), player.getEraIndex(),
-                    pointsOf(player), indicatorsOf(player));
-        }
-        // 终局判定：完全交给引擎（引擎按「玩家当前控制的文明」判定，灭亡与 1000 年上限都在 tick 里判完）。
-        // 这里不再兜一层写死 id=1 的逻辑——否则玩家切换到别的文明后会立刻被误判为终局。
-        boolean gameOver = engine.isGameOver();
-        String gameOverReason = engine.getGameOverReason();
-        return new WorldStateResponse(state, clockService.currentSpeed(), clockService.isPaused(), pillars,
-                playerView, gameOver, gameOverReason, civilizations);
+            List<WorldStateResponse.CivilizationView> civilizations = new ArrayList<>();
+            long population = 0;
+            int techTotal = 0;
+            for (Civilization civilization : world.getCivilizations()) {
+                population += civilization.getPopulation();
+                techTotal += civilization.getTechLevel();
+                civilizations.add(new WorldStateResponse.CivilizationView(civilization.getId(),
+                        civilization.getName(), civilization.getFoundedYear(), civilization.getPopulation(),
+                        civilization.getTechLevel()));
+            }
+            int year = world.getYear();
+            // civilizations 仍返回全表（含灭亡文明）；两个计数为存活/累计口径
+            WorldStateResponse.WorldState state = new WorldStateResponse.WorldState(year, planet.getName(),
+                    planet.getTemperature(), planet.getHabitability(), engine.getFood(), engine.getResources(),
+                    population, techTotal, world.aliveCivilizationCount(), world.extinctCivilizationCount(),
+                    engine.currentEra());
+            // 四柱属于「该玩家当前控制的文明」：不存在或已灭亡时给 null，前端留空
+            WorldStateResponse.Pillars pillars = null;
+            Civilization player = playerCivilization(sessionId);
+            if (player != null && player.getPopulation() > 0) {
+                pillars = new WorldStateResponse.Pillars(player.getScience(), player.getWelfare(),
+                        player.getResource(), player.getMilitary());
+            }
+            // 玩家概览：五种资源点 / 四个状态指标 / 个人时代（国家不存在时为 null）
+            WorldStateResponse.PlayerView playerView = null;
+            if (player != null) {
+                playerView = new WorldStateResponse.PlayerView(player.getId(), player.getName(),
+                        player.getFoundedYear(), player.getPopulation(), player.getTechLevel(),
+                        player.currentEra(), player.getEraIndex(),
+                        pointsOf(player), indicatorsOf(player));
+            }
+            // 终局判定：完全交给引擎（引擎按「玩家当前控制的文明」判定，灭亡与 1000 年上限都在 tick 里判完）。
+            boolean gameOver = engine.isGameOver();
+            String gameOverReason = engine.getGameOverReason();
+            return new WorldStateResponse(state, clockService.currentSpeed(), clockService.isPaused(), pillars,
+                    playerView, gameOver, gameOverReason, civilizations);
+        });
     }
 
     /**
@@ -163,16 +167,18 @@ public class WorldController {
      */
     @PostMapping("/player/join")
     public JoinResult join(@RequestBody(required = false) JoinRequest request) {
-        String name = request == null || request.name() == null ? "匿名" : request.name();
-        Player player = playerService.join(name);
-        // 从 1 开始扫：跳过已被别人控制的、已灭亡的文明（见 allocateCivId）
-        int candidate = allocateCivId(player.getSessionId());
-        Civilization assigned = candidate == 0 ? null : world.findCivilization(candidate);
-        boolean valid = assigned != null && assigned.getPopulation() > 0;
-        int civId = valid ? candidate : 0;
-        player.setControlledCivId(civId);
-        return new JoinResult(player.getSessionId(), civId, valid ? assigned.getName() : null,
-                world.aliveCivilizationCount());
+        return stateLock.withWriteLock(() -> {
+            String name = request == null || request.name() == null ? "匿名" : request.name();
+            Player player = playerService.join(name);
+            // 从 1 开始扫：跳过已被别人控制的、已灭亡的文明（见 allocateCivId）
+            int candidate = allocateCivId(player.getSessionId());
+            Civilization assigned = candidate == 0 ? null : world.findCivilization(candidate);
+            boolean valid = assigned != null && assigned.getPopulation() > 0;
+            int civId = valid ? candidate : 0;
+            player.setControlledCivId(civId);
+            return new JoinResult(player.getSessionId(), civId, valid ? assigned.getName() : null,
+                    world.aliveCivilizationCount());
+        });
     }
 
     /**
@@ -209,41 +215,45 @@ public class WorldController {
         if (sessionId == null || sessionId.isBlank()) {
             return new ApiResult(false, SESSION_EXPIRED_MESSAGE);
         }
-        playerService.touch(sessionId);
-        Player player = playerService.get(sessionId);
-        if (player == null) {
-            // 后端重启过 / 会话太久没心跳：内存里已经没有这个 session
-            return new ApiResult(false, SESSION_EXPIRED_MESSAGE);
-        }
-        if (request == null || request.civId() <= 0) {
-            return new ApiResult(false, "请提供 civId");
-        }
-        // 只允许切到「真实存在且存活」的文明：不存在的 id 一律拒绝，否则玩家会控制一个幻影文明
-        Civilization target = world.findCivilization(request.civId());
-        if (target == null) {
-            return new ApiResult(false, "文明 " + request.civId() + " 不存在");
-        }
-        if (target.getPopulation() <= 0) {
-            return new ApiResult(false, "文明 " + request.civId() + " 已灭亡，无法切换");
-        }
-        // 只改玩家当前控制的文明，不触发任何终局判定（终局由引擎按「当前控制的文明」重新求值）
-        player.setControlledCivId(request.civId());
-        return new ApiResult(true, "已切换到文明 " + request.civId());
+        return stateLock.withWriteLock(() -> {
+            playerService.touch(sessionId);
+            Player player = playerService.get(sessionId);
+            if (player == null) {
+                // 后端重启过 / 会话太久没心跳：内存里已经没有这个 session
+                return new ApiResult(false, SESSION_EXPIRED_MESSAGE);
+            }
+            if (request == null || request.civId() <= 0) {
+                return new ApiResult(false, "请提供 civId");
+            }
+            // 只允许切到「真实存在且存活」的文明：不存在的 id 一律拒绝，否则玩家会控制一个幻影文明
+            Civilization target = world.findCivilization(request.civId());
+            if (target == null) {
+                return new ApiResult(false, "文明 " + request.civId() + " 不存在");
+            }
+            if (target.getPopulation() <= 0) {
+                return new ApiResult(false, "文明 " + request.civId() + " 已灭亡，无法切换");
+            }
+            // 只改玩家当前控制的文明，不触发任何终局判定（终局由引擎按「当前控制的文明」重新求值）
+            player.setControlledCivId(request.civId());
+            return new ApiResult(true, "已切换到文明 " + request.civId());
+        });
     }
 
     /** 列出在线玩家。 */
     @GetMapping("/player/list")
     public List<PlayerInfo> listPlayers() {
-        List<PlayerInfo> result = new ArrayList<>();
-        for (Player p : playerService.listOnline()) {
-            String civName = null;
-            Civilization civ = world.findCivilization(p.getControlledCivId());
-            if (civ != null) {
-                civName = civ.getName();
+        return stateLock.withReadLock(() -> {
+            List<PlayerInfo> result = new ArrayList<>();
+            for (Player p : playerService.listOnline()) {
+                String civName = null;
+                Civilization civ = world.findCivilization(p.getControlledCivId());
+                if (civ != null) {
+                    civName = civ.getName();
+                }
+                result.add(new PlayerInfo(p.getSessionId(), p.getName(), p.getControlledCivId(), civName));
             }
-            result.add(new PlayerInfo(p.getSessionId(), p.getName(), p.getControlledCivId(), civName));
-        }
-        return result;
+            return result;
+        });
     }
 
     // ==================== 同步接口 ====================
@@ -258,21 +268,23 @@ public class WorldController {
     @GetMapping("/sync")
     public SyncResult sync(@RequestParam(required = false) Long since,
                           @RequestParam(required = false) String sessionId) {
-        boolean loggedIn = sessionId != null && !sessionId.isBlank();
-        boolean sessionValid = !loggedIn || playerService.get(sessionId) != null;
-        // 更新玩家心跳
-        if (loggedIn) {
-            playerService.touch(sessionId);
-        }
-        int eventCount = worldMapper.selectEvents().size();
-        int playerCount = playerService.listOnline().size();
-        // 区域归属映射
-        Map<Integer, Integer> regionOwners = new LinkedHashMap<>();
-        for (Region region : world.getRegionMap().all()) {
-            regionOwners.put(region.getId(), region.getOwnerCivId());
-        }
-        return new SyncResult(System.currentTimeMillis(), world.getYear(),
-                engine.isGameOver(), eventCount, playerCount, regionOwners, sessionValid);
+        return stateLock.withReadLock(() -> {
+            boolean loggedIn = sessionId != null && !sessionId.isBlank();
+            boolean sessionValid = !loggedIn || playerService.get(sessionId) != null;
+            // 更新玩家心跳
+            if (loggedIn) {
+                playerService.touch(sessionId);
+            }
+            int eventCount = worldMapper.selectEvents().size();
+            int playerCount = playerService.listOnline().size();
+            // 区域归属映射
+            Map<Integer, Integer> regionOwners = new LinkedHashMap<>();
+            for (Region region : world.getRegionMap().all()) {
+                regionOwners.put(region.getId(), region.getOwnerCivId());
+            }
+            return new SyncResult(System.currentTimeMillis(), world.getYear(),
+                    engine.isGameOver(), eventCount, playerCount, regionOwners, sessionValid);
+        });
     }
 
     // ==================== 投票接口 ====================
@@ -308,7 +320,7 @@ public class WorldController {
         }
     }
 
-    /** 同意投票（sessionId 走 query 参数，与 propose 一致）。 */
+    /** 同意投票（sessionId 走 query 参数，与 propose 一致）。voteService.agree() 达票时已自动执行并清空投票。 */
     @PostMapping("/vote/agree")
     public VoteResult agree(@RequestParam(required = false) String sessionId) {
         if (sessionId == null || sessionId.isBlank() || playerService.get(sessionId) == null) {
@@ -321,8 +333,6 @@ public class WorldController {
         boolean passed = voteService.agree(sessionId);
         VoteService.VoteStatus status = voteService.status();
         if (passed) {
-            // 执行投票
-            executeVote();
             return new VoteResult(true, "投票通过！", status);
         }
         return new VoteResult(true, "已同意", status);
@@ -332,16 +342,6 @@ public class WorldController {
     @GetMapping("/vote/status")
     public VoteService.VoteStatus voteStatus() {
         return voteService.status();
-    }
-
-    private void executeVote() {
-        VoteService.Vote vote = voteService.getCurrentVote();
-        if (vote == null) return;
-        if ("skip_era".equals(vote.type())) {
-            engine.skipEra(vote.targetValue());
-        } else if ("speed".equals(vote.type())) {
-            clockService.setSpeed(vote.targetValue());
-        }
     }
 
     // ==================== DTO ====================
@@ -373,22 +373,24 @@ public class WorldController {
      */
     @GetMapping("/regions")
     public List<RegionView> getRegions() {
-        List<RegionView> views = new ArrayList<>();
-        for (Region region : world.getRegionMap().all()) {
-            int ownerId = region.getOwnerCivId();
-            String ownerName = null;
-            if (ownerId != Region.UNOWNED) {
-                for (Civilization civilization : world.getCivilizations()) {
-                    if (civilization.getId() == ownerId) {
-                        ownerName = civilization.getName();
-                        break;
+        return stateLock.withReadLock(() -> {
+            List<RegionView> views = new ArrayList<>();
+            for (Region region : world.getRegionMap().all()) {
+                int ownerId = region.getOwnerCivId();
+                String ownerName = null;
+                if (ownerId != Region.UNOWNED) {
+                    for (Civilization civilization : world.getCivilizations()) {
+                        if (civilization.getId() == ownerId) {
+                            ownerName = civilization.getName();
+                            break;
+                        }
                     }
                 }
+                views.add(new RegionView(region.getId(), region.getName(), ownerId, ownerName,
+                        region.isExplored(), region.getTerrain()));
             }
-            views.add(new RegionView(region.getId(), region.getName(), ownerId, ownerName,
-                    region.isExplored(), region.getTerrain()));
-        }
-        return views;
+            return views;
+        });
     }
 
     /**
@@ -398,51 +400,53 @@ public class WorldController {
      */
     @GetMapping("/regions/{id}/detail")
     public RegionDetail getRegionDetail(@PathVariable int id) {
-        Region region = world.getRegionMap().get(id);
-        if (region == null) {
-            return null;
-        }
+        return stateLock.withReadLock(() -> {
+            Region region = world.getRegionMap().get(id);
+            if (region == null) {
+                return null;
+            }
 
-        int ownerId = region.getOwnerCivId();
-        String ownerName = null;
-        CivStats ownerStats = null;
-        if (ownerId != Region.UNOWNED) {
-            for (Civilization civilization : world.getCivilizations()) {
-                if (civilization.getId() == ownerId) {
-                    ownerName = civilization.getName();
-                    ownerStats = new CivStats(civilization.getPopulation(), civilization.getTechLevel(),
-                            civilization.getTerritory().size());
-                    break;
+            int ownerId = region.getOwnerCivId();
+            String ownerName = null;
+            CivStats ownerStats = null;
+            if (ownerId != Region.UNOWNED) {
+                for (Civilization civilization : world.getCivilizations()) {
+                    if (civilization.getId() == ownerId) {
+                        ownerName = civilization.getName();
+                        ownerStats = new CivStats(civilization.getPopulation(), civilization.getTechLevel(),
+                                civilization.getTerritory().size());
+                        break;
+                    }
                 }
             }
-        }
 
-        // 邻接区域名称列表
-        List<String> neighborNames = new ArrayList<>();
-        for (int neighborId : region.getNeighbors()) {
-            Region neighbor = world.getRegionMap().get(neighborId);
-            if (neighbor != null) {
-                neighborNames.add(neighbor.getName());
+            // 邻接区域名称列表
+            List<String> neighborNames = new ArrayList<>();
+            for (int neighborId : region.getNeighbors()) {
+                Region neighbor = world.getRegionMap().get(neighborId);
+                if (neighbor != null) {
+                    neighborNames.add(neighbor.getName());
+                }
             }
-        }
 
-        // 筛选与该区域相关的事件（描述中包含区域名）
-        String regionName = region.getName();
-        Pattern pattern = Pattern.compile(Pattern.quote(regionName));
-        List<GameEvent> allEvents = worldService.listEvents();
-        List<GameEvent> relatedEvents = allEvents.stream()
-                .filter(e -> pattern.matcher(e.description()).find())
-                .sorted(Comparator.comparingInt(GameEvent::year).reversed())
-                .limit(10)
-                .toList();
+            // 筛选与该区域相关的事件（描述中包含区域名）
+            String regionName = region.getName();
+            Pattern pattern = Pattern.compile(Pattern.quote(regionName));
+            List<GameEvent> allEvents = worldService.listEvents();
+            List<GameEvent> relatedEvents = allEvents.stream()
+                    .filter(e -> pattern.matcher(e.description()).find())
+                    .sorted(Comparator.comparingInt(GameEvent::year).reversed())
+                    .limit(10)
+                    .toList();
 
-        List<EventView> recentEvents = new ArrayList<>();
-        for (GameEvent event : relatedEvents) {
-            recentEvents.add(new EventView(event.year(), event.type().name(), event.description()));
-        }
+            List<EventView> recentEvents = new ArrayList<>();
+            for (GameEvent event : relatedEvents) {
+                recentEvents.add(new EventView(event.year(), event.type().name(), event.description()));
+            }
 
-        return new RegionDetail(region.getId(), region.getName(), ownerId, ownerName,
-                neighborNames, region.isExplored(), ownerStats, recentEvents);
+            return new RegionDetail(region.getId(), region.getName(), ownerId, ownerName,
+                    neighborNames, region.isExplored(), ownerStats, recentEvents);
+        });
     }
 
     /** 区域详情响应 */
@@ -471,30 +475,32 @@ public class WorldController {
      */
     @GetMapping("/tech-tree")
     public TechTreeResponse getTechTree() {
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        // 玩家不存在时按「什么都没解锁、资源点全 0」处理，面板仍能展示完整科技树结构
-        List<String> playerUnlocked = player == null
-                ? new ArrayList<>()
-                : new ArrayList<>(player.getUnlockedTechs());
-        Map<String, Integer> playerPoints = player == null
-                ? new LinkedHashMap<>()
-                : pointsOf(player);
-        int playerEraIndex = player == null ? 0 : player.getEraIndex();
-        String playerEra = player == null ? Civilization.ERAS[0] : player.currentEra();
+        return stateLock.withReadLock(() -> {
+            Civilization player = world.findCivilization(PLAYER_CIV_ID);
+            // 玩家不存在时按「什么都没解锁、资源点全 0」处理，面板仍能展示完整科技树结构
+            List<String> playerUnlocked = player == null
+                    ? new ArrayList<>()
+                    : new ArrayList<>(player.getUnlockedTechs());
+            Map<String, Integer> playerPoints = player == null
+                    ? new LinkedHashMap<>()
+                    : pointsOf(player);
+            int playerEraIndex = player == null ? 0 : player.getEraIndex();
+            String playerEra = player == null ? Civilization.ERAS[0] : player.currentEra();
 
-        Map<String, List<TechNode>> branches = new LinkedHashMap<>();
-        // 用 var 是为了和下面同名的响应 DTO TechNode 区分开（engine 的节点是 simulation.TechNode）
-        for (var node : TechTree.all()) {
-            boolean unlocked = player != null && player.hasUnlockedTech(node.id());
-            // 实际消耗：同组已选过别的节点时每种资源 ×2（前端据此显示"同组已选，×2"）
-            Map<String, Integer> costs = node.costs() == null ? Map.of() : node.costs();
-            Map<String, Integer> actualCosts = TechTree.actualCosts(node, player);
-            boolean penalized = TechTree.isPenalized(node, player);
-            branches.computeIfAbsent(node.branch(), key -> new ArrayList<>())
-                    .add(new TechNode(node.id(), node.name(), node.prerequisite(), costs, actualCosts,
-                            node.cost(), unlocked, penalized));
-        }
-        return new TechTreeResponse(branches, playerUnlocked, playerPoints, playerEraIndex, playerEra);
+            Map<String, List<TechNode>> branches = new LinkedHashMap<>();
+            // 用 var 是为了和下面同名的响应 DTO TechNode 区分开（engine 的节点是 simulation.TechNode）
+            for (var node : TechTree.all()) {
+                boolean unlocked = player != null && player.hasUnlockedTech(node.id());
+                // 实际消耗：同组已选过别的节点时每种资源 ×2（前端据此显示"同组已选，×2"）
+                Map<String, Integer> costs = node.costs() == null ? Map.of() : node.costs();
+                Map<String, Integer> actualCosts = TechTree.actualCosts(node, player);
+                boolean penalized = TechTree.isPenalized(node, player);
+                branches.computeIfAbsent(node.branch(), key -> new ArrayList<>())
+                        .add(new TechNode(node.id(), node.name(), node.prerequisite(), costs, actualCosts,
+                                node.cost(), unlocked, penalized));
+            }
+            return new TechTreeResponse(branches, playerUnlocked, playerPoints, playerEraIndex, playerEra);
+        });
     }
 
     /** 玩家五种资源点（键为 food / production / military / culture / science）。 */
@@ -525,42 +531,44 @@ public class WorldController {
         if (techId == null || techId.isBlank()) {
             return new ResearchResult(null, "请提供 techId");
         }
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        if (player == null || player.getPopulation() <= 0) {
-            return new ResearchResult(null, "玩家文明不存在或已灭亡");
-        }
-        com.planet.evolution.simulation.TechNode node = TechTree.getById(techId.trim());
-        if (node == null) {
-            return new ResearchResult(null, "科技树里没有这个科技：" + techId);
-        }
-        if (player.hasUnlockedTech(node.id())) {
-            return new ResearchResult(null, "已经研究过了");
-        }
-        if (node.prerequisite() != null && !player.hasUnlockedTech(node.prerequisite())) {
-            com.planet.evolution.simulation.TechNode prerequisite = TechTree.getById(node.prerequisite());
-            String prereqName = prerequisite != null ? prerequisite.name() : node.prerequisite();
-            return new ResearchResult(null, "需要先解锁【" + prereqName + "】");
-        }
-        // 实际消耗：同组已选过别的节点时每种资源 ×2
-        Map<String, Integer> costs = TechTree.actualCosts(node, player);
-        if (!TechTree.canAfford(player, costs)) {
-            return new ResearchResult(null, "资源点不够（需要 " + TechTree.costText(costs) + "）");
-        }
-        // 立即执行：扣点 → 解锁（顺带把对应产出系数 ×1.2）→ 科技 +techBonus
-        TechTree.pay(player, costs);
-        TechTree.unlock(player, node);
-        player.setTechLevel(player.getTechLevel() + node.techBonus());
-        worldMapper.insertEvent(new GameEvent(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL));
-        return new ResearchResult(
-                "已解锁【" + node.name() + "】，剩余 " + TechTree.costText(pointsOf(player)), null);
+        return stateLock.withWriteLock(() -> {
+            Civilization player = world.findCivilization(PLAYER_CIV_ID);
+            if (player == null || player.getPopulation() <= 0) {
+                return new ResearchResult(null, "玩家文明不存在或已灭亡");
+            }
+            com.planet.evolution.simulation.TechNode node = TechTree.getById(techId.trim());
+            if (node == null) {
+                return new ResearchResult(null, "科技树里没有这个科技：" + techId);
+            }
+            if (player.hasUnlockedTech(node.id())) {
+                return new ResearchResult(null, "已经研究过了");
+            }
+            if (node.prerequisite() != null && !player.hasUnlockedTech(node.prerequisite())) {
+                com.planet.evolution.simulation.TechNode prerequisite = TechTree.getById(node.prerequisite());
+                String prereqName = prerequisite != null ? prerequisite.name() : node.prerequisite();
+                return new ResearchResult(null, "需要先解锁【" + prereqName + "】");
+            }
+            // 实际消耗：同组已选过别的节点时每种资源 ×2
+            Map<String, Integer> costs = TechTree.actualCosts(node, player);
+            if (!TechTree.canAfford(player, costs)) {
+                return new ResearchResult(null, "资源点不够（需要 " + TechTree.costText(costs) + "）");
+            }
+            // 立即执行：扣点 → 解锁（顺带把对应产出系数 ×1.2）→ 科技 +techBonus
+            TechTree.pay(player, costs);
+            TechTree.unlock(player, node);
+            player.setTechLevel(player.getTechLevel() + node.techBonus());
+            worldMapper.insertEvent(new GameEvent(world.getYear(), EventType.PLAYER_COMMAND,
+                    player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL));
+            return new ResearchResult(
+                    "已解锁【" + node.name() + "】，剩余 " + TechTree.costText(pointsOf(player)), null);
+        });
     }
 
     @PostMapping("/advance")
     public AdvanceResult advance(@RequestBody AdvanceRequest request) {
         int years = Math.min(MAX_YEARS, Math.max(1, request.years()));
         worldService.advance(years);
-        return new AdvanceResult(world.getYear(), years);
+        return new AdvanceResult(stateLock.withReadLock(world::getYear), years);
     }
 
     /** 大事模式：持续推进直到下一个重大事件，或达到最大搜索年限。 */
@@ -574,14 +582,16 @@ public class WorldController {
     /** 跳过时代用：当前时代 + 可选的目标时代（最多跨 SKIP_ERA_MAX_STEPS 个）。 */
     @GetMapping("/eras")
     public EraOptions eras() {
-        int current = engine.currentEraIndex();
-        String[] names = engine.eras();
-        List<EraOption> targets = new ArrayList<>();
-        int last = Math.min(current + SKIP_ERA_MAX_STEPS, names.length - 1);
-        for (int i = current + 1; i <= last; i++) {
-            targets.add(new EraOption(i, names[i]));
-        }
-        return new EraOptions(current, engine.currentEra(), List.of(names), targets);
+        return stateLock.withReadLock(() -> {
+            int current = engine.currentEraIndex();
+            String[] names = engine.eras();
+            List<EraOption> targets = new ArrayList<>();
+            int last = Math.min(current + SKIP_ERA_MAX_STEPS, names.length - 1);
+            for (int i = current + 1; i <= last; i++) {
+                targets.add(new EraOption(i, names[i]));
+            }
+            return new EraOptions(current, engine.currentEra(), List.of(names), targets);
+        });
     }
 
     /**
@@ -593,12 +603,14 @@ public class WorldController {
         if (request == null) {
             return new SkipEraResult(null, "请提供 targetEraIndex");
         }
-        int before = engine.currentEraIndex();
-        String message = engine.skipEra(request.targetEraIndex());
-        // 时代确实推进了才算成功；否则 message 是 skipEra 给出的校验失败原因
-        return engine.currentEraIndex() > before
-                ? new SkipEraResult(message, null)
-                : new SkipEraResult(null, message);
+        return stateLock.withWriteLock(() -> {
+            int before = engine.currentEraIndex();
+            String message = engine.skipEra(request.targetEraIndex());
+            // 时代确实推进了才算成功；否则 message 是 skipEra 给出的校验失败原因
+            return engine.currentEraIndex() > before
+                    ? new SkipEraResult(message, null)
+                    : new SkipEraResult(null, message);
+        });
     }
 
     /** 新游戏：清空世界从零开始，并立刻覆盖存档文件。 */
@@ -631,7 +643,7 @@ public class WorldController {
      */
     @GetMapping("/research-mode")
     public ResearchModeResult researchMode() {
-        return new ResearchModeResult(engine.getResearchMode(), null);
+        return new ResearchModeResult(stateLock.withReadLock(engine::getResearchMode), null);
     }
 
     /**
@@ -642,14 +654,15 @@ public class WorldController {
     public ResearchModeResult setResearchMode(@RequestBody(required = false) ResearchModeRequest request) {
         String mode = request == null ? null : request.mode();
         if (mode == null || mode.isBlank()) {
-            return new ResearchModeResult(engine.getResearchMode(), "请提供 mode（active 或 passive）");
+            return new ResearchModeResult(stateLock.withReadLock(engine::getResearchMode), "请提供 mode（active 或 passive）");
         }
-        if (!engine.setResearchMode(mode)) {
-            return new ResearchModeResult(engine.getResearchMode(), "模式只能是 active 或 passive");
+        boolean updated = stateLock.withWriteLock(() -> engine.setResearchMode(mode));
+        if (!updated) {
+            return new ResearchModeResult(stateLock.withReadLock(engine::getResearchMode), "模式只能是 active 或 passive");
         }
         // 模式已经生效；存档失败只作为提示返回，不回滚模式
         String saveError = saveService == null ? null : saveService.saveWithResult();
-        return new ResearchModeResult(engine.getResearchMode(), saveError);
+        return new ResearchModeResult(stateLock.withReadLock(engine::getResearchMode), saveError);
     }
 
     /**
@@ -658,7 +671,7 @@ public class WorldController {
      */
     @GetMapping("/ai-level")
     public AiLevelResult aiLevel() {
-        return new AiLevelResult(engine.getAiLevel(), null);
+        return new AiLevelResult(stateLock.withReadLock(engine::getAiLevel), null);
     }
 
     /**
@@ -669,12 +682,13 @@ public class WorldController {
     public AiLevelResult setAiLevel(@RequestBody(required = false) AiLevelRequest request) {
         String level = request == null ? null : request.level();
         if (level == null || level.isBlank()) {
-            return new AiLevelResult(engine.getAiLevel(), "请提供 level（normal 或 high）");
+            return new AiLevelResult(stateLock.withReadLock(engine::getAiLevel), "请提供 level（normal 或 high）");
         }
-        if (!engine.setAiLevel(level)) {
-            return new AiLevelResult(engine.getAiLevel(), "level 只能是 normal 或 high");
+        boolean updated = stateLock.withWriteLock(() -> engine.setAiLevel(level));
+        if (!updated) {
+            return new AiLevelResult(stateLock.withReadLock(engine::getAiLevel), "level 只能是 normal 或 high");
         }
-        return new AiLevelResult(engine.getAiLevel(), null);
+        return new AiLevelResult(stateLock.withReadLock(engine::getAiLevel), null);
     }
 
     /** AI 参与度请求体：level 取 normal / high。 */

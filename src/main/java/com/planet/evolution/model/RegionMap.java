@@ -3,9 +3,11 @@ package com.planet.evolution.model;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * 世界区域地图：固定的简化地理区划与邻接关系。
@@ -52,6 +54,37 @@ public final class RegionMap {
         add(28, "南极洲", "tundra", 24, 30);
         add(29, "北极", "tundra", 6, 11, 17);
         add(30, "大西洋岛屿", "plains", 25, 26, 27, 28);
+        enforceSymmetricNeighbors();
+    }
+
+    /** 保证静态邻接表严格双向对称：去除自环与非法 id，若 A → B 存在则补齐 B → A。 */
+    private void enforceSymmetricNeighbors() {
+        Map<Integer, Set<Integer>> adjacency = new LinkedHashMap<>();
+        for (Region region : regions) {
+            adjacency.put(region.getId(), new LinkedHashSet<>());
+        }
+        for (Region region : regions) {
+            int from = region.getId();
+            for (Integer rawTo : region.getNeighbors()) {
+                if (rawTo == null || rawTo == from || !byId.containsKey(rawTo)) {
+                    continue;
+                }
+                adjacency.get(from).add(rawTo);
+                adjacency.get(rawTo).add(from);
+            }
+        }
+        List<Region> normalized = new ArrayList<>(regions.size());
+        Map<Integer, Region> normalizedById = new LinkedHashMap<>(byId.size());
+        for (Region region : regions) {
+            Region copy = new Region(region.getId(), region.getName(),
+                    new ArrayList<>(adjacency.get(region.getId())), region.getTerrain());
+            normalized.add(copy);
+            normalizedById.put(copy.getId(), copy);
+        }
+        regions.clear();
+        regions.addAll(normalized);
+        byId.clear();
+        byId.putAll(normalizedById);
     }
 
     private void add(int id, String name, String terrain, Integer... neighbors) {

@@ -264,22 +264,22 @@ public final class TechTree {
         nodes.add(node("mil_iron", "铁器军备", BRANCH_MILITARY, "mil_bronze", Map.of(pr, 25, mi, 15), 30, null));
         nodes.add(node("mil_cavalry", "骑兵", BRANCH_MILITARY, "mil_iron", Map.of(mi, 30, fd, 20), 40, "mil_mobility"));
         nodes.add(node("mil_castle", "城防工事", BRANCH_MILITARY, "mil_iron", Map.of(pr, 40, mi, 20), 45, "mil_mobility"));
-        nodes.add(node("mil_gunpowder", "火器", BRANCH_MILITARY, "mil_cavalry", Map.of(mi, 60, sc, 30), 60, "mil_firearm"));
-        nodes.add(node("mil_rifle", "步枪", BRANCH_MILITARY, "mil_gunpowder", Map.of(mi, 90, pr, 60), 80, "mil_firearm"));
+        nodes.add(node("mil_gunpowder", "火器", BRANCH_MILITARY, "mil_cavalry", Map.of(mi, 60, sc, 30), 60, null));
+        nodes.add(node("mil_rifle", "步枪", BRANCH_MILITARY, "mil_gunpowder", Map.of(mi, 90, pr, 60), 80, null));
         nodes.add(node("mil_tank", "装甲部队", BRANCH_MILITARY, "mil_rifle", Map.of(mi, 150, pr, 120), 110, null));
         nodes.add(node("mil_nuke", "核弹", BRANCH_MILITARY, "mil_tank", Map.of(mi, 250, sc, 300), 150, "mil_strategic"));
         // 经济
-        nodes.add(node("eco_agriculture", "农业改良", BRANCH_ECONOMY, "basic_fire", Map.of(fd, 15), 20, "eco_food"));
-        nodes.add(node("eco_irrigation", "灌溉工程", BRANCH_ECONOMY, "eco_agriculture", Map.of(fd, 30, pr, 20), 35, "eco_food"));
-        nodes.add(node("eco_factory", "工厂", BRANCH_ECONOMY, "eco_agriculture", Map.of(pr, 50, sc, 20), 50, "eco_industry"));
-        nodes.add(node("eco_banking", "银行", BRANCH_ECONOMY, "eco_factory", Map.of(pr, 70, cu, 40), 65, "eco_industry"));
-        nodes.add(node("eco_railway", "铁路", BRANCH_ECONOMY, "eco_factory", Map.of(pr, 110, sc, 60), 80, "eco_transport"));
-        nodes.add(node("eco_steamship", "轮船", BRANCH_ECONOMY, "eco_railway", Map.of(pr, 150, sc, 90), 95, "eco_transport"));
+        nodes.add(node("eco_agriculture", "农业改良", BRANCH_ECONOMY, "basic_fire", Map.of(fd, 15), 20, null));
+        nodes.add(node("eco_irrigation", "灌溉工程", BRANCH_ECONOMY, "eco_agriculture", Map.of(fd, 30, pr, 20), 35, null));
+        nodes.add(node("eco_factory", "工厂", BRANCH_ECONOMY, "eco_agriculture", Map.of(pr, 50, sc, 20), 50, null));
+        nodes.add(node("eco_banking", "银行", BRANCH_ECONOMY, "eco_factory", Map.of(pr, 70, cu, 40), 65, null));
+        nodes.add(node("eco_railway", "铁路", BRANCH_ECONOMY, "eco_factory", Map.of(pr, 110, sc, 60), 80, null));
+        nodes.add(node("eco_steamship", "轮船", BRANCH_ECONOMY, "eco_railway", Map.of(pr, 150, sc, 90), 95, null));
         nodes.add(node("eco_automation", "自动化", BRANCH_ECONOMY, "eco_railway", Map.of(pr, 200, sc, 150), 120, null));
         nodes.add(node("eco_grid", "电网", BRANCH_ECONOMY, "eco_automation", Map.of(pr, 260, sc, 200), 140, null));
         // 社会
-        nodes.add(node("soc_philosophy", "哲学", BRANCH_SOCIETY, "basic_fire", Map.of(cu, 15), 20, "soc_thought"));
-        nodes.add(node("soc_writing", "文字", BRANCH_SOCIETY, "soc_philosophy", Map.of(cu, 30, sc, 20), 35, "soc_thought"));
+        nodes.add(node("soc_philosophy", "哲学", BRANCH_SOCIETY, "basic_fire", Map.of(cu, 15), 20, null));
+        nodes.add(node("soc_writing", "文字", BRANCH_SOCIETY, "soc_philosophy", Map.of(cu, 30, sc, 20), 35, null));
         nodes.add(node("soc_law", "律法", BRANCH_SOCIETY, "soc_writing", Map.of(cu, 50, mi, 30), 45, "soc_order"));
         nodes.add(node("soc_currency", "货币", BRANCH_SOCIETY, "soc_writing", Map.of(cu, 50, pr, 30), 45, "soc_order"));
         nodes.add(node("soc_education", "教育", BRANCH_SOCIETY, "soc_law", Map.of(cu, 90, sc, 60), 70, null));
@@ -287,14 +287,14 @@ public final class TechTree {
         nodes.add(node("soc_democracy", "民主制度", BRANCH_SOCIETY, "soc_university", Map.of(cu, 220, sc, 160), 120, "soc_governance"));
         nodes.add(node("soc_welfare", "社会福利", BRANCH_SOCIETY, "soc_university", Map.of(cu, 300, fd, 200), 140, "soc_governance"));
         // 科技
-        nodes.add(node("spc_compass", "指南针", BRANCH_SPACE, "basic_fire", Map.of(sc, 20, cu, 10), 25, "spc_navigation"));
-        nodes.add(node("spc_printing", "印刷术", BRANCH_SPACE, "spc_compass", Map.of(sc, 40, cu, 30), 40, "spc_navigation"));
-        nodes.add(node("spc_astronomy", "天文学", BRANCH_SPACE, "spc_printing", Map.of(sc, 70, cu, 40), 55, "spc_science"));
-        nodes.add(node("spc_physics", "物理学", BRANCH_SPACE, "spc_astronomy", Map.of(sc, 120, pr, 60), 75, "spc_science"));
+        nodes.add(node("spc_compass", "指南针", BRANCH_SPACE, "basic_fire", Map.of(sc, 20, cu, 10), 25, null));
+        nodes.add(node("spc_printing", "印刷术", BRANCH_SPACE, "spc_compass", Map.of(sc, 40, cu, 30), 40, null));
+        nodes.add(node("spc_astronomy", "天文学", BRANCH_SPACE, "spc_printing", Map.of(sc, 70, cu, 40), 55, null));
+        nodes.add(node("spc_physics", "物理学", BRANCH_SPACE, "spc_astronomy", Map.of(sc, 120, pr, 60), 75, null));
         nodes.add(node("spc_electricity", "电力学", BRANCH_SPACE, "spc_physics", Map.of(sc, 180, pr, 120), 95, null));
         nodes.add(node("spc_computer", "计算机", BRANCH_SPACE, "spc_electricity", Map.of(sc, 260, pr, 180), 120, null));
-        nodes.add(node("spc_satellite", "卫星", BRANCH_SPACE, "spc_computer", Map.of(sc, 350, pr, 260), 150, "spc_orbit"));
-        nodes.add(node("spc_rocket", "火箭", BRANCH_SPACE, "spc_satellite", Map.of(sc, 450, pr, 350, mi, 200), 180, "spc_orbit"));
+        nodes.add(node("spc_satellite", "卫星", BRANCH_SPACE, "spc_computer", Map.of(sc, 350, pr, 260), 150, null));
+        nodes.add(node("spc_rocket", "火箭", BRANCH_SPACE, "spc_satellite", Map.of(sc, 450, pr, 350, mi, 200), 180, null));
         return List.copyOf(nodes);
     }
 }

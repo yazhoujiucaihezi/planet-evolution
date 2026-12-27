@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.stereotype.Service;
 
+import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.SaveService;
@@ -19,13 +20,15 @@ public class WorldServiceImpl implements WorldService {
     private final EvolutionEngine engine;
     private final WorldMapper worldMapper;
     private final SaveService saveService;
+    private final WorldStateLock stateLock;
 
     public WorldServiceImpl(World world, EvolutionEngine engine, WorldMapper worldMapper,
-            SaveService saveService) {
+            SaveService saveService, WorldStateLock stateLock) {
         this.world = world;
         this.engine = engine;
         this.worldMapper = worldMapper;
         this.saveService = saveService;
+        this.stateLock = stateLock;
     }
 
     @Override
@@ -41,10 +44,10 @@ public class WorldServiceImpl implements WorldService {
 
     /**
      * 实际推进：narrate 决定这段时间内是否允许发起 AI 叙事/演化请求。
-     * 用 engine 作监视器，避免自动推进（后台线程）与手动推进/跳过时代/新游戏同时改世界。
+     * 走统一写锁，避免自动推进（后台线程）与手动推进/跳过时代/新游戏/指令落地同时改世界。
      */
     private void advance(int years, boolean narrate) {
-        synchronized (engine) {
+        stateLock.withWriteLock(() -> {
             engine.setNarrateEnabled(narrate);
             for (int i = 0; i < years; i++) {
                 engine.tick();
@@ -53,7 +56,7 @@ public class WorldServiceImpl implements WorldService {
                 }
                 saveEveryHundredYears();
             }
-        }
+        });
     }
 
     /** 每推进 100 年自动存档一次（存档失败只记日志，不影响推进）。 */
@@ -66,9 +69,9 @@ public class WorldServiceImpl implements WorldService {
 
     @Override
     public MajorRunResult advanceToNextMajorEvent(int maxYears) {
-        int advanced = 0;
         // 长推进：本次不写 AI 叙事
-        synchronized (engine) {
+        return stateLock.withWriteLock(() -> {
+            int advanced = 0;
             engine.setNarrateEnabled(false);
             while (advanced < maxYears) {
                 engine.tick();
@@ -86,9 +89,9 @@ public class WorldServiceImpl implements WorldService {
                     return new MajorRunResult(world.getYear(), advanced, true, false, major);
                 }
             }
-        }
-        // 达到最大搜索年限仍未出现重大事件
-        return new MajorRunResult(world.getYear(), advanced, false, true, null);
+            // 达到最大搜索年限仍未出现重大事件
+            return new MajorRunResult(world.getYear(), advanced, false, true, null);
+        });
     }
 
     @Override

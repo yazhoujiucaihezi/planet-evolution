@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
@@ -58,13 +59,15 @@ public class SaveService {
     private final EvolutionEngine engine;
     private final WorldMapper worldMapper;
     private final ObjectMapper objectMapper;
+    private final WorldStateLock stateLock;
 
     public SaveService(World world, EvolutionEngine engine, WorldMapper worldMapper,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper, WorldStateLock stateLock) {
         this.world = world;
         this.engine = engine;
         this.worldMapper = worldMapper;
         this.objectMapper = objectMapper;
+        this.stateLock = stateLock;
     }
 
     /** 应用启动时：有存档就恢复，没有就沿用全新世界。 */
@@ -192,8 +195,8 @@ public class SaveService {
             return new SaveInfo(true, formatSaveTime(stamp), stamp, save.year(), civCount, file.length());
         } catch (Exception e) {
             log.warn("读取存档概要失败，退回运行时状态：{}", e.getMessage());
-            return new SaveInfo(true, formatSaveTime(stamp), stamp, world.getYear(),
-                    world.getCivilizations().size(), file.length());
+            return stateLock.withReadLock(() -> new SaveInfo(true, formatSaveTime(stamp), stamp,
+                    world.getYear(), world.getCivilizations().size(), file.length()));
         }
     }
 
@@ -223,129 +226,133 @@ public class SaveService {
         save();
     }
 
-    /** 收集当前世界状态。 */
-    private WorldSave snapshot() {
-        Planet planet = world.getPlanet();
-        List<CivilizationSave> civilizations = new ArrayList<>();
-        for (Civilization civilization : world.getCivilizations()) {
-            civilizations.add(new CivilizationSave(civilization.getId(), civilization.getName(),
-                    civilization.getFoundedYear(), civilization.getPopulation(), civilization.getTechLevel(),
-                    new ArrayList<>(civilization.getTerritory()), civilization.getScience(),
-                    civilization.getWelfare(), civilization.getResource(), civilization.getMilitary(),
-                    new ArrayList<>(civilization.getUnlockedTechs()),
-                    civilization.getPersonality(), new LinkedHashMap<>(civilization.getRelations()),
-                    new ArrayList<>(civilization.getMemories()),
-                    civilization.getShortTermGoal(), civilization.getLongTermGoal(),
-                    civilization.getGoalProgress(),
-                    // 五种资源点 + 五个产出系数 + 连续和平年数 + 四个状态指标
-                    new LinkedHashMap<>(civilization.pointMap()),
-                    multipliersOf(civilization),
-                    civilization.getPeaceYears(),
-                    civilization.getUnrest(), civilization.getCulture(),
-                    civilization.getPrestige(), civilization.getTension()));
-        }
-        List<GameEvent> events = new ArrayList<>();
-        for (GameEvent event : worldMapper.selectEvents()) {
-            if (event != null) {
-                events.add(event);
+    /** 收集当前世界状态（读锁保护，支持在持有写锁时同线程安全重入）。 */
+    WorldSave snapshot() {
+        return stateLock.withReadLock(() -> {
+            Planet planet = world.getPlanet();
+            List<CivilizationSave> civilizations = new ArrayList<>();
+            for (Civilization civilization : world.getCivilizations()) {
+                civilizations.add(new CivilizationSave(civilization.getId(), civilization.getName(),
+                        civilization.getFoundedYear(), civilization.getPopulation(), civilization.getTechLevel(),
+                        new ArrayList<>(civilization.getTerritory()), civilization.getScience(),
+                        civilization.getWelfare(), civilization.getResource(), civilization.getMilitary(),
+                        new ArrayList<>(civilization.getUnlockedTechs()),
+                        civilization.getPersonality(), new LinkedHashMap<>(civilization.getRelations()),
+                        new ArrayList<>(civilization.getMemories()),
+                        civilization.getShortTermGoal(), civilization.getLongTermGoal(),
+                        civilization.getGoalProgress(),
+                        // 五种资源点 + 五个产出系数 + 连续和平年数 + 四个状态指标
+                        new LinkedHashMap<>(civilization.pointMap()),
+                        multipliersOf(civilization),
+                        civilization.getPeaceYears(),
+                        civilization.getUnrest(), civilization.getCulture(),
+                        civilization.getPrestige(), civilization.getTension()));
             }
-        }
-        // 地形：静态区域由 RegionMap 定义，动态区域（如「飞出地球」新地盘）可能改过，一并存下
-        Map<Integer, String> regionTerrains = new LinkedHashMap<>();
-        for (Region region : world.getRegionMap().all()) {
-            regionTerrains.put(region.getId(), region.getTerrain());
-        }
-        return new WorldSave(world.getYear(), planet.getName(), planet.getTemperature(),
-                planet.getHabitability(), engine.getFood(), engine.getResources(),
-                engine.currentEraIndex(), civilizations, events, world.exploredRegionIds(),
-                engine.getResearchMode(), engine.getSeeds(), engine.isGameOver(), engine.getGameOverReason(),
-                regionTerrains, engine.getChaosLevel());
-    }
-
-    /** 把存档写回世界（顺序：星球 -> 文明 -> 年份 -> 探索 -> 事件 -> 引擎状态）。 */
-    private void restore(WorldSave save) {
-        Planet planet = world.getPlanet();
-        if (save.planetName() != null) {
-            planet.setName(save.planetName());
-        }
-        planet.setTemperature(save.temperature());
-        planet.setHabitability(save.habitability());
-
-        world.clearCivilizations();
-        if (save.civilizations() != null) {
-            for (CivilizationSave c : save.civilizations()) {
-                if (c == null) {
-                    continue;
-                }
-                Civilization civilization = new Civilization(c.id(), c.name(), c.foundedYear(), c.population());
-                civilization.setTechLevel(c.techLevel());
-                // 四柱：旧存档没有这几个字段（读出 null）时回落到初始值 50，
-                // 不能用原始 int——缺字段会被 Jackson 读成 0，那样一进游戏就是「四柱全崩」
-                civilization.setScience(pillarOr(c.science()));
-                civilization.setWelfare(pillarOr(c.welfare()));
-                civilization.setResource(pillarOr(c.resource()));
-                civilization.setMilitary(pillarOr(c.military()));
-                civilization.replaceTerritory(c.territory());
-                // 科技树：旧存档没有这几个字段，unlockedTechs / currentResearchId 读出 null、进度读出 0
-                civilization.replaceUnlockedTechs(c.unlockedTechs());
-                // 五种资源点：旧存档没有这个字段（读出 null）时按全 0 处理
-                restorePoints(civilization, c.points());
-                // 五种产出系数：旧存档没有时保持默认 1.0
-                restoreMultipliers(civilization, c.multipliers());
-                // 连续和平年数：旧存档没有时按 0 处理
-                civilization.setPeaceYears(c.peaceYears() == null ? 0 : c.peaceYears());
-                // 四个状态指标：旧存档没有时按 0 处理
-                civilization.replaceIndicators(c.unrest(), c.culture(), c.prestige(), c.tension());
-                // 性格：旧存档没有这个字段（读出 null）时保留构造时随机抽的那一个
-                if (c.personality() != null && !c.personality().isBlank()) {
-                    civilization.setPersonality(c.personality());
-                }
-                // 关系值：旧存档没有这个字段（读出 null）时按空表处理
-                civilization.replaceRelations(c.relations());
-                // 记忆：旧存档没有这个字段（读出 null）时按空表处理
-                civilization.replaceMemories(c.memories());
-                // 目标：旧存档没有这几个字段（读出 null）时按「还没有目标」处理
-                civilization.replaceGoals(c.shortTermGoal(), c.longTermGoal(), c.goalProgress());
-                world.restoreCivilization(civilization);
-            }
-        }
-
-        world.setYear(save.year());
-
-        // 探索状态：civilizations 已放回，旧存档缺这一项时按玩家领土重算一圈（exploredRegionIds 为 null）
-        world.restoreExploration(save.exploredRegionIds(), PLAYER_CIV_ID);
-
-        // 地形：旧存档没有这个字段（读出 null）时保留 RegionMap 构造时的默认分配
-        if (save.regionTerrains() != null) {
-            for (Map.Entry<Integer, String> entry : save.regionTerrains().entrySet()) {
-                Region region = world.getRegionMap().get(entry.getKey());
-                if (region != null && entry.getValue() != null) {
-                    region.setTerrain(entry.getValue());
-                }
-            }
-        }
-
-        List<GameEvent> events = new ArrayList<>();
-        if (save.events() != null) {
-            for (GameEvent event : save.events()) {
+            List<GameEvent> events = new ArrayList<>();
+            for (GameEvent event : worldMapper.selectEvents()) {
                 if (event != null) {
                     events.add(event);
                 }
             }
-        }
-        worldMapper.replaceEvents(events);
+            // 地形：静态区域由 RegionMap 定义，动态区域（如「飞出地球」新地盘）可能改过，一并存下
+            Map<Integer, String> regionTerrains = new LinkedHashMap<>();
+            for (Region region : world.getRegionMap().all()) {
+                regionTerrains.put(region.getId(), region.getTerrain());
+            }
+            return new WorldSave(world.getYear(), planet.getName(), planet.getTemperature(),
+                    planet.getHabitability(), engine.getFood(), engine.getResources(),
+                    engine.currentEraIndex(), civilizations, events, world.exploredRegionIds(),
+                    engine.getResearchMode(), engine.getSeeds(), engine.isGameOver(), engine.getGameOverReason(),
+                    regionTerrains, engine.getChaosLevel());
+        });
+    }
 
-        engine.restoreState(save.food(), save.resources(), save.currentEraIndex());
-        // 研究模式：旧存档没有这个字段（读出 null）时保持引擎默认的 passive
-        if (save.researchMode() != null) {
-            engine.setResearchMode(save.researchMode());
-        }
-        // 因果种子：旧存档没有这个字段（读出 null）时按空列表处理
-        engine.replaceSeeds(save.seeds());
-        // 终局状态：旧存档没有这两个字段时按「未结束」处理
-        engine.restoreGameOver(save.gameOver(), save.gameOverReason());
-        // 混乱度：旧存档没有这个字段（读出 null）时按 0 处理
-        engine.setChaosLevel(save.chaosLevel() == null ? 0 : save.chaosLevel());
+    /** 把存档写回世界（顺序：星球 -> 文明 -> 年份 -> 探索 -> 事件 -> 引擎状态），全程持写锁。 */
+    void restore(WorldSave save) {
+        stateLock.withWriteLock(() -> {
+            Planet planet = world.getPlanet();
+            if (save.planetName() != null) {
+                planet.setName(save.planetName());
+            }
+            planet.setTemperature(save.temperature());
+            planet.setHabitability(save.habitability());
+
+            world.clearCivilizations();
+            if (save.civilizations() != null) {
+                for (CivilizationSave c : save.civilizations()) {
+                    if (c == null) {
+                        continue;
+                    }
+                    Civilization civilization = new Civilization(c.id(), c.name(), c.foundedYear(), c.population());
+                    civilization.setTechLevel(c.techLevel());
+                    // 四柱：旧存档没有这几个字段（读出 null）时回落到初始值 50，
+                    // 不能用原始 int——缺字段会被 Jackson 读成 0，那样一进游戏就是「四柱全崩」
+                    civilization.setScience(pillarOr(c.science()));
+                    civilization.setWelfare(pillarOr(c.welfare()));
+                    civilization.setResource(pillarOr(c.resource()));
+                    civilization.setMilitary(pillarOr(c.military()));
+                    civilization.replaceTerritory(c.territory());
+                    // 科技树：旧存档没有这几个字段，unlockedTechs / currentResearchId 读出 null、进度读出 0
+                    civilization.replaceUnlockedTechs(c.unlockedTechs());
+                    // 五种资源点：旧存档没有这个字段（读出 null）时按全 0 处理
+                    restorePoints(civilization, c.points());
+                    // 五种产出系数：旧存档没有时保持默认 1.0
+                    restoreMultipliers(civilization, c.multipliers());
+                    // 连续和平年数：旧存档没有时按 0 处理
+                    civilization.setPeaceYears(c.peaceYears() == null ? 0 : c.peaceYears());
+                    // 四个状态指标：旧存档没有时按 0 处理
+                    civilization.replaceIndicators(c.unrest(), c.culture(), c.prestige(), c.tension());
+                    // 性格：旧存档没有这个字段（读出 null）时保留构造时随机抽的那一个
+                    if (c.personality() != null && !c.personality().isBlank()) {
+                        civilization.setPersonality(c.personality());
+                    }
+                    // 关系值：旧存档没有这个字段（读出 null）时按空表处理
+                    civilization.replaceRelations(c.relations());
+                    // 记忆：旧存档没有这个字段（读出 null）时按空表处理
+                    civilization.replaceMemories(c.memories());
+                    // 目标：旧存档没有这几个字段（读出 null）时按「还没有目标」处理
+                    civilization.replaceGoals(c.shortTermGoal(), c.longTermGoal(), c.goalProgress());
+                    world.restoreCivilization(civilization);
+                }
+            }
+
+            world.setYear(save.year());
+
+            // 探索状态：civilizations 已放回，旧存档缺这一项时按玩家领土重算一圈（exploredRegionIds 为 null）
+            world.restoreExploration(save.exploredRegionIds(), PLAYER_CIV_ID);
+
+            // 地形：旧存档没有这个字段（读出 null）时保留 RegionMap 构造时的默认分配
+            if (save.regionTerrains() != null) {
+                for (Map.Entry<Integer, String> entry : save.regionTerrains().entrySet()) {
+                    Region region = world.getRegionMap().get(entry.getKey());
+                    if (region != null && entry.getValue() != null) {
+                        region.setTerrain(entry.getValue());
+                    }
+                }
+            }
+
+            List<GameEvent> events = new ArrayList<>();
+            if (save.events() != null) {
+                for (GameEvent event : save.events()) {
+                    if (event != null) {
+                        events.add(event);
+                    }
+                }
+            }
+            worldMapper.replaceEvents(events);
+
+            engine.restoreState(save.food(), save.resources(), save.currentEraIndex());
+            // 研究模式：旧存档没有这个字段（读出 null）时保持引擎默认的 passive
+            if (save.researchMode() != null) {
+                engine.setResearchMode(save.researchMode());
+            }
+            // 因果种子：旧存档没有这个字段（读出 null）时按空列表处理
+            engine.replaceSeeds(save.seeds());
+            // 终局状态：旧存档没有这两个字段时按「未结束」处理
+            engine.restoreGameOver(save.gameOver(), save.gameOverReason());
+            // 混乱度：旧存档没有这个字段（读出 null）时按 0 处理
+            engine.setChaosLevel(save.chaosLevel() == null ? 0 : save.chaosLevel());
+        });
     }
 
     /**

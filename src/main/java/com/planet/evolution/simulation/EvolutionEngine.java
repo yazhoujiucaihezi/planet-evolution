@@ -11,7 +11,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -19,6 +18,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.ai.NarrativeExecutor;
+import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
@@ -104,9 +104,9 @@ public class EvolutionEngine {
     private int currentEraIndex = 0;
 
     /** 整局是否已结束（到 1000 年上限，或玩家文明灭亡）。 */
-    private boolean gameOver = false;
+    private volatile boolean gameOver = false;
     /** 终局原因，未结束时为 null。 */
-    private String gameOverReason = null;
+    private volatile String gameOverReason = null;
     /**
      * 本次终局是否由「玩家控制的文明全灭」造成。
      * 只用于区分 1000 年上限的终局：前者可在玩家切换到存活文明后恢复（见 {@link #checkPlayerExtinction(int)}）。
@@ -208,8 +208,8 @@ public class EvolutionEngine {
     private final PlanetProfile profile;
     private final Random random;
     private final List<GameEvent> events = new ArrayList<>();
-    /** 加锁用的锁。 */
-    private final ReentrantLock tickLock = new ReentrantLock();
+    /** 统一的世界状态读写锁（与 WorldServiceImpl / ChatController / WorldController / SaveService 共用）。 */
+    private final WorldStateLock stateLock;
 
     /** 抢 tick 锁的最长等待：这个时间内拿不到就跳过这次推进（用户操作则回「世界正忙」）。 */
     private static final long LOCK_WAIT_MILLIS = 500L;
@@ -219,16 +219,16 @@ public class EvolutionEngine {
     private static final String BUSY_MESSAGE = "世界正忙，请重试";
 
     /**
-     * 抢 tick 锁：每 {@link #LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #LOCK_WAIT_MILLIS} ms；
+     * 抢写锁：每 {@link #LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #LOCK_WAIT_MILLIS} ms；
      * 仍拿不到返回 false。
      *
-     * <p>原来直接用 {@code tryLock(2, SECONDS)} 阻塞 2 秒——由于锁内已经不含 AI 调用（见
-     * {@link #tickSafe()}），实际竞争窗口是毫秒级的，等 500ms 足够，等不到就说明真有人在做长操作。
+     * <p>由于锁内已经不含 AI 调用（见 {@link #tickSafe()}），实际竞争窗口是毫秒级的，
+     * 等 500ms 足够，等不到就说明真有人在做长操作。
      */
     private boolean acquireTickLock() throws InterruptedException {
         long deadline = System.currentTimeMillis() + LOCK_WAIT_MILLIS;
         do {
-            if (tickLock.tryLock(LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
+            if (stateLock.tryWriteLock(LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
                 return true;
             }
         } while (System.currentTimeMillis() < deadline);
@@ -245,12 +245,24 @@ public class EvolutionEngine {
     private double foodRatio = 1.0;
     private long nextCivilizationId = 1;
 
+    /** 兼容独立脚本 / 离线测试的三参构造（自带独立 WorldStateLock 实例）。 */
     public EvolutionEngine(World world, PlanetProfile profile, long seed) {
+        this(world, profile, seed, new WorldStateLock());
+    }
+
+    /** Spring 注入统一 WorldStateLock 的四参构造。 */
+    public EvolutionEngine(World world, PlanetProfile profile, long seed, WorldStateLock stateLock) {
         this.world = world;
         this.profile = profile;
         this.random = new Random(seed);
         this.food = INITIAL_FOOD;
         this.resources = INITIAL_RESOURCES;
+        this.stateLock = stateLock == null ? new WorldStateLock() : stateLock;
+    }
+
+    /** 返回引擎使用的统一状态锁。 */
+    public WorldStateLock getStateLock() {
+        return stateLock;
     }
 
     /** 设置是否启用 AI 叙事。 */
@@ -274,7 +286,7 @@ public class EvolutionEngine {
                 tickImpl();
                 return true;
             } finally {
-                tickLock.unlock();
+                stateLock.unlockWrite();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2301,14 +2313,12 @@ public class EvolutionEngine {
 
     /** 当前所有因果种子（只读副本，供存档 / 调试）。 */
     public List<Seed> getSeeds() {
-        synchronized (seeds) {
-            return new ArrayList<>(seeds);
-        }
+        return stateLock.withReadLock(() -> new ArrayList<>(seeds));
     }
 
     /** 恢复存档用：整表替换种子列表（超过容量上限时保留最新的那批）。 */
     public void replaceSeeds(List<Seed> restored) {
-        synchronized (seeds) {
+        stateLock.withWriteLock(() -> {
             seeds.clear();
             if (restored != null) {
                 for (Seed seed : restored) {
@@ -2320,7 +2330,7 @@ public class EvolutionEngine {
             while (seeds.size() > MAX_SEEDS_TOTAL) {
                 seeds.remove(0);
             }
-        }
+        });
     }
 
     /**
@@ -2333,12 +2343,12 @@ public class EvolutionEngine {
         if (seed == null || seed.rarity() < SEED_MIN_RARITY) {
             return false;
         }
-        synchronized (seeds) {
+        stateLock.withWriteLock(() -> {
             while (seeds.size() >= MAX_SEEDS_TOTAL) {
                 seeds.remove(0);   // 列表按种下顺序排列，第 0 个就是最旧的
             }
             seeds.add(seed);
-        }
+        });
         return true;
     }
 
@@ -2448,7 +2458,7 @@ public class EvolutionEngine {
         }
         List<Seed> due = new ArrayList<>();
         List<Seed> voided = new ArrayList<>();
-        synchronized (seeds) {
+        stateLock.withWriteLock(() -> {
             for (Seed seed : seeds) {
                 if ((long) seed.plantedYear() + seed.triggerAfterYears() > year) {
                     continue;
@@ -2462,7 +2472,7 @@ public class EvolutionEngine {
             }
             seeds.removeAll(voided);
             seeds.removeAll(due);
-        }
+        });
         for (Seed seed : voided) {
             System.out.println("[因果种子] 种植者（id=" + seed.plantedBy() + "）已灭亡，种子作废：「"
                     + seed.type() + "」" + seed.note());
@@ -2615,7 +2625,7 @@ public class EvolutionEngine {
             try {
                 return skipEraImpl(targetEraIndex);
             } finally {
-                tickLock.unlock();
+                stateLock.unlockWrite();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2695,7 +2705,7 @@ public class EvolutionEngine {
             try {
                 return resetWorldImpl();
             } finally {
-                tickLock.unlock();
+                stateLock.unlockWrite();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2720,9 +2730,7 @@ public class EvolutionEngine {
         world.getPlanet().setTemperature(INITIAL_TEMPERATURE);
         world.getPlanet().setHabitability(INITIAL_HABITABILITY);
         // 历史事件：引擎缓冲区与世界存储都清空
-        synchronized (events) {
-            events.clear();
-        }
+        stateLock.withWriteLock(events::clear);
         if (worldMapper != null) {
             worldMapper.clearEvents();
         }
@@ -2732,9 +2740,7 @@ public class EvolutionEngine {
         pendingSprouts.clear();
         // 上一局的目标更新回复也不能落到新世界上
         pendingGoals.clear();
-        synchronized (seeds) {
-            seeds.clear();
-        }
+        stateLock.withWriteLock(seeds::clear);
         // 文明 id 计数与命名计数一并归零：重开后的「人类」必须还是 id=1（玩家文明）
         nextCivilizationId = 1;
         world.resetCivilizationIdCounter();
@@ -2804,7 +2810,7 @@ public class EvolutionEngine {
             try {
                 return newGameWithEraImpl(key);
             } finally {
-                tickLock.unlock();
+                stateLock.unlockWrite();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -3334,24 +3340,20 @@ public class EvolutionEngine {
     }
 
     private void record(int year, EventType type, String description, int rarity) {
-        // AI 叙事线程也会写事件，加锁保护
-        synchronized (events) {
-            events.add(new GameEvent(year, type, description, rarity));
-        }
+        // AI 叙事线程也会写事件，走统一写锁保护
+        stateLock.withWriteLock(() -> events.add(new GameEvent(year, type, description, rarity)));
     }
 
     public List<GameEvent> getEvents() {
-        synchronized (events) {
-            return Collections.unmodifiableList(new ArrayList<>(events));
-        }
+        return stateLock.withReadLock(() -> Collections.unmodifiableList(new ArrayList<>(events)));
     }
 
     public List<GameEvent> drainEvents() {
-        synchronized (events) {
+        return stateLock.withWriteLock(() -> {
             List<GameEvent> drained = new ArrayList<>(events);
             events.clear();
             return drained;
-        }
+        });
     }
 
     public double getFood() {

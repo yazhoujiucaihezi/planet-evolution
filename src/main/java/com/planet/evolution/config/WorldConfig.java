@@ -32,7 +32,7 @@ public class WorldConfig {
     }
 
     @Bean
-    public EvolutionEngine evolutionEngine(World world, PlanetProfile planetProfile) {
-        return new EvolutionEngine(world, planetProfile, SEED);
+    public EvolutionEngine evolutionEngine(World world, PlanetProfile planetProfile, WorldStateLock stateLock) {
+        return new EvolutionEngine(world, planetProfile, SEED, stateLock);
     }
 }

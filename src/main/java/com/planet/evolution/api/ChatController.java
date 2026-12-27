@@ -5,8 +5,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
+import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
@@ -144,16 +145,27 @@ public class ChatController {
     private final ObjectMapper objectMapper;
     /** 在线玩家服务：按 sessionId 找到「这次指令是谁发的」，再定位其当前控制的文明。 */
     private final PlayerService playerService;
-    private final ReentrantLock commandLock = new ReentrantLock();
+    /** 统一的世界状态读写锁。 */
+    private final WorldStateLock stateLock;
 
+    /** 兼容旧直接构造调用（复用引擎自带锁，若引擎为空则新建）。 */
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
+        this(world, engine, aiNarrator, worldMapper, objectMapper, playerService,
+                engine != null ? engine.getStateLock() : new WorldStateLock());
+    }
+
+    @Autowired
+    public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
+            WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService,
+            WorldStateLock stateLock) {
         this.world = world;
         this.engine = engine;
         this.aiNarrator = aiNarrator;
         this.worldMapper = worldMapper;
         this.objectMapper = objectMapper;
         this.playerService = playerService;
+        this.stateLock = stateLock == null ? new WorldStateLock() : stateLock;
     }
 
     /** 抢指令锁的最长等待：AI 调用已挪到锁外，单次持锁只做内存操作，正常远低于此值。 */
@@ -167,14 +179,22 @@ public class ChatController {
     /** 认不出「本次指令的玩家文明」时的提示。 */
     private static final String NO_CIV_MESSAGE = "找不到你控制的文明（可能还没分配、尚未诞生或已灭亡）";
 
-    /**
-     * 抢指令锁：每 {@link #COMMAND_LOCK_RETRY_MILLIS} ms 重试一次，最多等
-     * {@link #COMMAND_LOCK_TIMEOUT_MILLIS} ms；仍拿不到返回 false（调用方回「世界正忙」）。
-     */
-    private boolean acquireCommandLock() throws InterruptedException {
+    /** 抢读锁：每 {@link #COMMAND_LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #COMMAND_LOCK_TIMEOUT_MILLIS} ms。 */
+    private boolean acquireCommandReadLock() throws InterruptedException {
         long deadline = System.currentTimeMillis() + COMMAND_LOCK_TIMEOUT_MILLIS;
         do {
-            if (commandLock.tryLock(COMMAND_LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
+            if (stateLock.tryReadLock(COMMAND_LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+        } while (System.currentTimeMillis() < deadline);
+        return false;
+    }
+
+    /** 抢写锁：每 {@link #COMMAND_LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #COMMAND_LOCK_TIMEOUT_MILLIS} ms。 */
+    private boolean acquireCommandWriteLock() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + COMMAND_LOCK_TIMEOUT_MILLIS;
+        do {
+            if (stateLock.tryWriteLock(COMMAND_LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
                 return true;
             }
         } while (System.currentTimeMillis() < deadline);
@@ -207,10 +227,10 @@ public class ChatController {
      * </ol>
      */
     private CommandResult executeCommand(String text, String sessionId) {
-        // ---------- 第 1 段：持锁，认出玩家并拼 prompt ----------
+        // ---------- 第 1 段：持读锁，认出玩家并拼 prompt ----------
         String prompt;
         try {
-            if (!acquireCommandLock()) {
+            if (!acquireCommandReadLock()) {
                 return busyResult();
             }
         } catch (InterruptedException e) {
@@ -227,7 +247,7 @@ public class ChatController {
             }
             prompt = buildPrompt(text, player);
         } finally {
-            commandLock.unlock();
+            stateLock.unlockRead();
         }
 
         // ---------- 第 2 段：不持锁，调 AI 并解析 ----------
@@ -244,9 +264,9 @@ public class ChatController {
             return new CommandResult(null, "指令失败：AI 说了：" + previewAiReply(reply));
         }
 
-        // ---------- 第 3 段：再持锁，落地改动 ----------
+        // ---------- 第 3 段：再持写锁，落地改动 ----------
         try {
-            if (!acquireCommandLock()) {
+            if (!acquireCommandWriteLock()) {
                 return busyResult();
             }
         } catch (InterruptedException e) {
@@ -256,7 +276,7 @@ public class ChatController {
         try {
             return applyCommand(text, sessionId, cmd);
         } finally {
-            commandLock.unlock();
+            stateLock.unlockWrite();
         }
     }
 
@@ -1102,7 +1122,7 @@ public class ChatController {
     /** 当前世界混乱度（前端进度条轮询这个接口，0~100）。 */
     @GetMapping("/chaos")
     public ChaosState chaos() {
-        return new ChaosState(engine == null ? 0 : engine.getChaosLevel());
+        return stateLock.withReadLock(() -> new ChaosState(engine == null ? 0 : engine.getChaosLevel()));
     }
 
     /** 混乱度对外视图。 */
@@ -1112,13 +1132,15 @@ public class ChatController {
     /** 当前待回应的 AI 外交（前端「外交提示条」轮询这个接口）。没有时 pending=false。 */
     @GetMapping("/diplomacy")
     public DiplomacyState diplomacy() {
-        EvolutionEngine.PendingDiplomacy pending = engine == null ? null : engine.getPendingDiplomacy();
-        if (pending == null) {
-            return DiplomacyState.none();
-        }
-        // prompt 已经拼好（如「文明-3请求结盟」），前端直接接在「有人在等你回应：」后面
-        return new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
-                pending.actionLabel(), pending.civName() + pending.summary(), pending.year());
+        return stateLock.withReadLock(() -> {
+            EvolutionEngine.PendingDiplomacy pending = engine == null ? null : engine.getPendingDiplomacy();
+            if (pending == null) {
+                return DiplomacyState.none();
+            }
+            // prompt 已经拼好（如「文明-3请求结盟」），前端直接接在「有人在等你回应：」后面
+            return new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
+                    pending.actionLabel(), pending.civName() + pending.summary(), pending.year());
+        });
     }
 
     /**
