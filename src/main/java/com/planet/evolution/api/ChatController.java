@@ -19,10 +19,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
+import com.planet.evolution.mapper.impl.WorldMapperImpl;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
 import com.planet.evolution.model.Player;
 import com.planet.evolution.model.Region;
+import com.planet.evolution.service.ChatRoomService;
 import com.planet.evolution.service.PlayerService;
 import com.planet.evolution.simulation.EventType;
 import com.planet.evolution.simulation.EvolutionEngine;
@@ -30,6 +32,7 @@ import com.planet.evolution.simulation.GameEvent;
 import com.planet.evolution.simulation.TechNode;
 import com.planet.evolution.simulation.TechTree;
 import com.planet.evolution.model.World;
+import com.planet.evolution.ws.WorldBroadcaster;
 
 /**
  * 玩家自然语言指挥：用 AI 把一句话翻译成结构化指令，再在本地执行。
@@ -148,6 +151,20 @@ public class ChatController {
     private final PlayerService playerService;
     /** 统一的世界状态读写锁。 */
     private final WorldStateLock stateLock;
+    @Autowired(required = false)
+    private ChatRoomService chatRoomService;
+    @Autowired(required = false)
+    private WorldBroadcaster broadcaster;
+
+    /** 显式注入多人聊天服务（测试用）。 */
+    public void setChatRoomService(ChatRoomService chatRoomService) {
+        this.chatRoomService = chatRoomService;
+    }
+
+    /** 显式注入 WebSocket 广播器（测试用）。 */
+    public void setBroadcaster(WorldBroadcaster broadcaster) {
+        this.broadcaster = broadcaster;
+    }
 
     /** 兼容旧直接构造调用（复用引擎自带锁，若引擎为空则新建）。 */
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
@@ -1150,7 +1167,7 @@ public class ChatController {
     public record ChaosState(int chaosLevel) {
     }
 
-    /** 当前待回应的 AI 外交（前端「外交提示条」轮询这个接口）。没有时 pending=false。 */
+    /** 当前待回应的 AI / PvP 外交（前端「外交提示条」轮询）。没有时 pending=false。 */
     @GetMapping("/diplomacy")
     public DiplomacyState diplomacy(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
@@ -1166,9 +1183,216 @@ public class ChatController {
             if (pending == null) {
                 return DiplomacyState.none();
             }
+            int remaining = engine.pendingDiplomacyCount(civId);
             return new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
-                    pending.actionLabel(), pending.civName() + pending.summary(), pending.year());
+                    pending.actionLabel(), pending.civName() + pending.summary(), pending.year(), remaining);
         });
+    }
+
+    /**
+     * PvP 外交提案接口：接受 {@code {"sessionId":"...","targetCivId":2,"action":"alliance"|"peace"|"trade"|"war"}}。
+     * <ul>
+     *   <li>{@code war}：立即解除同盟、降低关系、记录事件并广播 WS；</li>
+     *   <li>{@code alliance}/{@code peace}/{@code trade}：若对方由玩家控制则入队对方待回应外交队列并推送 WS；
+     *       若对方为纯 AI 文明，则纯本地确定性结算（零 LLM 调用）。</li>
+     * </ul>
+     */
+    @PostMapping("/diplomacy/propose")
+    public DiplomacyProposeResult proposeDiplomacy(
+            @RequestBody(required = false) DiplomacyProposeRequest request) {
+        if (request == null || request.targetCivId() == null || request.targetCivId() <= 0) {
+            return new DiplomacyProposeResult(false, "请指定有效目标文明。");
+        }
+        String actionKey = request.action() == null ? "" : request.action().trim().toLowerCase();
+        if (!Set.of("alliance", "peace", "trade", "war").contains(actionKey)) {
+            return new DiplomacyProposeResult(false, "不支持的外交动作：" + actionKey);
+        }
+        EvolutionEngine.PendingDiplomacy[] pushed = new EvolutionEngine.PendingDiplomacy[1];
+        int[] pushTarget = new int[1];
+        GameEvent[] pushedEvent = new GameEvent[1];
+        DiplomacyProposeResult result = stateLock.withWriteLock(() -> {
+            Civilization actor = playerCivilization(request.sessionId());
+            if (actor == null) {
+                return new DiplomacyProposeResult(false, NO_CIV_MESSAGE);
+            }
+            Civilization target = findCivilization(request.targetCivId());
+            if (target == null || target.getPopulation() <= 0) {
+                return new DiplomacyProposeResult(false, "目标文明不存在或已灭亡。");
+            }
+            if (target.getId() == actor.getId()) {
+                return new DiplomacyProposeResult(false, "不能对自己发起外交。");
+            }
+            int year = world.getYear();
+            if ("war".equals(actionKey)) {
+                actor.breakAlliance(target.getId());
+                target.breakAlliance(actor.getId());
+                rememberBothWays(actor, target, year, "宣战",
+                        "我们向" + target.getName() + "宣战",
+                        actor.getName() + "向我们宣战", -1.0, DIPLOMACY_WAR_RELATION);
+                pushedEvent[0] = recordAndReturn(year, EventType.WAR,
+                        "【" + actor.getName() + "】正式向【" + target.getName() + "】宣战！", RARITY_ATTACK);
+                return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 宣战，同盟已解除。");
+            }
+
+            EvolutionEngine.DiplomacyAction action = switch (actionKey) {
+                case "alliance" -> EvolutionEngine.DiplomacyAction.ALLIANCE;
+                case "trade" -> EvolutionEngine.DiplomacyAction.TRADE;
+                default -> EvolutionEngine.DiplomacyAction.REQUEST;
+            };
+            String label = "peace".equals(actionKey) ? "媾和" : action.getLabel();
+            String summary = "peace".equals(actionKey) ? "请求媾和" : action.getSummary();
+
+            boolean targetIsPlayer = playerService != null
+                    && playerService.isControlledByOther((int) target.getId(), request.sessionId());
+            if (targetIsPlayer && engine != null) {
+                EvolutionEngine.PendingDiplomacy proposal = new EvolutionEngine.PendingDiplomacy(
+                        actor.getId(), actor.getName(), action.name(), label, summary,
+                        "【" + actor.getName() + "】向【" + target.getName() + "】" + summary + "。", year);
+                engine.enqueueDiplomacy((int) target.getId(), proposal);
+                pushed[0] = proposal;
+                pushTarget[0] = (int) target.getId();
+                return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 发送" + label + "提案。");
+            }
+
+            // 目标为 AI 文明：纯本地确定性结算（零 LLM 调用）
+            int rel = actor.relationTo(target.getId());
+            if ("peace".equals(actionKey)) {
+                int boost = rel < 0 ? Math.min(20, -rel) : 5;
+                rememberBothWays(actor, target, year, "媾和",
+                        "我们与" + target.getName() + "达成媾和",
+                        "我们与" + actor.getName() + "达成媾和", 0.5, boost);
+                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
+                        "【" + actor.getName() + "】与【" + target.getName() + "】达成媾和。", RARITY_PEACEFUL);
+                return new DiplomacyProposeResult(true, target.getName() + " 接受了你的媾和请求。");
+            }
+            if ("alliance".equals(actionKey)) {
+                if (rel >= -10) {
+                    actor.formAlliance(target.getId());
+                    target.formAlliance(actor.getId());
+                    rememberBothWays(actor, target, year, "结盟",
+                            "我们与" + target.getName() + "结盟",
+                            "我们与" + actor.getName() + "结盟", 1.0, 30);
+                    pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
+                            "【" + actor.getName() + "】与【" + target.getName() + "】缔结同盟。", RARITY_PEACEFUL);
+                    return new DiplomacyProposeResult(true, target.getName() + " 接受了结盟请求，双方共享视野！");
+                }
+                return new DiplomacyProposeResult(false, target.getName() + " 关系过低（" + rel + "），拒绝了结盟。");
+            }
+            // trade
+            if (rel >= -30) {
+                bumpResource(actor, DIPLOMACY_TRADE_RESOURCE_GAIN);
+                bumpResource(target, DIPLOMACY_TRADE_RESOURCE_GAIN);
+                rememberBothWays(actor, target, year, "通商",
+                        "我们与" + target.getName() + "通商",
+                        "我们与" + actor.getName() + "通商", 0.5, 5);
+                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
+                        "【" + actor.getName() + "】与【" + target.getName() + "】开启通商。", RARITY_PEACEFUL);
+                return new DiplomacyProposeResult(true, target.getName() + " 同意通商，双方资源 +5。");
+            }
+            return new DiplomacyProposeResult(false, target.getName() + " 拒绝了你的通商请求。");
+        });
+        if (broadcaster != null) {
+            if (pushed[0] != null) {
+                broadcaster.sendDiplomacy(pushTarget[0], pushed[0]);
+            }
+            if (pushedEvent[0] != null) {
+                broadcaster.broadcastEvents(List.of(pushedEvent[0]));
+            }
+        }
+        return result;
+    }
+
+    private GameEvent recordAndReturn(int year, EventType type, String description, int rarity) {
+        GameEvent event = new GameEvent(year, type, description, rarity);
+        if (worldMapper instanceof WorldMapperImpl impl) {
+            return impl.insertAndReturn(event);
+        }
+        if (worldMapper != null) {
+            worldMapper.insertEvent(event);
+        }
+        return event;
+    }
+
+    /** PvP 外交提案请求体与响应体。 */
+    public record DiplomacyProposeRequest(String sessionId, Integer targetCivId, String action) {
+    }
+
+    public record DiplomacyProposeResult(boolean ok, String message) {
+    }
+
+    // ==================== 多人实时聊天（WORLD / ALLIANCE / DIRECT） ====================
+
+    @PostMapping("/chat/send")
+    public ChatSendResult sendChat(@RequestBody(required = false) ChatSendRequest request) {
+        if (chatRoomService == null) {
+            return new ChatSendResult(false, null, "聊天服务未启用");
+        }
+        if (request == null || request.text() == null || request.text().isBlank()) {
+            return new ChatSendResult(false, null, "消息内容不能为空");
+        }
+        String sessionId = request.sessionId();
+        Player sender = (sessionId != null && !sessionId.isBlank() && playerService != null)
+                ? playerService.get(sessionId) : null;
+        int fromCivId = stateLock.withReadLock(() -> {
+            Civilization civ = playerCivilization(sessionId);
+            return civ == null ? 0 : (int) civ.getId();
+        });
+        String fromName = sender != null ? sender.getName()
+                : (fromCivId > 0 ? "文明-" + fromCivId : "匿名");
+
+        ChatRoomService.ChatMessage message = chatRoomService.send(
+                sessionId, fromName, fromCivId, request.channel(), request.toCivId(), request.text());
+        if (message == null) {
+            return new ChatSendResult(false, null, "发送失败（内容为空或私聊目标无效）");
+        }
+        if (broadcaster != null) {
+            broadcaster.broadcastChat(message, viewerCivId -> {
+                Set<Integer> allied = stateLock.withReadLock(() -> alliedCivIdsOf(viewerCivId));
+                return ChatRoomService.isVisibleTo(message, viewerCivId, allied);
+            });
+        }
+        return new ChatSendResult(true, message, null);
+    }
+
+    @GetMapping("/chat/messages")
+    public List<ChatRoomService.ChatMessage> listChatMessages(
+            @RequestParam(required = false) String sessionId,
+            @RequestParam(required = false) Long afterId,
+            @RequestParam(required = false) Integer limit) {
+        if (chatRoomService == null) {
+            return List.of();
+        }
+        int effectiveLimit = (limit == null || limit <= 0) ? ChatRoomService.DEFAULT_HISTORY_LIMIT : limit;
+        return stateLock.withReadLock(() -> {
+            Civilization viewer = playerCivilization(sessionId);
+            int viewerCivId = viewer == null ? 0 : (int) viewer.getId();
+            Set<Integer> allied = alliedCivIdsOf(viewerCivId);
+            return chatRoomService.listVisible(viewerCivId, allied, afterId, effectiveLimit);
+        });
+    }
+
+    private Set<Integer> alliedCivIdsOf(int viewerCivId) {
+        if (viewerCivId <= 0) {
+            return Set.of();
+        }
+        Civilization viewer = findCivilization(viewerCivId);
+        if (viewer == null) {
+            return Set.of();
+        }
+        Set<Integer> result = new java.util.LinkedHashSet<>();
+        for (Civilization other : world.getCivilizations()) {
+            if (other.getId() != viewerCivId && other.getPopulation() > 0
+                    && viewer.isAlliedWith(other.getId()) && other.isAlliedWith(viewerCivId)) {
+                result.add((int) other.getId());
+            }
+        }
+        return result;
+    }
+
+    public record ChatSendRequest(String sessionId, String channel, Integer toCivId, String text) {
+    }
+
+    public record ChatSendResult(boolean ok, ChatRoomService.ChatMessage message, String error) {
     }
 
     /**
@@ -1404,10 +1628,10 @@ public class ChatController {
      * @param prompt  提示条正文（如「文明-3请求结盟」）
      */
     public record DiplomacyState(boolean pending, long civId, String civName, String action,
-            String actionLabel, String prompt, int year) {
+            String actionLabel, String prompt, int year, int remainingCount) {
 
         static DiplomacyState none() {
-            return new DiplomacyState(false, 0, null, null, null, null, 0);
+            return new DiplomacyState(false, 0, null, null, null, null, 0, 0);
         }
     }
 

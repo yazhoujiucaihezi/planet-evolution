@@ -1,17 +1,21 @@
 package com.planet.evolution.service.impl;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
+import com.planet.evolution.mapper.impl.WorldMapperImpl;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.SaveService;
 import com.planet.evolution.service.WorldService;
 import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.GameEvent;
 import com.planet.evolution.simulation.MajorEventRules;
+import com.planet.evolution.ws.WorldBroadcaster;
 
 @Service
 public class WorldServiceImpl implements WorldService {
@@ -21,6 +25,8 @@ public class WorldServiceImpl implements WorldService {
     private final WorldMapper worldMapper;
     private final SaveService saveService;
     private final WorldStateLock stateLock;
+    @Autowired(required = false)
+    private WorldBroadcaster broadcaster;
 
     public WorldServiceImpl(World world, EvolutionEngine engine, WorldMapper worldMapper,
             SaveService saveService, WorldStateLock stateLock) {
@@ -29,6 +35,11 @@ public class WorldServiceImpl implements WorldService {
         this.worldMapper = worldMapper;
         this.saveService = saveService;
         this.stateLock = stateLock;
+    }
+
+    /** 显式注入广播器（测试用）。 */
+    public void setBroadcaster(WorldBroadcaster broadcaster) {
+        this.broadcaster = broadcaster;
     }
 
     @Override
@@ -47,16 +58,40 @@ public class WorldServiceImpl implements WorldService {
      * 走统一写锁，避免自动推进（后台线程）与手动推进/跳过时代/新游戏/指令落地同时改世界。
      */
     private void advance(int years, boolean narrate) {
+        List<GameEvent> emitted = new ArrayList<>();
+        int[] snapshot = new int[1];
+        String[] era = new String[1];
         stateLock.withWriteLock(() -> {
             engine.setNarrateEnabled(narrate);
             for (int i = 0; i < years; i++) {
                 engine.tick();
                 for (GameEvent event : engine.drainEvents()) {
-                    worldMapper.insertEvent(event);
+                    GameEvent stored = storeEvent(event);
+                    if (stored != null) {
+                        emitted.add(stored);
+                    }
                 }
                 saveEveryHundredYears();
             }
+            snapshot[0] = world.getYear();
+            era[0] = engine.currentEra();
         });
+        // 锁外广播，避免 WebSocket I/O 占用世界写锁
+        if (broadcaster != null) {
+            if (!emitted.isEmpty()) {
+                broadcaster.broadcastEvents(emitted);
+            }
+            broadcaster.broadcastTick(snapshot[0], era[0],
+                    worldMapper.selectPaused(), worldMapper.selectSpeed());
+        }
+    }
+
+    private GameEvent storeEvent(GameEvent event) {
+        if (worldMapper instanceof WorldMapperImpl impl) {
+            return impl.insertAndReturn(event);
+        }
+        worldMapper.insertEvent(event);
+        return event;
     }
 
     /** 每推进 100 年自动存档一次（存档失败只记日志，不影响推进）。 */
@@ -69,8 +104,8 @@ public class WorldServiceImpl implements WorldService {
 
     @Override
     public MajorRunResult advanceToNextMajorEvent(int maxYears) {
-        // 长推进：本次不写 AI 叙事
-        return stateLock.withWriteLock(() -> {
+        List<GameEvent> emitted = new ArrayList<>();
+        MajorRunResult result = stateLock.withWriteLock(() -> {
             int advanced = 0;
             engine.setNarrateEnabled(false);
             while (advanced < maxYears) {
@@ -78,20 +113,29 @@ public class WorldServiceImpl implements WorldService {
                 advanced++;
                 GameEvent major = null;
                 for (GameEvent event : engine.drainEvents()) {
-                    worldMapper.insertEvent(event);
+                    GameEvent stored = storeEvent(event);
+                    if (stored != null) {
+                        emitted.add(stored);
+                    }
                     if (major == null && MajorEventRules.isMajor(event)) {
-                        major = event;
+                        major = stored != null ? stored : event;
                     }
                 }
                 saveEveryHundredYears();
                 if (major != null) {
-                    // 遇到重大事件立即结束本次推进
                     return new MajorRunResult(world.getYear(), advanced, true, false, major);
                 }
             }
-            // 达到最大搜索年限仍未出现重大事件
             return new MajorRunResult(world.getYear(), advanced, false, true, null);
         });
+        if (broadcaster != null) {
+            if (!emitted.isEmpty()) {
+                broadcaster.broadcastEvents(emitted);
+            }
+            broadcaster.broadcastTick(result.year(), engine.currentEra(),
+                    worldMapper.selectPaused(), worldMapper.selectSpeed());
+        }
+        return result;
     }
 
     @Override

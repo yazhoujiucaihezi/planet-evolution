@@ -22,7 +22,7 @@
   --panel-solid: var(--navy-900);
   --line: rgba(201, 162, 75, 0.34);
   --text: #f0eadc;
-  --muted: #c6b99c;
+  --civ-muted: #c6b99c;
   --accent: var(--gold-bright);
   --red: var(--crimson);
   --major: #e5c678;
@@ -196,9 +196,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--muted);
+  color: var(--civ-muted);
 }
-.topbar-stats .stat-label { font-size: 12px; color: var(--muted); }
+.topbar-stats .stat-label { font-size: 12px; color: var(--civ-muted); }
 .topbar-stats .stat b {
   color: #f8f2e4;
   font-weight: 700;
@@ -313,7 +313,77 @@ body {
 }
 .player-crown { color: var(--gold-bright); font-size: 12px; }
 .player-info .player-name { font-weight: 700; color: var(--gold-bright); }
-.player-info .player-civ { color: var(--muted); }
+.player-info .player-civ { color: var(--civ-muted); }
+
+/* WebSocket 实时状态徽章 */
+.ws-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid rgba(201, 162, 75, 0.36);
+  background: rgba(8, 16, 28, 0.78);
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e5c678;
+}
+.ws-status.live { border-color: rgba(73, 194, 107, 0.65); color: #bdf5cb; }
+.ws-status.live .ws-dot { background: #49c26b; box-shadow: 0 0 6px #49c26b; }
+.ws-status.polling { border-color: rgba(229, 198, 120, 0.55); color: #f6e2a5; }
+.ws-status.polling .ws-dot { background: #e5c678; }
+
+/* 领袖外交快捷浮层 */
+.leader-dip-popover {
+  position: fixed;
+  top: 58px;
+  right: 16px;
+  width: 248px;
+  z-index: 240;
+  padding: 12px;
+  background: linear-gradient(180deg, rgba(18, 35, 58, 0.98), rgba(10, 20, 34, 0.99));
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  box-shadow: var(--trim-shadow);
+}
+.leader-dip-popover[hidden] { display: none; }
+.ldp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.ldp-name { font-family: var(--font-display); font-size: 14.5px; font-weight: 700; color: var(--gold-bright); }
+.ldp-meta { font-size: 11px; color: var(--civ-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.ldp-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.ldp-actions button { padding: 5px 6px; font-size: 12px; text-align: center; }
+.btn-war-sm {
+  background: linear-gradient(180deg, rgba(184, 52, 46, 0.92), rgba(122, 26, 22, 0.96));
+  border-color: #f08a84;
+  color: #fff3f2;
+  font-weight: 700;
+}
+.btn-war-sm:hover { border-color: #ffbcb8; }
+
+.region-dip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.region-dip-actions[hidden] { display: none; }
+.region-dip-actions button { flex: 1 1 auto; padding: 4px 6px; font-size: 11.5px; }
 
 /* ==================== 错误/通知提示 ==================== */
 .error {
@@ -467,7 +537,7 @@ body {
   gap: 5px 10px;
   margin: 0;
 }
-.stats dt { color: var(--muted); font-size: 12px; }
+.stats dt { color: var(--civ-muted); font-size: 12px; }
 .stats dd {
   margin: 0;
   font-size: 13.5px;
@@ -498,7 +568,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: var(--muted);
+  color: var(--civ-muted);
   font-size: 12px;
 }
 
@@ -583,7 +653,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .badge { color: var(--gold-bright); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.note { color: var(--muted); font-size: 11.5px; margin: 4px 0 0; }
+.note { color: var(--civ-muted); font-size: 11.5px; margin: 4px 0 0; }
 
 /* ==================== 左下角：古铜金框小地图 + 地形镜片与缩放 ==================== */
 .mini-map-container {
@@ -727,7 +797,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .legend-desc {
   grid-column: 1 / -1;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--civ-muted);
   line-height: 1.35;
 }
 .defense-scale-note {
@@ -800,7 +870,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   padding: 8px 10px;
   margin-bottom: 10px;
 }
-.civ-stats p { margin: 3px 0; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+.civ-stats p { margin: 3px 0; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--civ-muted); }
 .civ-stats span { font-weight: 700; color: #f8f2e4; font-variant-numeric: tabular-nums; }
 
 /* 真实数值地形卡 */
@@ -815,7 +885,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .td-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .td-swatch { width: 28px; height: 22px; border-radius: 4px; border: 1px solid rgba(229, 198, 120, 0.6); flex-shrink: 0; }
 .td-title { font-family: var(--font-display); font-size: 13.5px; font-weight: 700; color: var(--gold-bright); }
-.td-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.td-sub { font-size: 11px; color: var(--civ-muted); margin-top: 1px; }
 .td-yield-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
 .td-chip {
   background: rgba(6, 13, 24, 0.8);
@@ -825,7 +895,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.td-chip .lbl { display: block; font-size: 10.5px; color: var(--muted); }
+.td-chip .lbl { display: block; font-size: 10.5px; color: var(--civ-muted); }
 .td-chip .val { display: block; font-size: 13px; font-weight: 700; }
 .td-chip.food .val { color: #69df89; }
 .td-chip.prod .val { color: #f6bd60; }
@@ -847,7 +917,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--civ-muted);
   margin-bottom: 5px;
 }
 .td-bar-track {
@@ -873,7 +943,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   font-weight: 600;
   margin-top: 3px;
 }
-.td-desc { margin: 6px 0 0; font-size: 11px; color: var(--muted); line-height: 1.4; }
+.td-desc { margin: 6px 0 0; font-size: 11px; color: var(--civ-muted); line-height: 1.4; }
 
 .neighbors-section h4, .events-section h4 {
   margin: 0 0 6px;
@@ -920,7 +990,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   position: fixed;
   bottom: 14px;
   left: 290px;
-  right: 214px;
+  right: 230px;
   z-index: 102;
   display: flex;
   flex-direction: column;
@@ -1019,8 +1089,8 @@ button:disabled { opacity: 0.5; cursor: default; }
   position: fixed;
   right: 16px;
   bottom: 14px;
-  width: 186px;
-  height: 170px;
+  width: 204px;
+  height: 180px;
   z-index: 106;
   pointer-events: none;
 }
@@ -1077,17 +1147,17 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: #f0e6d2;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
 }
-.speed-pill:nth-child(1) { right: 120px; bottom: 8px; }
-.speed-pill:nth-child(2) { right: 126px; bottom: 48px; }
-.speed-pill:nth-child(3) { right: 106px; bottom: 88px; }
-.speed-pill:nth-child(4) { right: 62px; bottom: 118px; }
+.speed-pill:nth-child(1) { right: 126px; bottom: 8px; }
+.speed-pill:nth-child(2) { right: 138px; bottom: 44px; }
+.speed-pill:nth-child(3) { right: 134px; bottom: 80px; }
+.speed-pill:nth-child(4) { right: 112px; bottom: 116px; }
 .speed-pill.active {
   background: linear-gradient(180deg, #e5c678, #9e792b);
   border-color: #fff2cc;
   color: #0a1422;
 }
 
-.wheel-aux { position: absolute; right: 4px; bottom: 122px; display: flex; gap: 5px; }
+.wheel-aux { position: absolute; right: 2px; bottom: 128px; display: flex; gap: 6px; }
 .wheel-aux-btn {
   width: 28px;
   height: 28px;
@@ -1133,7 +1203,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   position: fixed;
   bottom: 96px;
   left: 290px;
-  right: 214px;
+  right: 230px;
   height: 42vh;
   z-index: 104;
   background: linear-gradient(180deg, rgba(18, 35, 58, 0.97), rgba(9, 18, 30, 0.98));
@@ -1152,15 +1222,100 @@ button:disabled { opacity: 0.5; cursor: default; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--line);
   background: rgba(201, 162, 75, 0.1);
   font-family: var(--font-display);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--gold-bright);
   flex-shrink: 0;
 }
+.panel-tabs { display: flex; align-items: center; gap: 6px; }
+.panel-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  background: rgba(10, 20, 34, 0.55);
+  border: 1px solid rgba(201, 162, 75, 0.3);
+  color: var(--civ-muted);
+}
+.panel-tab.active {
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.28), rgba(127, 100, 44, 0.22));
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+.chat-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f08c3a;
+  box-shadow: 0 0 6px #f08c3a;
+}
+.chat-unread-dot[hidden] { display: none; }
+
+.chat-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px 10px;
+  gap: 7px;
+}
+.chat-pane[hidden] { display: none; }
+.events-body-float[hidden] { display: none; }
+.chat-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chat-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--civ-muted); }
+.chat-field[hidden] { display: none; }
+.chat-field select { width: auto; min-width: 82px; padding: 3px 7px; font-size: 12px; }
+.chat-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  background: rgba(5, 11, 20, 0.72);
+  border: 1px solid rgba(201, 162, 75, 0.24);
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.chat-messages::-webkit-scrollbar { width: 4px; }
+.chat-messages::-webkit-scrollbar-thumb { background: var(--gold-dim); border-radius: 2px; }
+.chat-msg {
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: rgba(21, 40, 66, 0.56);
+  border-left: 3px solid var(--gold-dim);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text);
+}
+.chat-msg.ch-alliance { border-left-color: var(--cyan-glow); background: rgba(22, 62, 86, 0.45); }
+.chat-msg.ch-direct { border-left-color: var(--violet); background: rgba(60, 42, 92, 0.45); }
+.chat-msg-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--civ-muted); margin-bottom: 1px; }
+.chat-ch-pill {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(201, 162, 75, 0.22);
+  color: var(--gold-bright);
+}
+.chat-msg.ch-alliance .chat-ch-pill { background: rgba(79, 209, 255, 0.2); color: #8be4ff; }
+.chat-msg.ch-direct .chat-ch-pill { background: rgba(140, 107, 230, 0.25); color: #d3c2ff; }
+.chat-sender { font-weight: 700; color: #f6e7c5; }
+.chat-empty { color: var(--civ-muted); font-size: 12px; text-align: center; padding: 14px 0; }
+.chat-input-row { display: flex; gap: 8px; align-items: center; }
+.chat-input-row input { flex: 1 1 auto; width: auto; padding: 6px 10px; font-size: 12.5px; }
 .close-btn {
   padding: 2px 10px;
   font-size: 18px;
@@ -1189,7 +1344,7 @@ li.event {
 li.event.major { border-left-color: var(--gold-bright); background: rgba(201, 162, 75, 0.12); }
 li.event .meta { color: var(--gold-bright); font-size: 12px; margin-right: 8px; font-variant-numeric: tabular-nums; }
 li.event.major .rarity { color: #f6e09e; font-weight: 700; }
-li.event .empty { color: var(--muted); }
+li.event .empty { color: var(--civ-muted); }
 
 /* ==================== 模态框与 5 时代 × 4 分支科技树 ==================== */
 .tech-overlay {
@@ -1450,7 +1605,7 @@ li.event .empty { color: var(--muted); }
   background: rgba(42, 68, 102, 0.95);
   color: #fff5db;
 }
-.modal-choice-sub { font-size: 11.5px; color: var(--muted); }
+.modal-choice-sub { font-size: 11.5px; color: var(--civ-muted); }
 
 .modal-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .form-row {
@@ -1458,7 +1613,7 @@ li.event .empty { color: var(--muted); }
   grid-template-columns: 90px 1fr;
   align-items: center;
   gap: 10px;
-  color: var(--muted);
+  color: var(--civ-muted);
   font-size: 12.5px;
 }
 .form-row input, .form-row select { width: 100%; padding: 7px 10px; }

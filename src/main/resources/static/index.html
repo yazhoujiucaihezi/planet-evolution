@@ -184,6 +184,10 @@
 
     <div class="topbar-right">
       <div id="leaderRibbon" class="leader-ribbon" aria-label="存活文明"></div>
+      <span id="wsStatusBadge" class="ws-status polling" title="连接状态：HTTP 轮询兜底">
+        <span class="ws-dot" aria-hidden="true"></span>
+        <span id="wsStatusText">轮询</span>
+      </span>
       <div id="playerInfo" class="player-info" hidden>
         <span class="player-crown" aria-hidden="true">♛</span>
         <span id="playerName" class="player-name">-</span>
@@ -195,6 +199,25 @@
 
   <!-- 错误/通知提示 -->
   <p id="error" class="error" hidden></p>
+
+  <!-- 领袖外交快捷浮层（点击顶栏他国徽章弹出） -->
+  <div id="leaderDipPopover" class="leader-dip-popover" hidden>
+    <div class="ldp-head">
+      <div>
+        <div id="ldpName" class="ldp-name">-</div>
+        <div id="ldpMeta" class="ldp-meta">-</div>
+      </div>
+      <button id="closeLeaderDip" class="legend-close" type="button" title="关闭">×</button>
+    </div>
+    <div class="ldp-actions">
+      <button id="ldpAlliance" type="button">结盟</button>
+      <button id="ldpTrade" type="button">贸易</button>
+      <button id="ldpPeace" type="button">媾和</button>
+      <button id="ldpWar" class="btn-war-sm" type="button">宣战</button>
+      <button id="ldpChat" type="button">私聊</button>
+      <button id="ldpLocate" type="button">定位首都</button>
+    </div>
+  </div>
 
   <!-- 左上角：文明 VI 科技树圆形金边徽章（带青色进度弧） -->
   <button id="openTechTree" class="tech-medallion" type="button" title="打开科技树" aria-label="打开科技树">
@@ -334,6 +357,7 @@
       <p>科技 <span id="civTech">-</span></p>
       <p>领土 <span id="civTerr">-</span></p>
     </div>
+    <div id="regionDipActions" class="region-dip-actions" hidden></div>
     <div id="regionTerrainStats" class="terrain-detail-card" hidden></div>
     <div class="neighbors-section">
       <h4>邻接区域</h4>
@@ -409,14 +433,39 @@
     </button>
   </div>
 
-  <!-- 帝国编年史（从底部中央滑起） -->
+  <!-- 帝国编年史 & 多人外交聊天（从底部中央滑起） -->
   <div id="eventsPanel" class="events-panel-float">
     <div class="events-panel-header">
-      <span>帝国编年史 · 历史事件</span>
+      <div class="panel-tabs" role="tablist" aria-label="编年史与聊天">
+        <button id="tabChronicle" class="panel-tab active" type="button" role="tab" aria-selected="true">编年史</button>
+        <button id="tabChat" class="panel-tab" type="button" role="tab" aria-selected="false">
+          <span>外交聊天</span>
+          <span id="chatUnreadBadge" class="chat-unread-dot" hidden></span>
+        </button>
+      </div>
       <button id="closeEventsPanel" class="close-btn" type="button" title="关闭">×</button>
     </div>
     <div id="eventsBody" class="events-body-float">
       <ul id="events"></ul>
+    </div>
+    <div id="chatPane" class="chat-pane" hidden>
+      <div class="chat-toolbar">
+        <label class="chat-field">频道
+          <select id="chatChannel">
+            <option value="WORLD">世界</option>
+            <option value="ALLIANCE">同盟</option>
+            <option value="DIRECT">私聊</option>
+          </select>
+        </label>
+        <label id="chatTargetWrap" class="chat-field" hidden>对象
+          <select id="chatTargetCiv"></select>
+        </label>
+      </div>
+      <ul id="chatMessages" class="chat-messages"></ul>
+      <div class="chat-input-row">
+        <input id="chatInput" type="text" maxlength="300" placeholder="发送外交消息（Enter 发送，最多 300 字）">
+        <button id="chatSendBtn" class="btn-primary-gold" type="button">发送</button>
+      </div>
     </div>
   </div>
 

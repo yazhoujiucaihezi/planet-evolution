@@ -359,9 +359,100 @@ function renderLeaderRibbon(state) {
     dot.className = `leader-badge-dot ${stance}`;
     btn.appendChild(dot);
 
-    btn.addEventListener('click', () => focusCivilization(civ.id, name));
+// 点击他国徽章 → 打开快捷外交浮层；点击己方徽章 → 直接定位首都
+    btn.addEventListener('click', () => {
+      if (isPlayer) {
+        closeLeaderDipPopover();
+        focusCivilization(civ.id, name);
+      } else {
+        openLeaderDipPopover(civ, name, stanceLabel, terrByCiv.get(civ.id) || 0);
+      }
+    });
     ribbon.appendChild(btn);
   }
+  refreshChatTargetOptions(state);
+}
+
+// ==================== 领袖外交快捷浮层 & PvP 外交 ====================
+
+let _dipTargetCiv = null;
+
+function openLeaderDipPopover(civ, civName, stanceLabel, terrCount) {
+  const pop = $('leaderDipPopover');
+  if (!pop || !civ) return;
+  _dipTargetCiv = { id: civ.id, name: civName };
+  $('ldpName').textContent = civName;
+  $('ldpMeta').textContent = `${stanceLabel} · 人口 ${num(civ.population)} · 科技 ${num(civ.techLevel)} · 领土 ${terrCount}`;
+  pop.hidden = false;
+}
+
+function closeLeaderDipPopover() {
+  const pop = $('leaderDipPopover');
+  if (pop) pop.hidden = true;
+  _dipTargetCiv = null;
+}
+
+const DIP_ACTION_LABELS = {
+  alliance: '结盟',
+  trade: '贸易',
+  peace: '媾和',
+  war: '宣战',
+};
+
+async function proposeDiplomacy(targetCivId, targetName, action) {
+  if (!targetCivId || !action) return;
+  if (!sessionId) await ensureLoggedIn();
+  const label = DIP_ACTION_LABELS[action] || action;
+  if (action === 'war') {
+    const ok = await openConfirmModal(
+      `确认宣战：${targetName}`,
+      `确认向【${targetName}】正式宣战？若当前处于同盟状态，同盟将被立即撕毁！`,
+      '立即宣战',
+      '取消'
+    );
+    if (!ok) return;
+  }
+  try {
+    const res = await post('/api/diplomacy/propose', { sessionId, targetCivId, action });
+    if (res && res.ok) {
+      showNotice(res.message || `已向【${targetName}】发起${label}`, 3500);
+      closeLeaderDipPopover();
+      await refresh();
+    } else {
+      showError((res && res.message) || `${label}失败`);
+    }
+  } catch (err) {
+    showError(`${label}请求失败：${err.message}`);
+  }
+}
+
+function openDirectChatWith(civId, civName) {
+  closeLeaderDipPopover();
+  const panel = $('eventsPanel');
+  const toggle = $('toggleEvents');
+  if (panel && !panel.classList.contains('open')) {
+    panel.classList.add('open');
+    if (toggle) toggle.setAttribute('aria-expanded', 'true');
+  }
+  switchDrawerTab('chat');
+  const ch = $('chatChannel');
+  if (ch) ch.value = 'DIRECT';
+  syncChatTargetVisibility();
+  const targetSel = $('chatTargetCiv');
+  if (targetSel && civId) {
+    let found = false;
+    for (const opt of targetSel.options) {
+      if (Number(opt.value) === Number(civId)) { found = true; break; }
+    }
+    if (!found) {
+      const opt = document.createElement('option');
+      opt.value = String(civId);
+      opt.textContent = civName || ('文明-' + civId);
+      targetSel.appendChild(opt);
+    }
+    targetSel.value = String(civId);
+  }
+  $('chatInput')?.focus();
 }
 
 function focusCivilization(civId, civName) {
@@ -1889,6 +1980,37 @@ function showRegionDetail(detail) {
     $('civStats').hidden = true;
   }
 
+  // 他国领土内嵌快捷外交行
+  const dipRow = $('regionDipActions');
+  if (dipRow) {
+    dipRow.textContent = '';
+    if (detail.ownerCivId && detail.ownerCivId > 0 && detail.ownerCivId !== playerCivId) {
+      const tName = detail.ownerCivName || ('文明-' + detail.ownerCivId);
+      const actions = [
+        { key: 'alliance', label: '结盟' },
+        { key: 'trade', label: '贸易' },
+        { key: 'peace', label: '媾和' },
+        { key: 'war', label: '宣战', cls: 'btn-war-sm' },
+      ];
+      for (const a of actions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = a.label;
+        if (a.cls) b.className = a.cls;
+        b.addEventListener('click', () => proposeDiplomacy(detail.ownerCivId, tName, a.key));
+        dipRow.appendChild(b);
+      }
+      const chatBtn = document.createElement('button');
+      chatBtn.type = 'button';
+      chatBtn.textContent = '私聊';
+      chatBtn.addEventListener('click', () => openDirectChatWith(detail.ownerCivId, tName));
+      dipRow.appendChild(chatBtn);
+      dipRow.hidden = false;
+    } else {
+      dipRow.hidden = true;
+    }
+  }
+
   const regionObj = (lastRegions || []).find((r) => r && r.id === Number(detail.id));
   const merged = Object.assign({}, regionObj || {}, (detail && detail.terrainDetail) || {});
   const rt = resolveRegionTerrain(merged);
@@ -2029,6 +2151,8 @@ async function refresh() {
 
   renderWorldWithRolling(state);
   renderEventsWithToast(events);
+  if (Array.isArray(events)) _wsEventsCache = events.slice(-500);
+  _lastFullRefreshMs = Date.now();
   detectEraUpgrade(state);
 
   try {
@@ -2319,6 +2443,40 @@ function bind() {
   $('diplomacyAgree').addEventListener('click', () => respondDiplomacy(true));
   $('diplomacyReject').addEventListener('click', () => respondDiplomacy(false));
 
+  // 领袖外交快捷浮层按钮
+  $('closeLeaderDip').addEventListener('click', closeLeaderDipPopover);
+  $('ldpAlliance').addEventListener('click', () => _dipTargetCiv && proposeDiplomacy(_dipTargetCiv.id, _dipTargetCiv.name, 'alliance'));
+  $('ldpTrade').addEventListener('click', () => _dipTargetCiv && proposeDiplomacy(_dipTargetCiv.id, _dipTargetCiv.name, 'trade'));
+  $('ldpPeace').addEventListener('click', () => _dipTargetCiv && proposeDiplomacy(_dipTargetCiv.id, _dipTargetCiv.name, 'peace'));
+  $('ldpWar').addEventListener('click', () => _dipTargetCiv && proposeDiplomacy(_dipTargetCiv.id, _dipTargetCiv.name, 'war'));
+  $('ldpChat').addEventListener('click', () => _dipTargetCiv && openDirectChatWith(_dipTargetCiv.id, _dipTargetCiv.name));
+  $('ldpLocate').addEventListener('click', () => {
+    if (!_dipTargetCiv) return;
+    const { id, name } = _dipTargetCiv;
+    closeLeaderDipPopover();
+    focusCivilization(id, name);
+  });
+
+  // 编年史 / 外交聊天 Tab 与发送
+  $('tabChronicle').addEventListener('click', () => switchDrawerTab('chronicle'));
+  $('tabChat').addEventListener('click', () => switchDrawerTab('chat'));
+  $('chatChannel').addEventListener('change', syncChatTargetVisibility);
+  $('chatSendBtn').addEventListener('click', sendChatMessage);
+  $('chatInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      sendChatMessage();
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    const pop = $('leaderDipPopover');
+    if (!pop || pop.hidden) return;
+    if (!pop.contains(event.target) && !event.target.closest('.leader-medallion')) {
+      closeLeaderDipPopover();
+    }
+  });
+
   bindAiSettingsModal();
   initMapEvents();
   initMapTooltip();
@@ -2386,8 +2544,312 @@ function startAutoRefresh() {
   if (autoRefreshTimer !== null) return;
   autoRefreshTimer = setInterval(() => {
     if ($('advance').disabled) return;
+    // WebSocket 实时在线时降低冗余全量轮询频率（仅每 9 秒校准地图/状态）
+    if (wsConnected && Date.now() - _lastFullRefreshMs < 9000) return;
     refresh().catch(() => {});
   }, AUTO_REFRESH_INTERVAL_MS);
+}
+
+// ==================== 多人外交聊天 Tab ====================
+
+let _activeDrawerTab = 'chronicle';
+let _chatMessages = [];
+const _seenChatIds = new Set();
+let _lastChatId = 0;
+
+function switchDrawerTab(tab) {
+  _activeDrawerTab = tab === 'chat' ? 'chat' : 'chronicle';
+  const isChat = _activeDrawerTab === 'chat';
+  $('tabChronicle').classList.toggle('active', !isChat);
+  $('tabChronicle').setAttribute('aria-selected', !isChat ? 'true' : 'false');
+  $('tabChat').classList.toggle('active', isChat);
+  $('tabChat').setAttribute('aria-selected', isChat ? 'true' : 'false');
+  $('eventsBody').hidden = isChat;
+  $('chatPane').hidden = !isChat;
+  if (isChat) {
+    $('chatUnreadBadge').hidden = true;
+    loadChatMessages().catch(() => {});
+    scrollChatToBottom();
+  }
+}
+
+function syncChatTargetVisibility() {
+  const ch = $('chatChannel');
+  const wrap = $('chatTargetWrap');
+  if (wrap && ch) wrap.hidden = ch.value !== 'DIRECT';
+}
+
+function refreshChatTargetOptions(state) {
+  const sel = $('chatTargetCiv');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.textContent = '';
+  const civs = ((state && state.civilizations) || []).filter((c) => c && c.population > 0 && c.id !== playerCivId);
+  for (const c of civs) {
+    const opt = document.createElement('option');
+    opt.value = String(c.id);
+    opt.textContent = c.name || ('文明-' + c.id);
+    sel.appendChild(opt);
+  }
+  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+const CHAT_CH_LABELS = { WORLD: '世界', ALLIANCE: '同盟', DIRECT: '私聊' };
+
+function appendChatMessage(msg, fromLivePush) {
+  if (!msg || !msg.text) return;
+  const id = msg.id != null ? String(msg.id) : `${msg.timestamp || ''}-${msg.fromName || ''}-${msg.text}`;
+  if (_seenChatIds.has(id)) return;
+  _seenChatIds.add(id);
+  if (typeof msg.id === 'number' && msg.id > _lastChatId) _lastChatId = msg.id;
+
+  _chatMessages.push(msg);
+  if (_chatMessages.length > 200) _chatMessages = _chatMessages.slice(-200);
+  renderChatMessages();
+
+  if (fromLivePush) {
+    const panelOpen = $('eventsPanel')?.classList.contains('open');
+    if (!panelOpen || _activeDrawerTab !== 'chat') {
+      const badge = $('chatUnreadBadge');
+      if (badge) badge.hidden = false;
+    }
+  }
+}
+
+function renderChatMessages() {
+  const list = $('chatMessages');
+  if (!list) return;
+  list.textContent = '';
+  if (_chatMessages.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'chat-empty';
+    empty.textContent = '暂无外交消息，开启世界或私聊对话吧。';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const m of _chatMessages) {
+    const chKey = String(m.channel || 'WORLD').toUpperCase();
+    const li = document.createElement('li');
+    li.className = 'chat-msg ch-' + chKey.toLowerCase();
+
+    const head = document.createElement('div');
+    head.className = 'chat-msg-head';
+
+    const pill = document.createElement('span');
+    pill.className = 'chat-ch-pill';
+    pill.textContent = CHAT_CH_LABELS[chKey] || chKey;
+    head.appendChild(pill);
+
+    const sender = document.createElement('span');
+    sender.className = 'chat-sender';
+    sender.textContent = String(m.fromName || ('文明-' + (m.fromCivId || '?')));
+    head.appendChild(sender);
+
+    if (m.timestamp) {
+      const ts = document.createElement('span');
+      const d = new Date(m.timestamp);
+      ts.textContent = Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      head.appendChild(ts);
+    }
+
+    const body = document.createElement('div');
+    body.textContent = String(m.text || '');
+
+    li.appendChild(head);
+    li.appendChild(body);
+    list.appendChild(li);
+  }
+  scrollChatToBottom();
+}
+
+function scrollChatToBottom() {
+  const list = $('chatMessages');
+  if (list) list.scrollTop = list.scrollHeight;
+}
+
+async function loadChatMessages() {
+  try {
+    const params = new URLSearchParams();
+    if (sessionId) params.set('sessionId', sessionId);
+    if (_lastChatId > 0) params.set('afterId', String(_lastChatId));
+    params.set('limit', '50');
+    const res = await api(`/api/chat/messages?${params.toString()}`, { cache: 'no-store' });
+    const items = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
+    for (const m of items) appendChatMessage(m, false);
+    if (_chatMessages.length === 0) renderChatMessages();
+  } catch (e) {
+    // 后端未就绪时保持安静
+  }
+}
+
+async function sendChatMessage() {
+  const input = $('chatInput');
+  if (!input) return;
+  const text = input.value.trim().slice(0, 300);
+  if (!text) return;
+  if (!sessionId) await ensureLoggedIn();
+
+  const channel = $('chatChannel')?.value || 'WORLD';
+  let toCivId = null;
+  if (channel === 'DIRECT') {
+    const val = Number($('chatTargetCiv')?.value || 0);
+    if (!val) {
+      showError('请先选择私聊对象文明');
+      return;
+    }
+    toCivId = val;
+  }
+
+  try {
+    const res = await post('/api/chat/send', { sessionId, channel, toCivId, text });
+    if (res && res.ok) {
+      input.value = '';
+      if (res.message) appendChatMessage(res.message, false);
+      else await loadChatMessages();
+    } else {
+      showError((res && (res.error || res.message)) || '发送消息失败');
+    }
+  } catch (err) {
+    showError('发送消息失败：' + err.message);
+  }
+}
+
+// ==================== WebSocket 实时推送 + 心跳 + 降级轮询 ====================
+
+let _ws = null;
+let wsConnected = false;
+let _wsBackoffMs = 1000;
+let _wsReconnectTimer = null;
+let _heartbeatTimer = null;
+let _lastFullRefreshMs = 0;
+let _wsEventsCache = [];
+let _wsTickRefreshTimer = null;
+
+function setWsStatus(live) {
+  wsConnected = Boolean(live);
+  const badge = $('wsStatusBadge');
+  const txt = $('wsStatusText');
+  if (badge) {
+    badge.classList.toggle('live', wsConnected);
+    badge.classList.toggle('polling', !wsConnected);
+    badge.title = wsConnected ? '连接状态：WebSocket 实时推送已连接' : '连接状态：已自动降级为 HTTP 轮询';
+  }
+  if (txt) txt.textContent = wsConnected ? '实时' : '轮询';
+}
+
+function eventDedupKey(item) {
+  if (item && typeof item.id === 'number' && item.id > 0) return 'id:' + item.id;
+  return `${item.year}-${item.type}-${item.description}`;
+}
+
+function connectWorldWebSocket() {
+  if (typeof WebSocket === 'undefined') { setWsStatus(false); return; }
+  if (_ws && (_ws.readyState === WebSocket.OPEN || _ws.readyState === WebSocket.CONNECTING)) return;
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${location.host}/ws/world${sessionId ? '?sessionId=' + encodeURIComponent(sessionId) : ''}`;
+  let sock;
+  try {
+    sock = new WebSocket(url);
+  } catch (e) {
+    scheduleWsReconnect();
+    return;
+  }
+  _ws = sock;
+
+  sock.addEventListener('open', () => {
+    _wsBackoffMs = 1000;
+    setWsStatus(true);
+    loadChatMessages().catch(() => {});
+  });
+
+  sock.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (!msg || !msg.type) return;
+
+    if (msg.type === 'tick') {
+      if (typeof msg.year === 'number') {
+        lastWorldYear = msg.year;
+        $('year').textContent = num(msg.year);
+        const left = Math.max(0, MAX_GAME_YEAR - msg.year);
+        const leftBox = $('yearsLeft');
+        if (leftBox) {
+          leftBox.textContent = num(left);
+          leftBox.style.color = left <= 100 ? '#ff6b6b' : '';
+        }
+      }
+      if (msg.era) {
+        $('era').textContent = msg.era;
+        $('worldEra').textContent = msg.era;
+        detectEraUpgrade({ world: { era: msg.era } });
+      }
+      if (typeof msg.speed === 'number') {
+        const sp = $('speed');
+        if (sp && document.activeElement !== sp) sp.value = msg.speed;
+        updateActiveSpeedPill(msg.speed);
+      }
+      if (!_wsTickRefreshTimer) {
+        _wsTickRefreshTimer = setTimeout(() => {
+          _wsTickRefreshTimer = null;
+          refresh().catch(() => {});
+        }, 1200);
+      }
+    } else if (msg.type === 'events' && Array.isArray(msg.items)) {
+      let changed = false;
+      for (const item of msg.items) {
+        if (!item) continue;
+        const eid = eventDedupKey(item);
+        if (!_seenEventIds.has(eid)) {
+          _seenEventIds.add(eid);
+          _wsEventsCache.push(item);
+          if (item.rarity >= 80) showEventToast(item);
+          changed = true;
+        }
+      }
+      if (_wsEventsCache.length > 500) _wsEventsCache = _wsEventsCache.slice(-500);
+      if (changed) renderEvents(_wsEventsCache);
+    } else if (msg.type === 'diplomacy') {
+      if (!msg.civId || msg.civId === playerCivId) {
+        api(withSession('/api/diplomacy'), { cache: 'no-store' })
+          .then((d) => renderDiplomacy(d))
+          .catch(() => { if (msg.proposal) renderDiplomacy(msg.proposal); });
+      }
+    } else if (msg.type === 'chat' && msg.message) {
+      appendChatMessage(msg.message, true);
+    }
+  });
+
+  sock.addEventListener('close', () => {
+    if (_ws === sock) _ws = null;
+    setWsStatus(false);
+    scheduleWsReconnect();
+  });
+
+  sock.addEventListener('error', () => {
+    try { sock.close(); } catch (e) { /* ignore */ }
+  });
+}
+
+function scheduleWsReconnect() {
+  if (_wsReconnectTimer !== null) return;
+  const delay = _wsBackoffMs;
+  _wsBackoffMs = Math.min(30000, _wsBackoffMs * 2);
+  _wsReconnectTimer = setTimeout(() => {
+    _wsReconnectTimer = null;
+    connectWorldWebSocket();
+  }, delay);
+}
+
+function startHeartbeat() {
+  if (_heartbeatTimer !== null) return;
+  _heartbeatTimer = setInterval(() => {
+    if (!sessionId) return;
+    post('/api/world/heartbeat', { sessionId }).catch(() => {});
+  }, 30000);
 }
 
 async function loadAiLevel() {
@@ -2622,7 +3084,7 @@ function renderEventsWithToast(events) {
   if (!Array.isArray(events)) return;
   for (const event of events) {
     if (!event) continue;
-    const eid = `${event.year}-${event.type}-${event.description}`;
+    const eid = eventDedupKey(event);
     if (event.rarity >= 80 && !_seenEventIds.has(eid)) {
       _seenEventIds.add(eid);
       showEventToast(event);
@@ -2678,7 +3140,7 @@ async function initAnimationState() {
     if (state && state.world) _prevEra = state.world.era;
     if (Array.isArray(regions)) _prevRegions = regions.map((r) => ({ ...r }));
     if (Array.isArray(events)) {
-      events.forEach((e) => { if (e) _seenEventIds.add(`${e.year}-${e.type}-${e.description}`); });
+      events.forEach((e) => { if (e) _seenEventIds.add(eventDedupKey(e)); });
     }
   } catch (e) {
     // 忽略
@@ -2754,11 +3216,13 @@ async function syncWorld() {
     if (typeof result.playerCount === 'number') onlineCount = Math.max(1, result.playerCount);
     if (result.sessionValid === false) { handleSessionExpired(); return; }
 
-    const needsFullRefresh =
+    // WS 健康连接时跳过冗余全量拉取，只保留投票检测与兜底同步
+    const needsFullRefresh = !wsConnected && (
       !_syncState ||
       _syncState.year !== result.year ||
       _syncState.gameOver !== result.gameOver ||
-      JSON.stringify(_syncState.regionOwners) !== JSON.stringify(result.regionOwners);
+      JSON.stringify(_syncState.regionOwners) !== JSON.stringify(result.regionOwners)
+    );
 
     if (needsFullRefresh) await refresh();
 
@@ -2817,6 +3281,8 @@ async function initPlayer() {
   await initAnimationState();
   await syncWorld();
   startSync();
+  connectWorldWebSocket();
+  startHeartbeat();
 }
 
 async function switchToCiv(civId, label) {

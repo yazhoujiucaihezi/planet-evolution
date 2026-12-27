@@ -168,16 +168,46 @@ public class WorldController {
         return stateLock.withWriteLock(() -> {
             String name = request == null || request.name() == null ? "匿名" : request.name();
             Player player = playerService.join(name);
-            // 从 1 开始扫：跳过已被别人控制的、已灭亡的文明（见 allocateCivId）
-            int candidate = allocateCivId(player.getSessionId());
+            // 优先恢复同名断线玩家仍存活且未被他人控制的文明
+            int reconnectId = playerService.peekReconnectCivId(name);
+            int candidate = 0;
+            if (reconnectId > 0 && !playerService.isControlledByOther(reconnectId, player.getSessionId())) {
+                Civilization prev = world.findCivilization(reconnectId);
+                if (prev != null && prev.getPopulation() > 0) {
+                    candidate = reconnectId;
+                }
+            }
+            if (candidate == 0) {
+                candidate = allocateCivId(player.getSessionId());
+            }
             Civilization assigned = candidate == 0 ? null : world.findCivilization(candidate);
             boolean valid = assigned != null && assigned.getPopulation() > 0;
             int civId = valid ? candidate : 0;
             player.setControlledCivId(civId);
+            if (valid) {
+                playerService.rememberCivBinding(name, civId);
+            }
             return new JoinResult(player.getSessionId(), civId, valid ? assigned.getName() : null,
                     world.aliveCivilizationCount());
         });
     }
+
+    /** 玩家心跳接口：刷新 lastSeenMillis，防止会话 TTL 过期被回收。 */
+    @PostMapping("/heartbeat")
+    public HeartbeatResult heartbeat(@RequestBody(required = false) HeartbeatRequest request) {
+        String sessionId = request == null ? null : request.sessionId();
+        if (sessionId == null || sessionId.isBlank()) {
+            return new HeartbeatResult(false, null, 0);
+        }
+        Player player = playerService.reconnectBySession(sessionId);
+        if (player == null) {
+            return new HeartbeatResult(false, sessionId, 0);
+        }
+        return new HeartbeatResult(true, sessionId, player.getControlledCivId());
+    }
+
+    public record HeartbeatRequest(String sessionId) {}
+    public record HeartbeatResult(boolean ok, String sessionId, int civId) {}
 
     /**
      * 从 1 开始找第一个可分配的文明 id：
@@ -233,6 +263,7 @@ public class WorldController {
             }
             // 只改玩家当前控制的文明，不触发任何终局判定（终局由引擎按「当前控制的文明」重新求值）
             player.setControlledCivId(request.civId());
+            playerService.rememberCivBinding(player.getName(), request.civId());
             return new ApiResult(true, "已切换到文明 " + request.civId());
         });
     }
@@ -360,9 +391,19 @@ public class WorldController {
     public record ProposeRequest(String type, int targetEraIndex) {}
     public record VoteResult(boolean ok, String message, VoteService.VoteStatus status) {}
 
+    /**
+     * 历史事件查询：支持游标分页 {@code ?afterId=<id>&limit=<1..500>}。
+     * 未带参数时保持返回数组以兼容旧前端（默认最新 100 条；全量历史受环形缓冲上限 5000 约束）。
+     */
     @GetMapping("/events")
-    public List<GameEvent> getEvents() {
-        return worldService.listEvents();
+    public List<GameEvent> getEvents(
+            @RequestParam(required = false) Long afterId,
+            @RequestParam(required = false) Integer limit) {
+        int effectiveLimit = (limit == null || limit <= 0) ? 100 : Math.min(500, limit);
+        if (afterId == null && limit == null) {
+            return worldService.listEvents();
+        }
+        return worldMapper.selectEventsAfter(afterId, effectiveLimit);
     }
 
     /**
@@ -482,15 +523,8 @@ public class WorldController {
                 }
             }
 
-            // 筛选与该区域相关的事件（描述中包含区域名）
-            String regionName = region.getName();
-            Pattern pattern = Pattern.compile(Pattern.quote(regionName));
-            List<GameEvent> allEvents = worldService.listEvents();
-            List<GameEvent> relatedEvents = allEvents.stream()
-                    .filter(e -> pattern.matcher(e.description()).find())
-                    .sorted(Comparator.comparingInt(GameEvent::year).reversed())
-                    .limit(10)
-                    .toList();
+            // 通过轻量化按区域索引 O(k) 获取最近 10 条事件（替代全量正则扫描）
+            List<GameEvent> relatedEvents = worldMapper.selectEventsForRegion(region.getId(), region.getName(), 10);
 
             List<EventView> recentEvents = new ArrayList<>();
             for (GameEvent event : relatedEvents) {
