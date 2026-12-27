@@ -24,6 +24,7 @@ import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
 import com.planet.evolution.model.Region;
 import com.planet.evolution.model.Seed;
+import com.planet.evolution.model.TerrainType;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.PlayerService;
 
@@ -831,15 +832,22 @@ public class EvolutionEngine {
             if (civilization.getPopulation() <= 0) {
                 continue;
             }
+            TerrainStats terrain = terrainStatsOf(civilization);
             double territory = civilization.getTerritory().size();
             double population = civilization.getPopulation();
             double tech = civilization.getTechLevel();
-            addPoints(civilization, Civilization.POINT_FOOD, territory * 3 + population / 10000.0);
-            addPoints(civilization, Civilization.POINT_PRODUCTION, territory * 2 + population / 50000.0);
+            double foodMult = terrainYieldMultiplier(terrain.avgFood());
+            double prodMult = terrainYieldMultiplier(terrain.avgProduction());
+            double sciMult = terrainYieldMultiplier(terrain.avgScience());
+            addPoints(civilization, Civilization.POINT_FOOD,
+                    (territory * 3 + population / 10000.0) * foodMult);
+            addPoints(civilization, Civilization.POINT_PRODUCTION,
+                    (territory * 2 + population / 50000.0) * prodMult);
             addPoints(civilization, Civilization.POINT_MILITARY, territory + population / 100000.0);
             addPoints(civilization, Civilization.POINT_CULTURE,
                     territory + civilization.getPeaceYears() * 0.5);
-            addPoints(civilization, Civilization.POINT_SCIENCE, population / 30000.0 + tech / 500.0);
+            addPoints(civilization, Civilization.POINT_SCIENCE,
+                    (population / 30000.0 + tech / 500.0) * sciMult);
             // 本年没打仗才算又和平过了一年
             if (civilization.isWarThisYear()) {
                 civilization.resetPeace();
@@ -848,6 +856,49 @@ public class EvolutionEngine {
             }
             civilization.setWarThisYear(false);
         }
+    }
+
+    /** 文明所控区域的平均地形数值（无领土时取中性基准）。 */
+    private record TerrainStats(double avgFood, double avgProduction, double avgScience, double avgHabitability) {
+        static final TerrainStats NEUTRAL = new TerrainStats(2.0, 2.0, 1.5, 1.0);
+    }
+
+    private TerrainStats terrainStatsOf(Civilization civilization) {
+        if (civilization == null || civilization.getTerritory().isEmpty()) {
+            return TerrainStats.NEUTRAL;
+        }
+        double foodSum = 0;
+        double prodSum = 0;
+        double sciSum = 0;
+        double habSum = 0;
+        int count = 0;
+        for (Integer regionId : civilization.getTerritory()) {
+            Region region = world.getRegionMap().get(regionId);
+            if (region == null) {
+                continue;
+            }
+            foodSum += region.getFoodYield();
+            prodSum += region.getProductionYield();
+            sciSum += region.getScienceYield();
+            habSum += region.getHabitability();
+            count++;
+        }
+        if (count == 0) {
+            return TerrainStats.NEUTRAL;
+        }
+        return new TerrainStats(foodSum / count, prodSum / count, sciSum / count, habSum / count);
+    }
+
+    /** 地形产出 -> 资源点/四柱倍率，平滑钳制在 [0.85, 1.25]。 */
+    private static double terrainYieldMultiplier(double avgYield) {
+        return clamp(0.85 + (avgYield / 4.0) * 0.40, 0.85, 1.25);
+    }
+
+    /** 地形人口增长/承载力倍率：综合宜居度与平均粮产，平滑钳制在 [0.75, 1.30]。 */
+    private double terrainGrowthMultiplier(Civilization civilization) {
+        TerrainStats stats = terrainStatsOf(civilization);
+        double blended = 0.6 * stats.avgHabitability() + 0.4 * (stats.avgFood() / 2.0);
+        return clamp(blended, 0.75, 1.30);
     }
 
     /** 把产出（按系数折算后）加到某种资源点上；小数部分留到下一年，不会被取整吞掉。 */
@@ -934,6 +985,17 @@ public class EvolutionEngine {
 
             // 紧张度
             civilization.addTension(tensionDelta(civilization, atWar));
+
+            // 地形对四柱的长期影响（每 20 年轻推一次，避免短期剧烈震荡）
+            if (year > 0 && year % 20 == 0) {
+                TerrainStats terrain = terrainStatsOf(civilization);
+                int sciDelta = terrain.avgScience() >= 2.5 ? 1 : (terrain.avgScience() <= 1.0 ? -1 : 0);
+                int welfareDelta = terrain.avgFood() >= 3.0 ? 1 : (terrain.avgFood() <= 0.5 ? -1 : 0);
+                int resourceDelta = terrain.avgProduction() >= 3.0 ? 1 : (terrain.avgProduction() <= 1.0 ? -1 : 0);
+                if (sciDelta != 0 || welfareDelta != 0 || resourceDelta != 0) {
+                    bumpPillars(civilization, sciDelta, welfareDelta, resourceDelta, 0);
+                }
+            }
         }
     }
 
@@ -2203,8 +2265,24 @@ public class EvolutionEngine {
      *
      * @return 描述双方损失与态势的文字，供事件文案使用
      */
-    private String resolveWar(int year, Civilization attacker, Civilization defender) {
-        double ratio = powerOf(attacker) / powerOf(defender);
+    /**
+     * AI 之间的战争结算：按双方实力比（人口 × 科技系数）及交战区域地形防御/行军损耗分档。
+     *
+     * <ul>
+     *   <li>攻方实力 ≥ 守方有效实力 1.5 倍：攻方损失 5%~15%，守方损失 40%~70%（碾压）</li>
+     *   <li>0.7 ~ 1.5 倍：势均力敌，双方各损失 20%~35%</li>
+     *   <li>攻方 ≤ 守方有效实力 0.7 倍：攻方损失 40%~70%，守方损失 5%~15%（攻方吃亏）</li>
+     * </ul>
+     *
+     * @return 描述双方损失与态势的文字，供事件文案使用
+     */
+    String resolveWar(int year, Civilization attacker, Civilization defender) {
+        Region contested = contestedRegionOf(attacker, defender);
+        int defenseBonus = contested == null ? 0 : contested.getDefenseBonus();
+        double moveCost = contested == null ? TerrainType.PLAINS.getMoveCost() : contested.getMoveCost();
+        double defenseMultiplier = 1.0 + defenseBonus / 100.0;
+
+        double ratio = powerOf(attacker) / (powerOf(defender) * defenseMultiplier);
         double attackerLossRate;
         double defenderLossRate;
         String balance;
@@ -2220,6 +2298,10 @@ public class EvolutionEngine {
             attackerLossRate = 0.40 + random.nextDouble() * 0.30;
             defenderLossRate = 0.05 + random.nextDouble() * 0.10;
             balance = "攻方吃亏";
+        }
+        // 高行军消耗地形会略微增加进攻方额外损耗
+        if (moveCost > 1.2) {
+            attackerLossRate = clamp(attackerLossRate + (moveCost - 1.2) * 0.08, 0.0, 0.90);
         }
         // 战争标记：双方和平年数清零（状态指标据此加民怨 / 紧张度、扣文化）
         noteWar(attacker, defender);
@@ -2251,22 +2333,64 @@ public class EvolutionEngine {
                         attacker.getName() + "灭了邻国" + defender.getName(), -0.6);
             }
         }
-        return balance + "：攻方损失约 " + Math.round(attackerLossRate * 100)
+        String terrainNote = (contested != null && defenseBonus >= 20)
+                ? "，依托" + contested.getTerrainLabel() + "(+" + defenseBonus + "%防御)"
+                : "";
+        return balance + terrainNote + "：攻方损失约 " + Math.round(attackerLossRate * 100)
                 + "% 人口，守方损失约 " + Math.round(defenderLossRate * 100) + "% 人口";
     }
 
-    /** 占一块与该文明接壤的无主区域，返回拼事件描述用的后缀。 */
-    private String expandOne(Civilization civilization) {
-        for (Region region : world.getRegionMap().all()) {
-            if (region.isUnowned() && borders(civilization, region)) {
-                region.setOwnerCivId((int) civilization.getId());
-                civilization.addRegion(region.getId());
-                // 建新城：威望 +20
-                noteNewCity(civilization);
-                return "至" + region.getName();
+    /** 选取交战目标区域：优先守方与攻方接壤的边境区域，否则取守方防御最高的领土。 */
+    private Region contestedRegionOf(Civilization attacker, Civilization defender) {
+        if (defender == null) {
+            return null;
+        }
+        Region bestBorder = null;
+        for (Integer regionId : defender.getTerritory()) {
+            Region region = world.getRegionMap().get(regionId);
+            if (region == null) {
+                continue;
+            }
+            if (attacker != null && borders(attacker, region)) {
+                if (bestBorder == null || region.getDefenseBonus() > bestBorder.getDefenseBonus()) {
+                    bestBorder = region;
+                }
             }
         }
-        return "，但没有接壤的无主区域";
+        if (bestBorder != null) {
+            return bestBorder;
+        }
+        Region bestOwned = null;
+        for (Integer regionId : defender.getTerritory()) {
+            Region region = world.getRegionMap().get(regionId);
+            if (region != null && (bestOwned == null || region.getDefenseBonus() > bestOwned.getDefenseBonus())) {
+                bestOwned = region;
+            }
+        }
+        return bestOwned;
+    }
+
+    /** 占一块与该文明接壤的无主区域（按 habitability / moveCost 偏好肥沃易行区域）。 */
+    private String expandOne(Civilization civilization) {
+        Region best = null;
+        double bestScore = -1.0;
+        for (Region region : world.getRegionMap().all()) {
+            if (region.isUnowned() && borders(civilization, region)) {
+                double score = region.getHabitability() / Math.max(0.5, region.getMoveCost());
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = region;
+                }
+            }
+        }
+        if (best == null) {
+            return "，但没有接壤的无主区域";
+        }
+        best.setOwnerCivId((int) civilization.getId());
+        civilization.addRegion(best.getId());
+        // 建新城：威望 +20
+        noteNewCity(civilization);
+        return "至" + best.getName() + "（" + best.getTerrainLabel() + "）";
     }
 
     /** 目标区域是否与该文明现有领土接壤。 */
@@ -2909,7 +3033,7 @@ public class EvolutionEngine {
             if (civilization.getPopulation() <= 0) {
                 continue;
             }
-            double factor = productionFactor(civilization);
+            double factor = productionFactor(civilization) * terrainGrowthMultiplier(civilization);
             produced += civilization.getPopulation() * profile.foodPerCapita() * habitability
                     * foodTechBonus(civilization) * factor;
             bonusPopulation += civilization.getPopulation() * (factor - 1.0);
@@ -2937,10 +3061,10 @@ public class EvolutionEngine {
         return 1 + CAPACITY_TECH_COEFFICIENT * Math.sqrt(Math.max(0, civilization.getTechLevel()));
     }
 
-    /** 单个文明的当年承载人口，由科技、宜居度与星球参数共同决定，不是固定常数。 */
+    /** 单个文明的当年承载人口，由科技、宜居度、地形承载与星球参数共同决定。 */
     private double capacityOf(Civilization civilization) {
         double habitability = world.getPlanet().getHabitability();
-        return BASE_CAPACITY * habitability * foodTechBonus(civilization);
+        return BASE_CAPACITY * habitability * foodTechBonus(civilization) * terrainGrowthMultiplier(civilization);
     }
 
     /**
@@ -2971,9 +3095,9 @@ public class EvolutionEngine {
                 // 0.5 <= ratio < 1：从 -0.25 连续过渡到 0，无突变
                 rate = -0.25 * (1 - ratio) / (1 - STARVATION_RATIO);
             }
-            // 性格：宗教文明人口增长 +20%（只放大增长，不放大衰减）
+            // 性格 + 地形：宗教文明人口增长 +20%，肥沃/高宜居领土提升正增长
             if (rate > 0) {
-                rate = rate * populationGrowthFactor(civilization);
+                rate = rate * populationGrowthFactor(civilization) * terrainGrowthMultiplier(civilization);
             }
             // 记下本年增长率：民怨判定要用（增长过快 → 民怨 +1）
             civilization.setLastGrowthRate(rate);
@@ -3001,8 +3125,9 @@ public class EvolutionEngine {
                 continue;
             }
             int before = civilization.getTechLevel();
-            // 性格：科技至上文明的科技增长 ×2（研究倾向 ×2）
-            int after = (int) Math.floor(before + growth * techGrowthFactor(civilization));
+            // 性格 + 地形科研产出系数
+            double sciMult = terrainYieldMultiplier(terrainStatsOf(civilization).avgScience());
+            int after = (int) Math.floor(before + growth * techGrowthFactor(civilization) * sciMult);
             if (after > before) {
                 // 科技自然增长：科技 +Δ，科技点同额 +Δ
                 civilization.gainTech(after - before);

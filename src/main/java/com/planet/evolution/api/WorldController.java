@@ -23,6 +23,7 @@ import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Player;
 import com.planet.evolution.model.Planet;
 import com.planet.evolution.model.Region;
+import com.planet.evolution.model.TerrainType;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.ClockService;
 import com.planet.evolution.service.PlayerService;
@@ -368,7 +369,40 @@ public class WorldController {
     }
 
     /**
-     * 所有区域及其归属。ownerCivId 为 0 表示无主，ownerCivName 为 null。
+     * 所有地形类型定义（供前端渲染图例与悬停数值回退）。
+     */
+    @GetMapping("/terrains")
+    public List<TerrainTypeView> getTerrains() {
+        List<TerrainTypeView> result = new ArrayList<>();
+        for (TerrainType type : TerrainType.values()) {
+            result.add(new TerrainTypeView(
+                    type.getId(),
+                    type.getLabel(),
+                    type.getFoodYield(),
+                    type.getProductionYield(),
+                    type.getScienceYield(),
+                    type.getDefenseBonus(),
+                    type.getMoveCost(),
+                    type.getHabitability(),
+                    type.getDescription()));
+        }
+        return result;
+    }
+
+    /** 地形定义对外视图。 */
+    public record TerrainTypeView(
+            String id,
+            String label,
+            int foodYield,
+            int productionYield,
+            int scienceYield,
+            int defenseBonus,
+            double moveCost,
+            double habitability,
+            String description) {}
+
+    /**
+     * 所有区域及其归属（含真实地形数值与战略资源）。ownerCivId 为 0 表示无主，ownerCivName 为 null。
      * explored 为 false 表示玩家尚未探索到（前端显示为黑雾）。
      */
     @GetMapping("/regions")
@@ -386,11 +420,30 @@ public class WorldController {
                         }
                     }
                 }
-                views.add(new RegionView(region.getId(), region.getName(), ownerId, ownerName,
-                        region.isExplored(), region.getTerrain()));
+                views.add(toRegionView(region, ownerId, ownerName));
             }
             return views;
         });
+    }
+
+    private static RegionView toRegionView(Region region, int ownerId, String ownerName) {
+        return new RegionView(
+                region.getId(),
+                region.getName(),
+                ownerId,
+                ownerName,
+                region.isExplored(),
+                region.getTerrain(),
+                region.getTerrainLabel(),
+                region.getFoodYield(),
+                region.getProductionYield(),
+                region.getScienceYield(),
+                region.getDefenseBonus(),
+                region.getMoveCost(),
+                region.getHabitability(),
+                region.getElevation(),
+                region.getFertility(),
+                region.getStrategicResource());
     }
 
     /**
@@ -444,8 +497,22 @@ public class WorldController {
                 recentEvents.add(new EventView(event.year(), event.type().name(), event.description()));
             }
 
+            Map<String, Object> terrainDetail = new LinkedHashMap<>();
+            terrainDetail.put("terrain", region.getTerrain());
+            terrainDetail.put("terrainLabel", region.getTerrainLabel());
+            terrainDetail.put("foodYield", region.getFoodYield());
+            terrainDetail.put("productionYield", region.getProductionYield());
+            terrainDetail.put("scienceYield", region.getScienceYield());
+            terrainDetail.put("defenseBonus", region.getDefenseBonus());
+            terrainDetail.put("moveCost", region.getMoveCost());
+            terrainDetail.put("habitability", region.getHabitability());
+            terrainDetail.put("elevation", region.getElevation());
+            terrainDetail.put("fertility", region.getFertility());
+            terrainDetail.put("strategicResource", region.getStrategicResource());
+            terrainDetail.put("summary", region.tacticalSummary());
+
             return new RegionDetail(region.getId(), region.getName(), ownerId, ownerName,
-                    neighborNames, region.isExplored(), ownerStats, recentEvents);
+                    neighborNames, region.isExplored(), ownerStats, recentEvents, terrainDetail);
         });
     }
 
@@ -458,7 +525,8 @@ public class WorldController {
             List<String> neighbors,
             boolean explored,
             CivStats ownerStats,
-            List<EventView> recentEvents
+            List<EventView> recentEvents,
+            Map<String, Object> terrainDetail
     ) {}
 
     /** 文明统计 */

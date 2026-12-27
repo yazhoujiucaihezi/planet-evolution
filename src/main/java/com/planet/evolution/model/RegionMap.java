@@ -15,6 +15,25 @@ import java.util.Set;
  */
 public final class RegionMap {
 
+    /** 关键区域的战略资源分布（约 15 处）。 */
+    private static final Map<Integer, String> STRATEGIC_RESOURCES = Map.ofEntries(
+            Map.entry(1, "铁矿"),     // 东亚
+            Map.entry(2, "橡胶"),     // 东南亚
+            Map.entry(3, "香料"),     // 南亚
+            Map.entry(4, "良马"),     // 中亚
+            Map.entry(5, "石油"),     // 西亚
+            Map.entry(6, "天然气"),   // 北亚
+            Map.entry(7, "煤炭"),     // 西欧
+            Map.entry(9, "黑土"),     // 东欧
+            Map.entry(10, "铁矿"),    // 中欧
+            Map.entry(12, "石油"),    // 北非
+            Map.entry(15, "香料"),    // 东非
+            Map.entry(16, "金矿"),    // 南非
+            Map.entry(17, "煤炭"),    // 北美东部
+            Map.entry(22, "铜矿"),    // 南美西部
+            Map.entry(25, "铀矿")     // 澳大利亚
+    );
+
     private final List<Region> regions = new ArrayList<>();
     private final Map<Integer, Region> byId = new LinkedHashMap<>();
 
@@ -57,7 +76,7 @@ public final class RegionMap {
         enforceSymmetricNeighbors();
     }
 
-    /** 保证静态邻接表严格双向对称：去除自环与非法 id，若 A → B 存在则补齐 B → A。 */
+    /** 保证静态邻接表严格双向对称：去除自环与非法 id，若 A → B 存在则补齐 B → A，并保留地形数值属性。 */
     private void enforceSymmetricNeighbors() {
         Map<Integer, Set<Integer>> adjacency = new LinkedHashMap<>();
         for (Region region : regions) {
@@ -77,7 +96,8 @@ public final class RegionMap {
         Map<Integer, Region> normalizedById = new LinkedHashMap<>(byId.size());
         for (Region region : regions) {
             Region copy = new Region(region.getId(), region.getName(),
-                    new ArrayList<>(adjacency.get(region.getId())), region.getTerrain());
+                    new ArrayList<>(adjacency.get(region.getId())), region.getTerrain(),
+                    region.getElevation(), region.getFertility(), region.getStrategicResource());
             normalized.add(copy);
             normalizedById.put(copy.getId(), copy);
         }
@@ -88,7 +108,11 @@ public final class RegionMap {
     }
 
     private void add(int id, String name, String terrain, Integer... neighbors) {
-        Region region = new Region(id, name, List.of(neighbors), terrain);
+        TerrainType type = TerrainType.fromCode(terrain);
+        Region region = new Region(id, name, List.of(neighbors), type.getId(),
+                Region.defaultElevation(id, type),
+                Region.defaultFertility(id, type),
+                STRATEGIC_RESOURCES.get(id));
         regions.add(region);
         byId.put(id, region);
     }

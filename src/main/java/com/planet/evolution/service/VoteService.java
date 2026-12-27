@@ -17,7 +17,6 @@ import com.planet.evolution.simulation.EvolutionEngine;
  * </ul>
  *
  * <p>执行统一在本服务内完成：单人 propose 直接执行；多人 agree 达票时执行。
- * {@link com.planet.evolution.api.WorldController} 侧的 executeVote 属冗余兜底（此时投票已清空，不会重复生效）。
  */
 @Service
 public class VoteService {

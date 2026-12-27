@@ -32,23 +32,98 @@ body {
   z-index: 0;
   display: block;
   cursor: grab;
-  /* 海洋底色：纯色铺满，露出的部分就是"海" */
-  background: #0d1b2a;
+  /* 航海图深海径向底色 */
+  background: radial-gradient(ellipse at 50% 46%, #2a5273 0%, #17334c 56%, #0d1e30 100%);
 }
 #mainMap:active { cursor: grabbing; }
-#mainMap path,
-#mainMap g > path {
-  stroke: rgba(255, 255, 255, 0.08);
-  stroke-width: 0.5;
+#mapTerrainLayer path,
+#mapTerrainLayer g > path {
+  stroke: rgba(16, 26, 38, 0.42);
+  stroke-width: 0.55;
   stroke-linejoin: round;
-  transition: fill 0.6s ease;
+  transition: opacity 0.25s ease, fill 0.4s ease;
+}
+#mapTerrainLayer .region-fog {
+  fill: url(#parchmentFog) !important;
+  stroke: rgba(90, 70, 40, 0.58) !important;
+  stroke-width: 0.72;
+}
+#mapTerrainLayer .region-explored {
+  filter: url(#landShadow);
+}
+#mapTintLayer path,
+#mapTintLayer g > path {
+  stroke: none;
+  pointer-events: none;
+  transition: fill 0.35s ease, fill-opacity 0.3s ease;
+}
+#mapBorderLayer path,
+#mapBorderLayer g > path {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 #mainMap [data-region-id] { cursor: pointer; }
-#mainMap [data-region-id]:hover { opacity: .82; }
+#mainMap [data-region-id]:hover { opacity: .88; }
 /* 动画层箭头在 #mainMap 内，#mainMap path 的 id 优先级会压过 .attack-arrow 的描边，显式还原 */
 #fxLayer .attack-arrow {
   stroke: #ff2d2d;
   stroke-width: 3;
+}
+
+/* ==================== 地图产出胶囊（Y 键切换） ==================== */
+#yieldOverlayLayer.hidden {
+  display: none;
+}
+.yield-pill-bg {
+  fill: rgba(10, 20, 34, 0.88);
+  stroke: rgba(201, 162, 75, 0.78);
+  stroke-width: 0.55;
+}
+.yield-pill-bg.is-player {
+  fill: rgba(34, 18, 24, 0.92);
+  stroke: #e5c678;
+  stroke-width: 0.75;
+}
+.yield-val {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 5.2px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.yield-val.food { fill: #69df89; }
+.yield-val.prod { fill: #f6bd60; }
+.yield-val.sci { fill: #5dd8ff; }
+.yield-shield-bg {
+  fill: rgba(127, 100, 44, 0.95);
+  stroke: #e5c678;
+  stroke-width: 0.45;
+}
+.yield-shield-txt {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 4.5px;
+  font-weight: 700;
+  fill: #fff6dc;
+  font-variant-numeric: tabular-nums;
+}
+.yield-res-group {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+#yieldOverlayLayer.zoomed-in .yield-res-group {
+  opacity: 1;
+}
+.yield-res-bg {
+  fill: rgba(215, 195, 157, 0.94);
+  stroke: #5a4628;
+  stroke-width: 0.4;
+}
+.yield-res-txt {
+  font-family: "Microsoft YaHei", sans-serif;
+  font-size: 4.4px;
+  font-weight: 700;
+  fill: #2c2010;
 }
 
 /* ==================== 顶部资源条（浮层） ==================== */
@@ -150,7 +225,7 @@ body {
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 64px - 72px);
+  max-height: calc(100vh - 64px - 118px);
   transition: transform 0.25s ease, opacity 0.25s ease;
 }
 .sidebar.collapsed {
@@ -337,6 +412,156 @@ button:disabled { opacity: .5; cursor: default; }
   pointer-events: none;
 }
 
+/* ==================== 左下角：地形视角与数值图例浮条 ==================== */
+.terrain-toolbar {
+  position: fixed;
+  left: 16px;
+  bottom: 72px;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.terrain-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, rgba(16, 32, 52, 0.94), rgba(10, 20, 34, 0.95));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid #c9a24b;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgba(229, 198, 120, 0.16), 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.lens-group {
+  display: flex;
+  gap: 4px;
+}
+.lens-btn {
+  padding: 4px 9px;
+  font-size: 12px;
+  border-radius: 5px;
+  background: rgba(21, 40, 66, 0.8);
+  border: 1px solid rgba(201, 162, 75, 0.42);
+  color: #e6dac2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lens-btn:hover {
+  border-color: #e5c678;
+  color: #fff3d2;
+}
+.lens-btn.active {
+  background: linear-gradient(180deg, #d8b45c 0%, #9b782e 100%);
+  border-color: #f3dba0;
+  color: #0e1826;
+  font-weight: 700;
+}
+.yield-toggle.active {
+  background: linear-gradient(180deg, rgba(47, 125, 71, 0.92), rgba(29, 86, 48, 0.95));
+  border-color: #7ee29a;
+  color: #f4fff6;
+}
+
+.terrain-legend {
+  width: min(410px, calc(100vw - 32px));
+  background: linear-gradient(180deg, rgba(16, 32, 52, 0.96), rgba(9, 18, 30, 0.97));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid #c9a24b;
+  border-radius: 9px;
+  padding: 10px 12px;
+  box-shadow: inset 0 0 0 1px rgba(229, 198, 120, 0.16), 0 8px 28px rgba(0, 0, 0, 0.6);
+}
+.terrain-legend[hidden] { display: none; }
+.terrain-legend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e5c678;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.25);
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+}
+.legend-close {
+  padding: 0 7px;
+  font-size: 15px;
+  line-height: 1.2;
+  background: none;
+  border: 1px solid transparent;
+  color: #c9a24b;
+}
+.legend-close:hover { border-color: rgba(201, 162, 75, 0.5); color: #e5c678; }
+.terrain-legend-body {
+  display: grid;
+  gap: 6px;
+}
+.legend-row {
+  display: grid;
+  grid-template-columns: 28px 46px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  background: rgba(6, 13, 24, 0.52);
+  border: 1px solid rgba(201, 162, 75, 0.16);
+  border-radius: 6px;
+}
+.legend-swatch {
+  width: 28px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 198, 120, 0.55);
+  overflow: hidden;
+  display: block;
+}
+.legend-name {
+  font-weight: 700;
+  color: #f3ead7;
+  font-size: 12px;
+}
+.legend-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #c6d0e1;
+}
+.legend-stats .y-food { color: #69df89; font-weight: 600; }
+.legend-stats .y-prod { color: #f6bd60; font-weight: 600; }
+.legend-stats .y-sci { color: #5dd8ff; font-weight: 600; }
+.legend-stats .y-def { color: #e5c678; font-weight: 600; }
+.legend-desc {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  color: #9ba8bf;
+  line-height: 1.3;
+  padding-top: 2px;
+}
+.defense-scale-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(201, 162, 75, 0.22);
+  font-size: 11px;
+  color: #c9c0ad;
+}
+.defense-scale-note[hidden] { display: none; }
+.defense-scale-note .scale-bar {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 198, 120, 0.35);
+  background: linear-gradient(90deg, #2f6d52 0%, #6a994e 25%, #d4a34a 52%, #c96f32 76%, #9e2a2b 100%);
+}
+
 /* ==================== 区域详情（浮层，右侧） ==================== */
 .region-detail {
   position: fixed;
@@ -396,6 +621,113 @@ button:disabled { opacity: .5; cursor: default; }
   justify-content: space-between;
 }
 .civ-stats span { font-weight: 600; }
+
+/* 区域详情 · 真实数值地形卡 */
+.terrain-detail-card {
+  background: rgba(12, 24, 40, 0.85);
+  border: 1px solid rgba(201, 162, 75, 0.45);
+  border-radius: 8px;
+  padding: 10px 11px;
+  margin-bottom: 12px;
+}
+.terrain-detail-card[hidden] { display: none; }
+.td-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.td-swatch {
+  width: 28px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 198, 120, 0.6);
+  flex-shrink: 0;
+}
+.td-title {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #e5c678;
+}
+.td-sub {
+  font-size: 10.5px;
+  color: #9ba8bf;
+  margin-top: 1px;
+}
+.td-yield-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.td-chip {
+  background: rgba(6, 13, 24, 0.72);
+  border: 1px solid rgba(201, 162, 75, 0.22);
+  border-radius: 5px;
+  padding: 4px 5px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.td-chip .lbl { display: block; font-size: 10px; color: #95a4be; }
+.td-chip .val { display: block; font-size: 13px; font-weight: 700; }
+.td-chip.food .val { color: #69df89; }
+.td-chip.prod .val { color: #f6bd60; }
+.td-chip.sci .val { color: #5dd8ff; }
+.td-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 11px;
+  color: #c6d0e1;
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.td-metrics span {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  padding: 3px 4px;
+  text-align: center;
+}
+.td-metrics b { color: #e5c678; font-weight: 700; }
+.td-bar-row {
+  display: grid;
+  grid-template-columns: 36px 1fr 26px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #a9b6cd;
+  margin-bottom: 5px;
+}
+.td-bar-track {
+  height: 7px;
+  background: rgba(4, 9, 18, 0.85);
+  border: 1px solid rgba(201, 162, 75, 0.3);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.td-bar-fill { height: 100%; border-radius: 3px; }
+.td-bar-fill.elev { background: linear-gradient(90deg, #5d8f62, #b89860, #ece6da); }
+.td-bar-fill.fert { background: linear-gradient(90deg, #8b6a3b, #6ea34e, #3fbf6f); }
+.td-resource-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(215, 195, 157, 0.16);
+  border: 1px solid #c9a24b;
+  color: #f3dfb0;
+  font-size: 11px;
+  font-weight: 600;
+  margin-top: 3px;
+}
+.td-desc {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #9ba8bf;
+  line-height: 1.4;
+}
 .neighbors-section h4,
 .events-section h4 {
   margin: 0 0 8px;
@@ -857,27 +1189,69 @@ li.event .empty { color: var(--muted); }
 .map-tooltip {
   position: fixed;
   z-index: 300;
-  padding: 8px 12px;
-  background: rgba(15, 20, 35, 0.92);
+  padding: 9px 13px;
+  background: linear-gradient(180deg, rgba(16, 32, 52, 0.96), rgba(9, 18, 30, 0.97));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid #c9a24b;
   border-radius: 8px;
   font-size: 12px;
   color: var(--text);
   pointer-events: none;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  max-width: 240px;
-  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px rgba(229, 198, 120, 0.16), 0 6px 22px rgba(0, 0, 0, 0.55);
+  max-width: 310px;
+  white-space: normal;
 }
 .map-tooltip .tooltip-name {
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 700;
   font-size: 13px;
-  color: var(--accent);
+  color: #e5c678;
 }
 .map-tooltip .tooltip-owner {
-  color: var(--muted);
+  color: #c7d1e2;
+  font-size: 11.5px;
   margin-top: 2px;
+}
+.map-tooltip .tooltip-terrain-badge {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(201, 162, 75, 0.16);
+  border: 1px solid rgba(201, 162, 75, 0.45);
+  color: #f0dfba;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.map-tooltip .tooltip-yields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(201, 162, 75, 0.22);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.map-tooltip .tooltip-yields .y-food { color: #69df89; font-weight: 700; }
+.map-tooltip .tooltip-yields .y-prod { color: #f6bd60; font-weight: 700; }
+.map-tooltip .tooltip-yields .y-sci { color: #5dd8ff; font-weight: 700; }
+.map-tooltip .tooltip-yields .y-def { color: #e5c678; font-weight: 700; }
+.map-tooltip .tooltip-resource {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(215, 195, 157, 0.18);
+  border: 1px solid #c9a24b;
+  color: #f5e2b5;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 .map-tooltip .tooltip-stats {
   color: var(--muted);

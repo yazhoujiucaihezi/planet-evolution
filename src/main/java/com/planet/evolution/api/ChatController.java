@@ -600,8 +600,12 @@ public class ChatController {
 
         long playerPopulation = player.getPopulation();
         long defenderPopulation = defender.getPopulation();
-        double ratio = defenderPopulation <= 0 ? Double.MAX_VALUE
-                : (double) playerPopulation / defenderPopulation;
+        int defenseBonus = region.getDefenseBonus();
+        double defenseMultiplier = 1.0 + defenseBonus / 100.0;
+        double moveCost = region.getMoveCost();
+        double effectiveDefenderPop = defenderPopulation * defenseMultiplier;
+        double ratio = effectiveDefenderPop <= 0 ? Double.MAX_VALUE
+                : (double) playerPopulation / effectiveDefenderPop;
 
         double defenderLossRate;
         double playerLossRate;
@@ -609,26 +613,30 @@ public class ChatController {
         // 碾压档：守方必定灭亡，不走灭绝线判定
         boolean crushed = false;
         if (ratio > 3.0) {
-            // 玩家人口 > 守方 × 3：守方直接灭亡，区域归玩家
+            // 玩家实力 > 守方有效防御 × 3：守方直接灭亡，区域归玩家
             crushed = true;
             defenderLossRate = 1.0;
             playerLossRate = 0.0;
             balance = "碾压";
         } else if (ratio > 1.5) {
-            // 玩家人口 > 守方 × 1.5：守方损失 60%，跌破灭绝线就灭亡并占地
+            // 玩家实力 > 守方有效防御 × 1.5：守方损失 60%，跌破灭绝线就灭亡并占地
             defenderLossRate = 0.60;
             playerLossRate = 0.0;
             balance = "占优";
         } else if (ratio >= 0.7) {
-            // 玩家人口在守方 × 0.7 ~ 1.5：各损失 30%
+            // 玩家实力在守方有效防御 × 0.7 ~ 1.5：各损失 30%
             defenderLossRate = 0.30;
             playerLossRate = 0.30;
             balance = "势均力敌";
         } else {
-            // 玩家人口 < 守方 × 0.7：玩家损失 40%
+            // 玩家实力 < 守方有效防御 × 0.7：玩家损失 40%
             defenderLossRate = 0.0;
             playerLossRate = 0.40;
             balance = "劣势";
+        }
+        // 高行军消耗地形额外增加攻方损耗
+        if (moveCost > 1.2) {
+            playerLossRate = Math.min(0.90, playerLossRate + (moveCost - 1.2) * 0.08);
         }
 
         long defenderLoss = Math.round(defenderPopulation * defenderLossRate);
@@ -678,9 +686,12 @@ public class ChatController {
 
         int playerLossPercent = (int) Math.round(playerLossRate * 100);
         int defenderLossPercent = (int) Math.round(defenderLossRate * 100);
+        String terrainNote = defenseBonus >= 20
+                ? "，依托" + region.getTerrainLabel() + "(+" + defenseBonus + "%防御)"
+                : "";
         StringBuilder message = new StringBuilder();
         message.append("你进攻").append(defender.getName()).append("的").append(region.getName())
-                .append("（").append(balance).append("）：你损失约").append(playerLossPercent)
+                .append("（").append(balance).append(terrainNote).append("）：你损失约").append(playerLossPercent)
                 .append("%人口，对方损失约").append(defenderLossPercent).append("%人口");
         if (playerDied) {
             message.append("。你损失惨重，文明已经灭亡。");
@@ -901,6 +912,15 @@ public class ChatController {
             return "没有与领土接壤的无主区域可以扩张。";
         }
         Region region = candidates.get(0);
+        double bestScore = region.getHabitability() / Math.max(0.5, region.getMoveCost());
+        for (int i = 1; i < candidates.size(); i++) {
+            Region candidate = candidates.get(i);
+            double score = candidate.getHabitability() / Math.max(0.5, candidate.getMoveCost());
+            if (score > bestScore) {
+                bestScore = score;
+                region = candidate;
+            }
+        }
         annex(player, region);
         record(world.getYear(), EventType.PLAYER_COMMAND,
                 player.getName() + "扩张至" + region.getName(), RARITY_PEACEFUL);

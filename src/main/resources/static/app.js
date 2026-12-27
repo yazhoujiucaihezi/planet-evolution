@@ -32,6 +32,17 @@ let lastWorldYear = 0;
 
 const $ = (id) => document.getElementById(id);
 
+/** HTML 转义：所有动态文本进入 innerHTML 前必须经过此函数。 */
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function showError(message) {
   const box = $('error');
   box.textContent = message;
@@ -207,7 +218,7 @@ const POINT_ORDER = ['food', 'production', 'military', 'culture', 'science'];
  * 插在第一个 side-block（我的国家）之后。
  */
 function ensurePointsBlock() {
-  let block = $('pointsBlock');
+  let block = document.getElementById('pointsBlock');
   if (block) return block;
   const body = document.querySelector('#sidePanel .sidebar-body') || document.querySelector('.sidebar .sidebar-body');
   if (!body) return null;
@@ -234,7 +245,7 @@ function ensurePointsBlock() {
 /** 渲染「农业 250 / 工业 80 / 军事 150 / 文化 60 / 科学 300」。 */
 function renderPoints(player) {
   if (!ensurePointsBlock()) return;
-  const line = $('pointsLine');
+  const line = document.getElementById('pointsLine');
   if (!line) return;
   const points = player && player.points ? player.points : null;
   if (!points) {
@@ -279,7 +290,7 @@ function ensureChaosStyle() {
 /** 左栏「混乱度」区块是运行时插进侧栏的（不能改 index.html），插在五种资源点之后。 */
 function ensureChaosBlock() {
   ensureChaosStyle();
-  let block = $('chaosBlock');
+  let block = document.getElementById('chaosBlock');
   if (block) return block;
   const body = document.querySelector('#sidePanel .sidebar-body') || document.querySelector('.sidebar .sidebar-body');
   if (!body) return null;
@@ -303,7 +314,7 @@ function ensureChaosBlock() {
   block.appendChild(title);
   block.appendChild(track);
   block.appendChild(line);
-  const pointsBlock = $('pointsBlock');
+  const pointsBlock = document.getElementById('pointsBlock');
   if (pointsBlock && pointsBlock.nextSibling) {
     body.insertBefore(block, pointsBlock.nextSibling);
   } else {
@@ -329,8 +340,8 @@ function chaosTierLabel(level) {
 
 function renderChaos(data) {
   if (!ensureChaosBlock()) return;
-  const fill = $('chaosFill');
-  const line = $('chaosLine');
+  const fill = document.getElementById('chaosFill');
+  const line = document.getElementById('chaosLine');
   if (!fill || !line) return;
   const level = data && typeof data.chaosLevel === 'number'
     ? Math.max(0, Math.min(100, data.chaosLevel)) : 0;
@@ -633,22 +644,22 @@ function renderTechTree(tree) {
       el.style.top = top;
       if (state === 'unlocked') {
         // 已解锁：绿色，不显示成本
-        el.innerHTML = `<span class="tech-name">${node.name}</span>`;
+        el.innerHTML = `<span class="tech-name">${escapeHtml(node.name)}</span>`;
       } else if (state === 'successor') {
         const prereqName = node.prerequisite ? (names.get(node.prerequisite) || node.prerequisite) : '前置';
-        el.innerHTML = `<span class="tech-name">${node.name}</span>` +
-          `<span class="tech-cost">需要先解锁 ${prereqName}</span>`;
+        el.innerHTML = `<span class="tech-name">${escapeHtml(node.name)}</span>` +
+          `<span class="tech-cost">需要先解锁 ${escapeHtml(prereqName)}</span>`;
       } else if (affordable) {
         // 够点：显示花费；被同组惩罚时附一句说明 + 琥珀色边框
-        el.innerHTML = `<span class="tech-name">${node.name}</span>` +
-          `<span class="tech-cost">${costText(node)}</span>`;
+        el.innerHTML = `<span class="tech-name">${escapeHtml(node.name)}</span>` +
+          `<span class="tech-cost">${escapeHtml(costText(node))}</span>`;
         if (node.penalized) {
           el.style.borderColor = '#b8860b';
         }
       } else {
         // 可研究但资源点不够：暗蓝
-        el.innerHTML = `<span class="tech-name">${node.name}</span>` +
-          `<span class="tech-cost">需要 ${costDetail(nodeCosts(node))}` +
+        el.innerHTML = `<span class="tech-name">${escapeHtml(node.name)}</span>` +
+          `<span class="tech-cost">需要 ${escapeHtml(costDetail(nodeCosts(node)))}` +
           `${node.penalized ? '，同组 ×2' : ''}</span>`;
         el.style.borderColor = '#2b4a7a';
         el.style.background = '#0d1b30';
@@ -751,9 +762,9 @@ function renderEvents(events) {
     const li = document.createElement('li');
     li.className = major ? 'event major' : 'event';
     li.innerHTML =
-      `<span class="meta">Y${event.year} · ${RARITY_LABELS[event.type] || event.type}</span>` +
-      `<span class="rarity">稀有度 ${event.rarity}${major ? ' · 重大' : ''}</span> ` +
-      `<span class="desc">${event.description}</span>`;
+      `<span class="meta">Y${escapeHtml(event.year)} · ${escapeHtml(RARITY_LABELS[event.type] || event.type)}</span>` +
+      `<span class="rarity">稀有度 ${escapeHtml(event.rarity)}${major ? ' · 重大' : ''}</span> ` +
+      `<span class="desc">${escapeHtml(event.description)}</span>`;
     list.appendChild(li);
   }
 }
@@ -835,10 +846,47 @@ const REGION_NEIGHBORS = {
 // 自己的文明高亮色（到底是哪个文明由 playerCivId 决定，见文件顶部）
 const PLAYER_COLOR = '#ff2d2d';
 
+// 地形本地兜底表（与后端 TerrainType 枚举及 /api/world/terrains 契约严格一致）
+const DEFAULT_TERRAINS = [
+  { id: 'plains', label: '平原', foodYield: 3, productionYield: 2, scienceYield: 1, defenseBonus: 0, moveCost: 1.0, habitability: 1.25, description: '沃野千里，人口增长核心，但易攻难守' },
+  { id: 'forest', label: '森林', foodYield: 2, productionYield: 3, scienceYield: 1, defenseBonus: 25, moveCost: 1.3, habitability: 1.05, description: '林木丰茂，产能均衡且具备天然伏击防御' },
+  { id: 'jungle', label: '雨林', foodYield: 2, productionYield: 1, scienceYield: 3, defenseBonus: 25, moveCost: 1.5, habitability: 0.95, description: '生物多样、科研加成高，行军推进受阻' },
+  { id: 'mountain', label: '山地', foodYield: 0, productionYield: 3, scienceYield: 2, defenseBonus: 60, moveCost: 2.0, habitability: 0.70, description: '天然天险要塞与矿脉科研高地，极难攻克' },
+  { id: 'desert', label: '沙漠', foodYield: 0, productionYield: 2, scienceYield: 1, defenseBonus: 10, moveCost: 1.6, habitability: 0.60, description: '干旱严酷低宜居，但深藏矿产与能源潜力' },
+  { id: 'tundra', label: '苔原', foodYield: 1, productionYield: 1, scienceYield: 2, defenseBonus: 20, moveCost: 1.7, habitability: 0.65, description: '寒带低承载力，防守稳固且具寒地科研价值' },
+];
+const TERRAIN_FALLBACK_COLORS = {
+  plains: '#8fa354',
+  forest: '#355f3b',
+  jungle: '#1e6244',
+  mountain: '#7c7061',
+  desert: '#d2ad68',
+  tundra: '#9eb0b8',
+};
+const RESOURCE_BONUS_NOTES = {
+  '黑土': '粮 +1',
+  '香料': '粮 +1',
+  '铁矿': '产 +1',
+  '煤炭': '产 +1',
+  '铜矿': '产 +1',
+  '橡胶': '产 +1',
+  '石油': '产 +1 / 科 +1',
+  '天然气': '产 +1 / 科 +1',
+  '铀矿': '产 +1 / 科 +1',
+  '良马': '行军 -0.1',
+  '金矿': '产 +1 / 粮 +1',
+};
+
+let terrainDefs = DEFAULT_TERRAINS.slice();
+let terrainById = new Map(terrainDefs.map((t) => [t.id, t]));
+let currentLens = 'terrain'; // 'terrain' | 'political' | 'defense'
+let showYieldOverlay = true;
+let mapDecorBuilt = false;
+
 // 颜色收敛方案
-const FOG_COLOR = '#0a0d14';         // 未探索（更黑）
-const UNOWNED_FILL = '#2a3040';      // 无主（深灰蓝）
-const UNMAPPED_FILL = '#252b38';     // 不属于任何区域的国家
+const FOG_COLOR = '#c9b48d';         // 缩略图暖羊皮纸迷雾
+const UNOWNED_FILL = '#4b5a69';      // 无主兜底色
+const UNMAPPED_FILL = '#2f3d4d';     // 不属于任何区域的国家
 
 // 地形中文名（/api/world/regions 的 terrain 字段 → 展示名）
 const TERRAIN_LABELS = {
@@ -846,19 +894,104 @@ const TERRAIN_LABELS = {
   mountain: '山地',
   desert: '沙漠',
   forest: '森林',
-  tundra: '冻原',
+  tundra: '苔原',
   jungle: '热带',
 };
 
-// 文明配色：自己的文明红色，其他文明蓝色系
+/** 归一化地形代码，防止未知值破坏 pattern URL。 */
+function safeTerrainKey(raw) {
+  const key = String(raw || 'plains').toLowerCase();
+  return terrainById.has(key) ? key : 'plains';
+}
+
+/** 将后端 RegionView 与本地兜底地形定义合并成完整数值对象。 */
+function resolveRegionTerrain(region) {
+  const key = safeTerrainKey(region && region.terrain);
+  const base = terrainById.get(key) || DEFAULT_TERRAINS[0];
+  return {
+    id: key,
+    label: (region && region.terrainLabel) || base.label || TERRAIN_LABELS[key] || key,
+    foodYield: typeof (region && region.foodYield) === 'number' ? region.foodYield : base.foodYield,
+    productionYield: typeof (region && region.productionYield) === 'number' ? region.productionYield : base.productionYield,
+    scienceYield: typeof (region && region.scienceYield) === 'number' ? region.scienceYield : base.scienceYield,
+    defenseBonus: typeof (region && region.defenseBonus) === 'number' ? region.defenseBonus : base.defenseBonus,
+    moveCost: typeof (region && region.moveCost) === 'number' ? region.moveCost : base.moveCost,
+    habitability: typeof (region && region.habitability) === 'number' ? region.habitability : base.habitability,
+    elevation: typeof (region && region.elevation) === 'number' ? region.elevation : null,
+    fertility: typeof (region && region.fertility) === 'number' ? region.fertility : null,
+    strategicResource: (region && region.strategicResource) ? String(region.strategicResource) : null,
+    description: base.description || '',
+  };
+}
+
+/** 拉取 /api/world/terrains，渲染六大地形数值图例（失败则使用本地兜底）。 */
+async function loadTerrains() {
+  try {
+    const data = await api('/api/world/terrains', { cache: 'no-store' });
+    if (Array.isArray(data) && data.length > 0) {
+      terrainDefs = data;
+      terrainById = new Map(data.map((t) => [String(t.id).toLowerCase(), t]));
+      for (const t of data) {
+        if (t && t.id && t.label) TERRAIN_LABELS[String(t.id).toLowerCase()] = t.label;
+      }
+    }
+  } catch (e) {
+    // 后端尚未启动/旧版本时自动沿用 DEFAULT_TERRAINS
+  }
+  renderTerrainLegend();
+}
+
+function renderTerrainLegend() {
+  const body = $('terrainLegendBody');
+  if (!body) return;
+  body.innerHTML = terrainDefs.map((t) => {
+    const id = safeTerrainKey(t.id);
+    const label = escapeHtml(t.label || TERRAIN_LABELS[id] || id);
+    const desc = escapeHtml(t.description || '');
+    const move = Number(t.moveCost || 1).toFixed(1);
+    const hab = Number(t.habitability || 1).toFixed(2);
+    return (
+      `<div class="legend-row">` +
+        `<svg class="legend-swatch" viewBox="0 0 28 22" aria-hidden="true">` +
+          `<rect width="28" height="22" fill="url(#terrain-${escapeHtml(id)})"/>` +
+        `</svg>` +
+        `<span class="legend-name">${label}</span>` +
+        `<div class="legend-stats">` +
+          `<span class="y-food">粮 ${escapeHtml(t.foodYield)}</span>` +
+          `<span class="y-prod">产 ${escapeHtml(t.productionYield)}</span>` +
+          `<span class="y-sci">科 ${escapeHtml(t.scienceYield)}</span>` +
+          `<span class="y-def">防 +${escapeHtml(t.defenseBonus)}%</span>` +
+          `<span>行军 ${escapeHtml(move)}</span>` +
+          `<span>宜居 ${escapeHtml(hab)}</span>` +
+        `</div>` +
+        (desc ? `<div class="legend-desc">${desc}</div>` : '') +
+      `</div>`
+    );
+  }).join('');
+
+  const scale = $('defenseScaleNote');
+  if (scale) scale.hidden = currentLens !== 'defense';
+}
+
+/** 防御/海拔热力图着色（从低平原绿到山地天险暗红）。 */
+function defenseHeatColor(rt) {
+  const defScore = Math.max(0, Math.min(60, Number(rt.defenseBonus) || 0)) / 60;
+  const elevScore = rt.elevation !== null ? Math.max(0, Math.min(100, rt.elevation)) / 100 : defScore;
+  const score = defScore * 0.65 + elevScore * 0.35;
+  if (score < 0.2) return '#2f6d52';
+  if (score < 0.4) return '#6a994e';
+  if (score < 0.6) return '#d4a34a';
+  if (score < 0.8) return '#c96f32';
+  return '#9e2a2b';
+}
+
+// 文明配色：自己的文明红色，其他文明蓝色/青蓝/紫系（与地形对比清晰）
 function colorForCiv(civId) {
-  // 只有「自己当前控制的文明」是红的；别人（含多人在线时的其他玩家）一律蓝色系
   if (playerCivId != null && civId === playerCivId) {
     return PLAYER_COLOR;
   }
-  // 蓝色系：hsl(210, 55%, 38% + (civId % 6) * 5%)
-  const lightness = 38 + (civId % 6) * 5;
-  return `hsl(210, 55%, ${lightness}%)`;
+  const palette = ['#3d7ec4', '#5869cc', '#2c93b5', '#8a5fc4', '#4b86a8', '#7a63b8'];
+  return palette[Math.abs(Number(civId) || 0) % palette.length];
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -893,6 +1026,7 @@ function loadMapSvg() {
       mapSvgSource = source;
       baseView = parseViewBox(source.getAttribute('viewBox'));
       mainView = { scale: INITIAL_SCALE, cx: baseView.x + baseView.w / 2, cy: baseView.y + baseView.h / 2 };
+      mapDecorBuilt = false;
       return true;
     })().catch((error) => {
       mapSvgPromise = null;
@@ -911,7 +1045,104 @@ function parseViewBox(text) {
   return { x: 0, y: 0, w: 1000, h: 500 };
 }
 
-/** 把底图内容内联进指定 svg，并按区域归属上色（未探索 → 黑雾，无主 → 灰，有主 → 文明色）。 */
+/** 构造航海图海洋渐变、经纬网格与古董罗盘水印（只构建一次）。 */
+function ensureMainMapDecor() {
+  if (mapDecorBuilt) return;
+  const oceanLayer = $('mapOceanLayer');
+  const decorLayer = $('mapDecorLayer');
+  if (!oceanLayer || !decorLayer) return;
+
+  oceanLayer.textContent = '';
+  decorLayer.textContent = '';
+
+  const pad = 600;
+  const ox = baseView.x - pad;
+  const oy = baseView.y - pad;
+  const ow = baseView.w + pad * 2;
+  const oh = baseView.h + pad * 2;
+
+  const oceanRect = document.createElementNS(SVG_NS, 'rect');
+  oceanRect.setAttribute('x', ox);
+  oceanRect.setAttribute('y', oy);
+  oceanRect.setAttribute('width', ow);
+  oceanRect.setAttribute('height', oh);
+  oceanRect.setAttribute('fill', 'url(#oceanGrad)');
+  oceanLayer.appendChild(oceanRect);
+
+  const gridRect = document.createElementNS(SVG_NS, 'rect');
+  gridRect.setAttribute('x', ox);
+  gridRect.setAttribute('y', oy);
+  gridRect.setAttribute('width', ow);
+  gridRect.setAttribute('height', oh);
+  gridRect.setAttribute('fill', 'url(#graticule)');
+  oceanLayer.appendChild(gridRect);
+
+  // 南太平洋与印度洋航海罗盘水印
+  decorLayer.appendChild(buildCompassRose(baseView.x + baseView.w * 0.13, baseView.y + baseView.h * 0.72, 42, 0.24));
+  decorLayer.appendChild(buildCompassRose(baseView.x + baseView.w * 0.68, baseView.y + baseView.h * 0.66, 24, 0.16));
+
+  mapDecorBuilt = true;
+}
+
+function buildCompassRose(cx, cy, r, opacity) {
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('transform', `translate(${cx}, ${cy})`);
+  g.setAttribute('opacity', String(opacity));
+  g.setAttribute('pointer-events', 'none');
+
+  const outer = document.createElementNS(SVG_NS, 'circle');
+  outer.setAttribute('r', String(r));
+  outer.setAttribute('fill', 'none');
+  outer.setAttribute('stroke', '#e5c678');
+  outer.setAttribute('stroke-width', '0.9');
+  g.appendChild(outer);
+
+  const inner = document.createElementNS(SVG_NS, 'circle');
+  inner.setAttribute('r', String(r * 0.78));
+  inner.setAttribute('fill', 'none');
+  inner.setAttribute('stroke', '#e5c678');
+  inner.setAttribute('stroke-width', '0.45');
+  inner.setAttribute('stroke-dasharray', '2 2.5');
+  g.appendChild(inner);
+
+  for (let i = 0; i < 8; i++) {
+    const angle = (Math.PI / 4) * i;
+    const isMajor = i % 2 === 0;
+    const tip = isMajor ? r * 1.12 : r * 0.72;
+    const wing = isMajor ? r * 0.15 : r * 0.1;
+    const x1 = Math.sin(angle) * tip;
+    const y1 = -Math.cos(angle) * tip;
+    const lx = Math.sin(angle - Math.PI / 2) * wing;
+    const ly = -Math.cos(angle - Math.PI / 2) * wing;
+    const rx = Math.sin(angle + Math.PI / 2) * wing;
+    const ry = -Math.cos(angle + Math.PI / 2) * wing;
+
+    const poly1 = document.createElementNS(SVG_NS, 'polygon');
+    poly1.setAttribute('points', `0,0 ${lx},${ly} ${x1},${y1}`);
+    poly1.setAttribute('fill', '#e5c678');
+    g.appendChild(poly1);
+
+    const poly2 = document.createElementNS(SVG_NS, 'polygon');
+    poly2.setAttribute('points', `0,0 ${rx},${ry} ${x1},${y1}`);
+    poly2.setAttribute('fill', 'none');
+    poly2.setAttribute('stroke', '#e5c678');
+    poly2.setAttribute('stroke-width', '0.5');
+    g.appendChild(poly2);
+  }
+
+  const label = document.createElementNS(SVG_NS, 'text');
+  label.setAttribute('y', String(-r * 1.24));
+  label.setAttribute('text-anchor', 'middle');
+  label.setAttribute('fill', '#e5c678');
+  label.setAttribute('font-family', 'Georgia, serif');
+  label.setAttribute('font-size', String(r * 0.28));
+  label.textContent = 'N';
+  g.appendChild(label);
+
+  return g;
+}
+
+/** 渲染缩略图底色（纯色地形兜底 + 迷雾羊皮纸，跟随当前镜片）。 */
 function renderMapToSvg(svg, regions) {
   if (!mapSvgSource) return;
   svg.setAttribute('viewBox', `${baseView.x} ${baseView.y} ${baseView.w} ${baseView.h}`);
@@ -921,7 +1152,6 @@ function renderMapToSvg(svg, regions) {
 
   const byId = new Map((Array.isArray(regions) ? regions : []).filter(Boolean).map((r) => [r.id, r]));
 
-  // 纯色块：海洋露出的就是画布底色（#0d1b2a），区域一律不透明，颜色所见即所得
   for (const element of svg.querySelectorAll('[id]')) {
     const regionId = COUNTRY_REGION.get(element.id);
     if (regionId === undefined) {
@@ -930,10 +1160,22 @@ function renderMapToSvg(svg, regions) {
       continue;
     }
     const region = byId.get(regionId);
-    element.setAttribute('fill', regionFill(region));
+    element.setAttribute('fill', miniRegionFill(region));
     element.setAttribute('fill-opacity', '1');
     ensureTitle(element).textContent = regionHoverText(region, regionId);
   }
+}
+
+function miniRegionFill(region) {
+  if (region && region.explored === false) return FOG_COLOR;
+  const rt = resolveRegionTerrain(region);
+  const ownerId = region ? region.ownerCivId : 0;
+  if (currentLens === 'defense') return defenseHeatColor(rt);
+  if (currentLens === 'political' && ownerId) return colorForCiv(ownerId);
+  if (ownerId && currentLens === 'terrain') {
+    return colorForCiv(ownerId);
+  }
+  return TERRAIN_FALLBACK_COLORS[rt.id] || UNOWNED_FILL;
 }
 
 /** 确保元素有 <title> 子元素（原生悬停提示）。 */
@@ -946,68 +1188,310 @@ function ensureTitle(element) {
   return title;
 }
 
-/** 区域填充色 */
-function regionFill(region) {
-  if (region && region.explored === false) return FOG_COLOR;
-  const ownerId = region ? region.ownerCivId : 0;
-  return ownerId ? colorForCiv(ownerId) : UNOWNED_FILL;
-}
-
 /** 区域悬停提示（原生 title） */
 function regionHoverText(region, regionId) {
-  if (region && region.explored === false) return '未探索';
+  if (region && region.explored === false) return '未探索（战争迷雾）';
   const regionName = region && region.name ? region.name : `区域 ${regionId}`;
-  const terrainName = region && region.terrain ? (TERRAIN_LABELS[region.terrain] || region.terrain) : null;
+  const rt = resolveRegionTerrain(region);
   const ownerName = region && region.ownerCivName ? region.ownerCivName : '无主';
-  return terrainName ? `${regionName} · ${terrainName} · ${ownerName}` : `${regionName} · ${ownerName}`;
+  return `${regionName} · ${rt.label}（粮${rt.foodYield} 产${rt.productionYield} 科${rt.scienceYield} 防+${rt.defenseBonus}%）· ${ownerName}`;
 }
 
-/** 渲染主地图：色块底图 + 可点击标记 + 应用当前取景。 */
-function renderMainMap(regions) {
-  const mainMap = $('mainMap');
-  renderMapToSvg(mainMap, regions);
-  // fxLayer 被 innerHTML 清掉了，补回来（动画层必须在最上面）
-  if (!$('fxLayer')) {
-    const fx = document.createElementNS(SVG_NS, 'g');
-    fx.id = 'fxLayer';
-    mainMap.appendChild(fx);
+/** 提取某国家元素的 <path> d 字符串列表，用于克隆到着色层与双线疆界层（不复制 id 避免冲突）。 */
+function collectPathStrings(element) {
+  if (element.tagName.toLowerCase() === 'path') {
+    const d = element.getAttribute('d');
+    return d ? [d] : [];
   }
+  const list = [];
+  for (const p of element.querySelectorAll('path')) {
+    const d = p.getAttribute('d');
+    if (d) list.push(d);
+  }
+  return list;
+}
+
+/** 渲染主地图：底层地形纹理 + 半透明文明/热力着色层 + 双线文化疆界 + 实时产出胶囊。 */
+function renderMainMap(regions) {
+  const terrainLayer = $('mapTerrainLayer');
+  const tintLayer = $('mapTintLayer');
+  const borderLayer = $('mapBorderLayer');
+  if (!terrainLayer || !tintLayer || !borderLayer || !mapSvgSource) return;
+
+  ensureMainMapDecor();
+  terrainLayer.innerHTML = mapSvgSource.innerHTML;
+  tintLayer.textContent = '';
+  borderLayer.textContent = '';
+
   const byId = new Map((Array.isArray(regions) ? regions : []).filter(Boolean).map((r) => [r.id, r]));
-  for (const element of mainMap.querySelectorAll('[id]')) {
+
+  for (const element of terrainLayer.querySelectorAll('[id]')) {
     const regionId = COUNTRY_REGION.get(element.id);
-    if (regionId !== undefined) {
-      element.classList.add('clickable');
-      element.dataset.regionId = regionId;
-      styleRegionBorder(element, byId.get(regionId), byId);
+    if (regionId === undefined) {
+      element.setAttribute('fill', UNMAPPED_FILL);
+      element.setAttribute('fill-opacity', '1');
+      continue;
+    }
+    const region = byId.get(regionId);
+    const isFog = region && region.explored === false;
+    element.classList.add('clickable');
+    element.dataset.regionId = regionId;
+
+    if (isFog) {
+      element.classList.add('region-fog');
+      element.setAttribute('fill', 'url(#parchmentFog)');
+      element.setAttribute('fill-opacity', '1');
+      ensureTitle(element).textContent = '未探索（战争迷雾）';
+      continue;
+    }
+
+    const rt = resolveRegionTerrain(region);
+    element.classList.add('region-explored');
+    element.setAttribute('fill', `url(#terrain-${rt.id})`);
+    element.setAttribute('fill-opacity', '1');
+    ensureTitle(element).textContent = regionHoverText(region, regionId);
+
+    const ownerId = region ? (region.ownerCivId || 0) : 0;
+    const isPlayer = playerCivId != null && ownerId === playerCivId;
+    const paths = collectPathStrings(element);
+
+    // 1) 半透明国家着色 / 防御海拔热力层（始终保留底部地形纹理！）
+    let tintFill = null;
+    let tintOpacity = 0;
+    if (currentLens === 'defense') {
+      tintFill = defenseHeatColor(rt);
+      tintOpacity = 0.60;
+    } else if (currentLens === 'political') {
+      if (ownerId) {
+        tintFill = colorForCiv(ownerId);
+        tintOpacity = 0.62;
+      } else {
+        tintFill = '#243344';
+        tintOpacity = 0.30;
+      }
+    } else {
+      // 'terrain' 镜片：仅淡色国家染色 0.30，让六种手绘地形清晰透出！
+      if (ownerId) {
+        tintFill = colorForCiv(ownerId);
+        tintOpacity = 0.30;
+      }
+    }
+
+    if (tintFill && tintOpacity > 0) {
+      for (const d of paths) {
+        const tp = document.createElementNS(SVG_NS, 'path');
+        tp.setAttribute('d', d);
+        tp.setAttribute('fill', tintFill);
+        tp.setAttribute('fill-opacity', String(tintOpacity));
+        tintLayer.appendChild(tp);
+      }
+    }
+
+    // 2) 清晰双线文化疆界（外圈深色/主色 + 内圈亮金/浅边）
+    if (isPlayer) {
+      for (const d of paths) {
+        const outer = document.createElementNS(SVG_NS, 'path');
+        outer.setAttribute('d', d);
+        outer.setAttribute('stroke', '#b82525');
+        outer.setAttribute('stroke-width', '2.8');
+        outer.style.vectorEffect = 'non-scaling-stroke';
+        borderLayer.appendChild(outer);
+
+        const inner = document.createElementNS(SVG_NS, 'path');
+        inner.setAttribute('d', d);
+        inner.setAttribute('stroke', '#e5c678');
+        inner.setAttribute('stroke-width', '1.15');
+        inner.setAttribute('stroke-opacity', '0.92');
+        inner.style.vectorEffect = 'non-scaling-stroke';
+        borderLayer.appendChild(inner);
+      }
+    } else if (ownerId && region && hasForeignNeighbor(region, byId)) {
+      for (const d of paths) {
+        const outer = document.createElementNS(SVG_NS, 'path');
+        outer.setAttribute('d', d);
+        outer.setAttribute('stroke', '#08111c');
+        outer.setAttribute('stroke-width', '2.2');
+        outer.style.vectorEffect = 'non-scaling-stroke';
+        borderLayer.appendChild(outer);
+
+        const inner = document.createElementNS(SVG_NS, 'path');
+        inner.setAttribute('d', d);
+        inner.setAttribute('stroke', colorForCiv(ownerId));
+        inner.setAttribute('stroke-width', '0.95');
+        inner.setAttribute('stroke-opacity', '0.85');
+        inner.style.vectorEffect = 'non-scaling-stroke';
+        borderLayer.appendChild(inner);
+      }
     }
   }
+
+  // 重建区域中心点缓存（优先选取每个区域最大面积的大陆地块）
+  rebuildRegionCenters();
+  renderYieldOverlay(regions);
   updateMainMapView();
 }
 
-/**
- * 按归属设置区域边界（线宽用屏幕像素，不随缩放变粗）：
- * - 玩家领土：红 #ff4444，2px
- * - 与异主区域接壤（含邻区未探索）：深色 #0a0f18，2.5px
- * - 同主邻居：细线 rgba(255,255,255,0.15)，1px
- * - 未探索：不动，用 CSS 默认细边
- */
-function styleRegionBorder(el, region, byId) {
-  if (!region || region.explored === false) return;
-  el.style.vectorEffect = 'non-scaling-stroke';
-  const ownerId = region.ownerCivId || 0;
-  if (playerCivId != null && ownerId === playerCivId) {
-    el.style.stroke = '#ff4444';
-    el.style.strokeWidth = '2';
-  } else if (hasForeignNeighbor(region, byId)) {
-    el.style.stroke = '#0a0f18';
-    el.style.strokeWidth = '2.5';
-  } else {
-    el.style.stroke = 'rgba(255,255,255,0.15)';
-    el.style.strokeWidth = '1';
+/** 按每个区域内最大面积的国家地块计算干净的陆地中心点（避免跨海小岛拉偏标签）。 */
+function rebuildRegionCenters() {
+  for (const key of Object.keys(REGION_CENTERS)) delete REGION_CENTERS[key];
+  const terrainLayer = $('mapTerrainLayer');
+  if (!terrainLayer) return;
+
+  const bestArea = new Map();
+  for (const el of terrainLayer.querySelectorAll('[data-region-id]')) {
+    const rid = Number(el.dataset.regionId);
+    try {
+      const bbox = el.getBBox();
+      const area = bbox.width * bbox.height;
+      if (bbox.width > 0 && area > (bestArea.get(rid) || 0)) {
+        bestArea.set(rid, area);
+        REGION_CENTERS[rid] = { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 };
+      }
+    } catch (e) {
+      // 忽略异常元素
+    }
   }
 }
 
-/** 是否有归属不同的邻区；邻居未探索（黑雾里归属未知）按"异主"处理，让已知世界边缘的边界也醒目。 */
+/** 渲染地图实时数值产出胶囊（Y 键可一键隐藏；放大后显示战略资源标签）。 */
+function renderYieldOverlay(regions) {
+  const layer = $('yieldOverlayLayer');
+  if (!layer) return;
+  layer.textContent = '';
+  layer.classList.toggle('hidden', !showYieldOverlay);
+
+  const placed = [];
+  for (const region of Array.isArray(regions) ? regions : []) {
+    if (!region || region.explored === false) continue;
+    const rawCenter = REGION_CENTERS[region.id];
+    if (!rawCenter) continue;
+
+    // 轻量碰撞推开，防止相邻小区域标签重叠
+    let cx = rawCenter.x;
+    let cy = rawCenter.y;
+    for (let iter = 0; iter < 3; iter++) {
+      for (const p of placed) {
+        const dx = cx - p.x;
+        const dy = cy - p.y;
+        if (Math.abs(dx) < 34 && Math.abs(dy) < 13) {
+          cy += (dy >= 0 ? 1 : -1) * (13 - Math.abs(dy)) * 0.6;
+        }
+      }
+    }
+    placed.push({ x: cx, y: cy });
+
+    const rt = resolveRegionTerrain(region);
+    const hasDef = rt.defenseBonus >= 20;
+    const isPlayer = playerCivId != null && region.ownerCivId === playerCivId;
+    const pillW = hasDef ? 50 : 34;
+    const pillH = 10.5;
+
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('transform', `translate(${cx}, ${cy})`);
+    g.setAttribute('filter', 'url(#yieldShadow)');
+
+    const bg = document.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('x', String(-pillW / 2));
+    bg.setAttribute('y', String(-pillH / 2));
+    bg.setAttribute('width', String(pillW));
+    bg.setAttribute('height', String(pillH));
+    bg.setAttribute('rx', '5.2');
+    bg.setAttribute('class', 'yield-pill-bg' + (isPlayer ? ' is-player' : ''));
+    g.appendChild(bg);
+
+    const startX = -pillW / 2 + 4.5;
+    const addChip = (offsetX, color, value, cls) => {
+      const dot = document.createElementNS(SVG_NS, 'circle');
+      dot.setAttribute('cx', String(offsetX));
+      dot.setAttribute('cy', '0');
+      dot.setAttribute('r', '1.8');
+      dot.setAttribute('fill', color);
+      g.appendChild(dot);
+
+      const txt = document.createElementNS(SVG_NS, 'text');
+      txt.setAttribute('x', String(offsetX + 3));
+      txt.setAttribute('y', '1.8');
+      txt.setAttribute('class', `yield-val ${cls}`);
+      txt.textContent = String(value);
+      g.appendChild(txt);
+    };
+
+    addChip(startX, '#69df89', rt.foodYield, 'food');
+    addChip(startX + 9.5, '#f6bd60', rt.productionYield, 'prod');
+    addChip(startX + 19, '#5dd8ff', rt.scienceYield, 'sci');
+
+    if (hasDef) {
+      const sBg = document.createElementNS(SVG_NS, 'rect');
+      sBg.setAttribute('x', String(pillW / 2 - 15.8));
+      sBg.setAttribute('y', '-3.8');
+      sBg.setAttribute('width', '14.5');
+      sBg.setAttribute('height', '7.6');
+      sBg.setAttribute('rx', '3.5');
+      sBg.setAttribute('class', 'yield-shield-bg');
+      g.appendChild(sBg);
+
+      const sTxt = document.createElementNS(SVG_NS, 'text');
+      sTxt.setAttribute('x', String(pillW / 2 - 8.5));
+      sTxt.setAttribute('y', '1.5');
+      sTxt.setAttribute('text-anchor', 'middle');
+      sTxt.setAttribute('class', 'yield-shield-txt');
+      sTxt.textContent = `+${rt.defenseBonus}%`;
+      g.appendChild(sTxt);
+    }
+
+    // 战略资源标签（放大视图时淡入显示，保持全局视角整洁）
+    if (rt.strategicResource) {
+      const resG = document.createElementNS(SVG_NS, 'g');
+      resG.setAttribute('class', 'yield-res-group');
+      const resText = rt.strategicResource;
+      const resW = Math.max(18, resText.length * 5.2 + 6);
+
+      const rBg = document.createElementNS(SVG_NS, 'rect');
+      rBg.setAttribute('x', String(-resW / 2));
+      rBg.setAttribute('y', String(pillH / 2 + 1.4));
+      rBg.setAttribute('width', String(resW));
+      rBg.setAttribute('height', '7.8');
+      rBg.setAttribute('rx', '3.8');
+      rBg.setAttribute('class', 'yield-res-bg');
+      resG.appendChild(rBg);
+
+      const rTxt = document.createElementNS(SVG_NS, 'text');
+      rTxt.setAttribute('x', '0');
+      rTxt.setAttribute('y', String(pillH / 2 + 6.9));
+      rTxt.setAttribute('text-anchor', 'middle');
+      rTxt.setAttribute('class', 'yield-res-txt');
+      rTxt.textContent = resText;
+      resG.appendChild(rTxt);
+
+      g.appendChild(resG);
+    }
+
+    layer.appendChild(g);
+  }
+}
+
+function setMapLens(lens) {
+  currentLens = lens;
+  document.querySelectorAll('[data-lens]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.lens === lens);
+  });
+  const scale = $('defenseScaleNote');
+  if (scale) scale.hidden = lens !== 'defense';
+  if (lastRegions.length > 0 && mapSvgSource) {
+    renderMiniMap(lastRegions);
+    renderMainMap(lastRegions);
+  }
+}
+
+function toggleYieldOverlay() {
+  showYieldOverlay = !showYieldOverlay;
+  const layer = $('yieldOverlayLayer');
+  if (layer) layer.classList.toggle('hidden', !showYieldOverlay);
+  const btn = $('toggleYields');
+  if (btn) btn.classList.toggle('active', showYieldOverlay);
+}
+
+/** 是否有归属不同的邻区；邻居未探索（迷雾里归属未知）按"异主"处理。 */
 function hasForeignNeighbor(region, byId) {
   const myOwner = region.ownerCivId || 0;
   for (const nid of REGION_NEIGHBORS[region.id] || []) {
@@ -1030,7 +1514,7 @@ function renderMiniMap(regions) {
   updateMainMapView();
 }
 
-/** 按当前取景更新主地图 viewBox，并同步缩略图取景框。 */
+/** 按当前取景更新主地图 viewBox，并同步缩略图取景框与缩放状态 class。 */
 function updateMainMapView() {
   const mainMap = $('mainMap');
   const w = baseView.w / mainView.scale;
@@ -1038,12 +1522,14 @@ function updateMainMapView() {
   const vx = mainView.cx - w / 2;
   const vy = mainView.cy - h / 2;
   mainMap.setAttribute('viewBox', `${vx} ${vy} ${w} ${h}`);
+  const yieldLayer = $('yieldOverlayLayer');
+  if (yieldLayer) yieldLayer.classList.toggle('zoomed-in', mainView.scale >= 1.9);
   updateMiniViewport(vx, vy, w, h);
 }
 
 /** 取景框 = 主地图当前 viewBox，直接画在缩略图（同一套世界坐标）里。 */
 function updateMiniViewport(vx, vy, w, h) {
-  const rect = $('miniViewport');
+  const rect = document.getElementById('miniViewport');
   if (!rect) return;
   rect.setAttribute('x', vx);
   rect.setAttribute('y', vy);
@@ -1160,6 +1646,30 @@ function initMapEvents() {
 
   // 缩略图定位
   $('miniMap').addEventListener('click', onMiniMapClick);
+
+  // 地图视角镜片与产出/图例工具条
+  $('lensTerrain').addEventListener('click', () => setMapLens('terrain'));
+  $('lensPolitical').addEventListener('click', () => setMapLens('political'));
+  $('lensDefense').addEventListener('click', () => setMapLens('defense'));
+  $('toggleYields').addEventListener('click', toggleYieldOverlay);
+  $('toggleTerrainLegend').addEventListener('click', () => {
+    const legend = $('terrainLegend');
+    if (legend) legend.hidden = !legend.hidden;
+  });
+  $('closeTerrainLegend').addEventListener('click', () => {
+    const legend = $('terrainLegend');
+    if (legend) legend.hidden = true;
+  });
+
+  // 快捷键 Y 开关地图产出图标（输入时屏蔽）
+  document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const tag = event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (event.target && event.target.isContentEditable)) return;
+    if (event.key === 'y' || event.key === 'Y') {
+      toggleYieldOverlay();
+    }
+  });
 }
 
 // ==================== 区域详情 ====================
@@ -1209,6 +1719,50 @@ function showRegionDetail(detail) {
     $('civStats').hidden = true;
   }
 
+  // 真实数值地形详情卡（结合最新 RegionView 与 detail.terrainDetail）
+  const regionObj = (lastRegions || []).find((r) => r && r.id === Number(detail.id));
+  const merged = Object.assign({}, regionObj || {}, (detail && detail.terrainDetail) || {});
+  const rt = resolveRegionTerrain(merged);
+  const tCard = $('regionTerrainStats');
+  if (tCard) {
+    const elevVal = rt.elevation !== null ? Math.max(0, Math.min(100, rt.elevation)) : 0;
+    const fertVal = rt.fertility !== null ? Math.max(0, Math.min(100, rt.fertility)) : 0;
+    const bonusNote = rt.strategicResource ? (RESOURCE_BONUS_NOTES[rt.strategicResource] || '资源加成') : '';
+    const moveStr = Number(rt.moveCost || 1).toFixed(1);
+    const habStr = Number(rt.habitability || 1).toFixed(2);
+    tCard.innerHTML =
+      `<div class="td-head">` +
+        `<svg class="td-swatch" viewBox="0 0 28 22" aria-hidden="true">` +
+          `<rect width="28" height="22" fill="url(#terrain-${escapeHtml(rt.id)})"/>` +
+        `</svg>` +
+        `<div>` +
+          `<div class="td-title">${escapeHtml(rt.label)}</div>` +
+          `<div class="td-sub">${rt.defenseBonus >= 20 ? '易守难攻 · 地形防御显著' : '开阔地带 · 利于通行'}</div>` +
+        `</div>` +
+      `</div>` +
+      `<div class="td-yield-grid">` +
+        `<div class="td-chip food"><span class="lbl">粮食</span><span class="val">${escapeHtml(rt.foodYield)}</span></div>` +
+        `<div class="td-chip prod"><span class="lbl">产能</span><span class="val">${escapeHtml(rt.productionYield)}</span></div>` +
+        `<div class="td-chip sci"><span class="lbl">科研</span><span class="val">${escapeHtml(rt.scienceYield)}</span></div>` +
+      `</div>` +
+      `<div class="td-metrics">` +
+        `<span>防御 <b>+${escapeHtml(rt.defenseBonus)}%</b></span>` +
+        `<span>行军 <b>${escapeHtml(moveStr)}</b></span>` +
+        `<span>宜居 <b>${escapeHtml(habStr)}</b></span>` +
+      `</div>` +
+      (rt.elevation !== null
+        ? `<div class="td-bar-row"><span>海拔</span><div class="td-bar-track"><div class="td-bar-fill elev" style="width:${elevVal}%"></div></div><span>${escapeHtml(rt.elevation)}</span></div>`
+        : '') +
+      (rt.fertility !== null
+        ? `<div class="td-bar-row"><span>肥沃</span><div class="td-bar-track"><div class="td-bar-fill fert" style="width:${fertVal}%"></div></div><span>${escapeHtml(rt.fertility)}</span></div>`
+        : '') +
+      (rt.strategicResource
+        ? `<div class="td-resource-badge">◆ 战略资源：${escapeHtml(rt.strategicResource)}${bonusNote ? '（' + escapeHtml(bonusNote) + '）' : ''}</div>`
+        : '') +
+      (rt.description ? `<p class="td-desc">${escapeHtml(rt.description)}</p>` : '');
+    tCard.hidden = false;
+  }
+
   // 邻接区域（点击跳转）
   const neighborsList = $('neighborsList');
   neighborsList.innerHTML = '';
@@ -1239,7 +1793,7 @@ function showRegionDetail(detail) {
   } else {
     for (const event of events.slice(-10)) {
       const li = document.createElement('li');
-      li.innerHTML = `<span class="year">Y${event.year}</span> <span class="type">${RARITY_LABELS[event.type] || event.type}</span><span class="desc">${event.description}</span>`;
+      li.innerHTML = `<span class="year">Y${escapeHtml(event.year)}</span> <span class="type">${escapeHtml(RARITY_LABELS[event.type] || event.type)}</span><span class="desc">${escapeHtml(event.description)}</span>`;
       eventsList.appendChild(li);
     }
   }
@@ -1561,13 +2115,31 @@ function initMapTooltip() {
     const region = (lastRegions || []).find((r) => r && r.id === regionId);
 
     if (!region || region.explored === false) {
-      tooltip.innerHTML = '<div class="tooltip-name">未探索</div>';
+      tooltip.innerHTML = '<div class="tooltip-name">未探索（战争迷雾）</div>';
     } else {
-      const terrainName = region.terrain ? (TERRAIN_LABELS[region.terrain] || region.terrain) : '未知';
+      const rt = resolveRegionTerrain(region);
       const ownerName = region.ownerCivName || '无主';
+      const moveStr = Number(rt.moveCost || 1).toFixed(1);
+      const habStr = Number(rt.habitability || 1).toFixed(2);
+      const metaParts = [rt.label];
+      if (rt.elevation !== null) metaParts.push(`海拔 ${rt.elevation}`);
+      if (rt.fertility !== null) metaParts.push(`肥沃 ${rt.fertility}`);
+      const resNote = rt.strategicResource ? (RESOURCE_BONUS_NOTES[rt.strategicResource] || '') : '';
       tooltip.innerHTML =
-        `<div class="tooltip-name">${region.name || '区域 ' + regionId}</div>` +
-        `<div class="tooltip-owner">地形：${terrainName} · 归属：${ownerName}</div>`;
+        `<div class="tooltip-name"><span>${escapeHtml(region.name || ('区域 ' + regionId))}</span></div>` +
+        `<div class="tooltip-owner">归属：${escapeHtml(ownerName)}</div>` +
+        `<div class="tooltip-terrain-badge">${escapeHtml(metaParts.join(' · '))}</div>` +
+        `<div class="tooltip-yields">` +
+          `<span class="y-food">粮 ${escapeHtml(rt.foodYield)}</span>` +
+          `<span class="y-prod">产 ${escapeHtml(rt.productionYield)}</span>` +
+          `<span class="y-sci">科 ${escapeHtml(rt.scienceYield)}</span>` +
+          `<span class="y-def">防 +${escapeHtml(rt.defenseBonus)}%</span>` +
+          `<span>行军 ${escapeHtml(moveStr)}</span>` +
+          `<span>宜居 ${escapeHtml(habStr)}</span>` +
+        `</div>` +
+        (rt.strategicResource
+          ? `<div class="tooltip-resource">◆ ${escapeHtml(rt.strategicResource)}${resNote ? '（' + escapeHtml(resNote) + '）' : ''}</div>`
+          : '');
     }
 
     tooltip.hidden = false;
@@ -1627,6 +2199,7 @@ async function setAiLevel(level) {
 bind();
 startAutoRefresh();
 loadAiLevel();
+loadTerrains();
 run(() => Promise.resolve());
 
 // ==================== 动画系统 ====================
@@ -1837,9 +2410,9 @@ function showEventToast(event) {
   const toast = document.createElement('div');
   toast.className = 'event-toast';
   toast.innerHTML =
-    `<span class="toast-year">Y${event.year}</span>` +
-    `<span class="toast-type">${RARITY_LABELS[event.type] || event.type}</span>` +
-    `<div class="toast-desc">${event.description}</div>`;
+    `<span class="toast-year">Y${escapeHtml(event.year)}</span>` +
+    `<span class="toast-type">${escapeHtml(RARITY_LABELS[event.type] || event.type)}</span>` +
+    `<div class="toast-desc">${escapeHtml(event.description)}</div>`;
   container.appendChild(toast);
 
   // 限制最多 5 条
@@ -2108,7 +2681,7 @@ async function syncWorld() {
 }
 
 function showVoteBar(status) {
-  let bar = $('voteBar');
+  let bar = document.getElementById('voteBar');
   if (!bar) {
     bar = document.createElement('div');
     bar.id = 'voteBar';
@@ -2119,14 +2692,15 @@ function showVoteBar(status) {
     <div class="vote-info">
       <strong>投票进行中</strong>：
       ${status.type === 'skip_era' ? '跳过时代' : '调整速度'} →
-      发起人: ${status.proposerId}
-      | 当前 ${status.currentVotes} 票 | 需要 ${status.neededVotes} 票
-      | 剩余 ${status.remainingSeconds} 秒
+      发起人: ${escapeHtml(status.proposerId)}
+      | 当前 ${escapeHtml(status.currentVotes)} 票 | 需要 ${escapeHtml(status.neededVotes)} 票
+      | 剩余 ${escapeHtml(status.remainingSeconds)} 秒
     </div>
     <button id="voteAgree">同意</button>
   `;
   bar.style.display = 'flex';
-  $('voteAgree')?.addEventListener('click', async () => {
+  const agreeBtn = document.getElementById('voteAgree');
+  agreeBtn?.addEventListener('click', async () => {
     // sessionId 统一走 query 参数（后端从 @RequestParam 读；放 body 里后端根本读不到）
     const result = await api(`/api/world/vote/agree?sessionId=${encodeURIComponent(sessionId || '')}`, {
       method: 'POST',
@@ -2142,7 +2716,7 @@ function showVoteBar(status) {
 }
 
 function hideVoteBar() {
-  const bar = $('voteBar');
+  const bar = document.getElementById('voteBar');
   if (bar) bar.style.display = 'none';
 }
 
@@ -2266,7 +2840,7 @@ async function firstAliveCiv() {
  */
 function showNoCivNotice(aliveCivCount) {
   const n = typeof aliveCivCount === 'number' ? aliveCivCount : '?';
-  const old = $('joinChoice');
+  const old = document.getElementById('joinChoice');
   if (old) old.remove();
 
   const box = document.createElement('div');
@@ -2276,7 +2850,7 @@ function showNoCivNotice(aliveCivCount) {
   box.style.alignItems = 'flex-start';
   box.innerHTML = `
     <div class="vote-info">
-      <strong>当前只有 ${n} 个文明</strong>，暂时没有可分给你的独立文明。你可以：
+      <strong>当前只有 ${escapeHtml(n)} 个文明</strong>，暂时没有可分给你的独立文明。你可以：
       <br>a) 和朋友共用一个文明
       <br>b) 等新文明诞生后，点「切换文明」再选
     </div>
@@ -2286,7 +2860,7 @@ function showNoCivNotice(aliveCivCount) {
     </div>`;
   document.body.appendChild(box);
 
-  $('joinShareCiv')?.addEventListener('click', async () => {
+  document.getElementById('joinShareCiv')?.addEventListener('click', async () => {
     const civ = await firstAliveCiv();
     if (!civ) {
       showError('当前没有可加入的文明');
@@ -2294,7 +2868,7 @@ function showNoCivNotice(aliveCivCount) {
     }
     if (await switchToCiv(civ.id, civ.name)) box.remove();
   });
-  $('joinWaitCiv')?.addEventListener('click', () => box.remove());
+  document.getElementById('joinWaitCiv')?.addEventListener('click', () => box.remove());
 }
 
 // 页面加载完成后初始化
