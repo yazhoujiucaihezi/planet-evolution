@@ -31,4 +31,4 @@
 | Sprint B | `10a8398` | done | 22% | WebSocket `/ws/world`, bounded events/index, TTL/reconnect, PvP diplomacy/chat, `--civ-muted` & `50x` fix, 25/25 JUnit 5 PASS (`@check` PASS) |
 | Sprint C | `ff0b1dd` | done | 18% | Multi-provider AI, Fast/Smart routing, timeouts/retries, dual pools, local fast-path, `#aiSettingsModal`, 33/33 JUnit 5 PASS (`@check` PASS) |
 | Sprint D | `65589ba` | done | 96% | SQLite multi-slot saves, `TerrainCalculator`, portable `run.ps1`/`start.bat`, multiplayer fast-path guard, `#saveSlotsModal`, 34/34 JUnit 5 PASS (`@check` PASS) |
-| Sprint E (Auto-Center + Backend Compress) | pending | done | 98% | Player territory camera auto-center + `src/main/java` `-3,290` lines (`-28.4%`), `SaveSlotService` conn-close & `WorldController` lock fixes, 34/34 JUnit 5 PASS (`@check` PASS) |
+| Sprint E (Auto-Center + Backend Compress) | `c3c11bd` / `32fd3fa` / `9e249db` | done | 61% | Player territory camera auto-center + 29/30 SVG mapping + `no-cache` headers + `src/main/java` `-3,290` lines (`-28.4%`), 34/34 JUnit 5 PASS (`@check` PASS + live browser PASS) |
