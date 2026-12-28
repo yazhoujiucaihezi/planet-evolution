@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=5">
-  <link rel="stylesheet" href="/expansion.css?v=5">
+  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/expansion.css?v=6">
 </head>
 <body>
   <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
@@ -232,7 +232,33 @@
     <button id="openCourtModal" class="dock-pill" type="button" title="四大政体、四臣议政与活人伟人">朝堂伟人</button>
     <button id="openTradeGeoModal" class="dock-pill" type="button" title="丝绸之路商路、气候与超级工程">商路工程</button>
     <button id="openWarModal" class="dock-pill" type="button" title="多回合行军、补给线与围城战役">战线司令部</button>
+    <button id="toggleGodMode" class="dock-pill" type="button" title="开启/关闭天道造物主神迹工具条">天道神迹</button>
+    <button id="openCrisisVictoryModal" class="dock-pill" type="button" title="史诗终局天灾与四维胜利进度">危机与胜利</button>
   </nav>
+
+  <!-- Wave 3：活跃终局危机绯红预警横幅 -->
+  <div id="crisisBanner" class="crisis-banner" hidden>
+    <span id="crisisBannerText" class="crisis-banner-text">危机来袭</span>
+    <button id="crisisBannerOpenBtn" class="btn-war-sm" type="button">应对危机</button>
+  </div>
+
+  <!-- Wave 3：天道造物主浮动工具条 -->
+  <div id="godToolbar" class="god-toolbar" hidden>
+    <span class="god-tag">✦ 天道</span>
+    <select id="godMiracleType" aria-label="选择神迹">
+      <option value="METEOR">陨石天降</option>
+      <option value="PLAGUE">大瘟疫</option>
+      <option value="VOLCANO">火山隆起</option>
+      <option value="AURA_BLESSING">灵气爆发</option>
+      <option value="CHOSEN_HERO">天选之子</option>
+      <option value="DREAM_TECH">托梦科技</option>
+      <option value="TERRAFORM">神迹绿化</option>
+    </select>
+    <select id="godRegionId" aria-label="目标区域（点地图自动选中）"></select>
+    <select id="godTargetCiv" aria-label="目标文明"></select>
+    <button id="godCastBtn" class="btn-primary-gold" type="button">降下神迹</button>
+    <button id="godCloseBtn" class="legend-close" type="button" title="关闭天道模式">×</button>
+  </div>
 
   <!-- 左上角：文明 VI 科技树圆形金边徽章（带青色进度弧） -->
   <button id="openTechTree" class="tech-medallion" type="button" title="打开科技树" aria-label="打开科技树">
@@ -930,7 +956,54 @@
     </div>
   </div>
 
-  <script src="/app.js?v=5"></script>
-  <script src="/expansion.js?v=5"></script>
+  <!-- Wave 3：史诗天灾与四维胜利 -->
+  <div id="crisisVictoryModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>终局天灾 · 文明胜利</h2>
+        <div class="exp-tabs" role="tablist">
+          <button id="tabCvCrisis" class="exp-tab active" type="button" data-cvtab="crisis">史诗天灾</button>
+          <button id="tabCvVictory" class="exp-tab" type="button" data-cvtab="victory">多维胜利</button>
+        </div>
+        <button id="closeCrisisVictoryModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div id="cvPaneCrisis" class="exp-pane">
+          <div id="crisisActiveCard" class="exp-subcard">
+            <div class="exp-section-title">当前全球危机</div>
+            <div id="crisisActiveText" class="exp-hint">当前世界平静，尚无终局危机爆发。</div>
+            <div id="crisisProgressWrap" hidden></div>
+            <div id="crisisRespondActions" class="exp-card-actions" hidden>
+              <button id="crisisJoinCoalitionBtn" class="btn-primary-gold" type="button">联合抗敌</button>
+              <button id="crisisBetrayBtn" class="btn-war-sm" type="button">投靠外星人</button>
+            </div>
+          </div>
+          <div class="exp-subcard">
+            <div class="exp-section-title">手动引动终局危机（沙盒/挑战）</div>
+            <div class="exp-card-actions">
+              <button id="triggerIceAgeBtn" type="button">小冰河期</button>
+              <button id="triggerAiRebellionBtn" type="button">智械叛乱</button>
+              <button id="triggerAlienBtn" class="btn-war-sm" type="button">外星舰队入侵</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="cvPaneVictory" class="exp-pane" hidden>
+          <div id="victoryWinnerBox" class="exp-offer-box" hidden></div>
+          <div class="exp-subcard">
+            <div class="exp-section-title">四大文明六胜利轨道</div>
+            <div id="victoryTracksList" class="exp-pane"></div>
+            <div class="exp-row">
+              <span id="victoryShipHint" class="exp-hint">达成星际科技门槛后可发射星际殖民船锁定科技胜利</span>
+              <button id="launchColonyShipBtn" class="btn-primary-gold" type="button">发射星际殖民船</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=6"></script>
+  <script src="/expansion.js?v=6"></script>
 </body>
 </html>

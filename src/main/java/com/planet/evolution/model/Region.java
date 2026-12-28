@@ -21,7 +21,7 @@ public class Region {
     /** 海拔（0~100）。 */
     private final int elevation;
     /** 土壤肥沃度（0~100）。 */
-    private final int fertility;
+    private int fertility;
     /** 战略资源名称（可为 null）。 */
     private final String strategicResource;
 
@@ -199,6 +199,10 @@ public class Region {
 
     public int getFertility() {
         return fertility;
+    }
+
+    public void setFertility(int fertility) {
+        this.fertility = Math.max(0, Math.min(100, fertility));
     }
 
     public String getStrategicResource() {

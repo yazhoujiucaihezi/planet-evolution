@@ -8,7 +8,7 @@
   font-weight: 700;
 }
 
-/* 顶栏下方扩展浮坞（科技树徽章右侧） */
+/* 顶栏下方扩展浮坞（科技树徽章右侧，单行紧凑横向滚动，绝不换行压住 #sidePanel） */
 .expansion-dock {
   position: fixed;
   top: 62px;
@@ -16,24 +16,35 @@
   z-index: 104;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  flex-wrap: nowrap;
+  gap: 5px;
+  max-width: calc(100vw - 116px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px 7px;
   background: linear-gradient(180deg, rgba(16, 32, 52, 0.94), rgba(11, 22, 38, 0.96));
   border: 1px solid #c9a24b;
   border-radius: 999px;
   box-shadow: inset 0 0 0 1px rgba(229, 198, 120, 0.16), 0 6px 20px rgba(0, 0, 0, 0.5);
 }
+.expansion-dock::-webkit-scrollbar { display: none; }
 .dock-pill {
-  padding: 5px 13px;
+  padding: 5px 9px;
   border-radius: 999px;
   font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: #f3ead7;
   background: rgba(21, 40, 66, 0.85);
   border: 1px solid rgba(201, 162, 75, 0.45);
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+.dock-pill.active-god {
+  background: linear-gradient(180deg, #e5c678, #9e792b);
+  border-color: #fff2cc;
+  color: #0b1626;
 }
 .dock-pill:hover {
   border-color: #e5c678;
@@ -300,7 +311,62 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Wave 3：危机预警条、天道工具条、胜利金色轨道 */
+.crisis-banner {
+  position: fixed;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 109;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(112, 20, 22, 0.96), rgba(54, 14, 18, 0.96));
+  border: 1.5px solid #ff8c84;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+  color: #ffecea;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.crisis-banner[hidden] { display: none; }
+.crisis-banner button { padding: 3px 9px; font-size: 11.5px; }
+
+.god-toolbar {
+  position: fixed;
+  left: 290px;
+  top: 104px;
+  z-index: 107;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  max-width: calc(100vw - 320px);
+  overflow-x: auto;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(46, 36, 14, 0.96), rgba(20, 16, 10, 0.97));
+  border: 1.5px solid #e5c678;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
+}
+.god-toolbar[hidden] { display: none; }
+.god-tag {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f6e09e;
+  white-space: nowrap;
+}
+.god-toolbar select { width: auto; min-width: 96px; padding: 4px 6px; font-size: 12px; }
+.god-toolbar button { padding: 4px 9px; font-size: 12px; white-space: nowrap; }
+
+.exp-meter-fill.victory { background: linear-gradient(90deg, #9b782e, #e5c678, #fff1c2); }
+.exp-meter-fill.crisis { background: linear-gradient(90deg, #7f1c1a, #d93b34, #ff8f59); }
+
 @media (max-width: 900px) {
   .exp-grid-2 { grid-template-columns: 1fr; }
-  .expansion-dock { top: 136px; left: 16px; flex-wrap: wrap; max-width: calc(100vw - 32px); }
+  .expansion-dock { top: 62px; left: 90px; max-width: calc(100vw - 102px); }
+  .god-toolbar { left: 16px; top: 104px; max-width: calc(100vw - 32px); }
 }

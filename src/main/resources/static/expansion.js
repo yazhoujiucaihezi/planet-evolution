@@ -645,7 +645,7 @@
     const hint = $('courtRegimeHint');
     if (hint) {
       const rName = REGIME_LABELS[data && data.regime] || (data && data.regime) || '-';
-      hint.textContent = `当前政体：${rName}${data && data.regimeNote ? ' · ' + data.regimeNote : ''}`;
+      hint.textContent = `当前政体：${rName}${data && data.regimeDesc ? ' · ' + data.regimeDesc : ''}`;
     }
 
     const mGrid = $('courtMinistersGrid');
@@ -1289,11 +1289,262 @@
     $('geoProjectType')?.addEventListener('change', syncGeoFields);
     $('geoBuildBtn')?.addEventListener('click', buildGeoProject);
 
+  // ==================== Wave 3：#14 天道神迹 / #15 史诗天灾 / #16 四维胜利 ====================
+
+  let _godEnabled = false;
+
+  const VICTORY_LABELS = {
+    CONQUEST: '征服胜利',
+    SCIENCE: '科技胜利',
+    CULTURE: '文化胜利',
+    DIPLOMACY: '外交胜利',
+  };
+
+  function populateGodSelectors() {
+    const regions = (B.getLastRegions() || []).filter(Boolean);
+    const civs = aliveCivs(false);
+    fillSelect($('godRegionId'), regions, (r) => r.id, (r) => `${r.name}${r.ownerCivName ? ' · ' + r.ownerCivName : ''}`);
+    fillSelect($('godTargetCiv'), civs, (c) => c.id, (c) => c.name);
+  }
+
+  async function syncGodState() {
+    try {
+      const data = await B.api(B.withSession('/api/god/state'), { cache: 'no-store' });
+      _godEnabled = Boolean(data && data.enabled);
+      renderGodToolbar();
+    } catch (e) { /* ignore */ }
+  }
+
+  function renderGodToolbar() {
+    const bar = $('godToolbar');
+    const toggleBtn = $('toggleGodMode');
+    if (bar) bar.hidden = !_godEnabled;
+    if (toggleBtn) toggleBtn.classList.toggle('active-god', _godEnabled);
+    if (_godEnabled) populateGodSelectors();
+  }
+
+  async function toggleGodMode() {
+    const next = !_godEnabled;
+    try {
+      const res = await B.post('/api/god/toggle', sessionBody({ enabled: next }));
+      if (res && res.ok !== false) {
+        _godEnabled = Boolean(res.enabled ?? next);
+        renderGodToolbar();
+        B.showNotice(_godEnabled ? '已开启天道造物主模式（点击地图区域可快捷选定目标）' : '已退出天道造物主模式', 2800);
+      } else {
+        B.showError((res && (res.message || res.error)) || '切换天道模式失败');
+      }
+    } catch (err) {
+      B.showError('天道模式切换失败：' + err.message);
+    }
+  }
+
+  async function castMiracle() {
+    const miracleType = $('godMiracleType')?.value || 'AURA_BLESSING';
+    const regionId = Number($('godRegionId')?.value || 0) || null;
+    const targetCivId = Number($('godTargetCiv')?.value || 0) || null;
+    const btn = $('godCastBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await B.post('/api/god/miracle', sessionBody({ miracleType, regionId, targetCivId }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '神迹已降临！', 4000);
+        await Promise.all([B.refresh(), refreshCrisisAndVictorySilent()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '神迹施放失败');
+      }
+    } catch (err) {
+      B.showError('神迹请求失败：' + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function switchCvTab(tabKey) {
+    document.querySelectorAll('[data-cvtab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cvtab === tabKey);
+    });
+    $('cvPaneCrisis').hidden = tabKey !== 'crisis';
+    $('cvPaneVictory').hidden = tabKey !== 'victory';
+  }
+
+  function renderCrisisState(data) {
+    const banner = $('crisisBanner');
+    const bannerText = $('crisisBannerText');
+    const activeText = $('crisisActiveText');
+    const progWrap = $('crisisProgressWrap');
+    const actions = $('crisisRespondActions');
+    const betrayBtn = $('crisisBetrayBtn');
+
+    const active = Boolean(data && (data.active || data.activeCrisis));
+    const type = (data && (data.crisisType || data.type)) || '';
+    const title = (data && (data.title || data.crisisName || type)) || '终局危机';
+    const threat = Number(data && (data.threat ?? data.threatLevel)) || 0;
+    const progress = Number(data && (data.progress ?? data.repelProgress)) || 0;
+    const desc = (data && (data.description || data.message || data.summary)) || '';
+
+    if (banner && bannerText) {
+      banner.hidden = !active;
+      bannerText.textContent = active ? `⚠ ${title}${threat ? ' · 威胁 ' + threat : ''}${progress ? ' · 击退 ' + progress + '%' : ''}` : '';
+    }
+    if (activeText) {
+      activeText.textContent = active ? `${title}：${desc || '世界各国正面临生死存亡考验。'}` : '当前世界平静，尚无终局危机爆发。';
+    }
+    if (progWrap) {
+      progWrap.textContent = '';
+      progWrap.hidden = !active;
+      if (active) {
+        if (threat > 0) progWrap.appendChild(makeMeterRow('威胁度', threat, 100, 'crisis', `${threat}%`));
+        progWrap.appendChild(makeMeterRow('击退度', progress, 100, 'victory', `${progress}%`));
+      }
+    }
+    if (actions) actions.hidden = !active;
+    if (betrayBtn) betrayBtn.hidden = type !== 'ALIEN_INVASION';
+  }
+
+  function renderVictoryState(data) {
+    const winnerBox = $('victoryWinnerBox');
+    const list = $('victoryTracksList');
+    const shipBtn = $('launchColonyShipBtn');
+
+    if (winnerBox) {
+      winnerBox.textContent = '';
+      if (data && data.winnerCivId) {
+        const w = document.createElement('div');
+        w.className = 'exp-offer-text';
+        w.textContent = `🏆 胜者诞生：【${civNameById(data.winnerCivId)}】达成 ${data.victoryTitle || VICTORY_LABELS[data.victoryType] || data.victoryType}！`;
+        winnerBox.appendChild(w);
+        winnerBox.hidden = false;
+      } else {
+        winnerBox.hidden = true;
+      }
+    }
+
+    if (list) {
+      list.textContent = '';
+      const tracks = (data && (data.tracks || data.progress)) || {};
+      const items = Array.isArray(tracks)
+        ? tracks
+        : Object.keys(VICTORY_LABELS).map((k) => {
+            const v = tracks[k];
+            if (typeof v === 'number') return { key: k, label: VICTORY_LABELS[k], progress: v };
+            if (v && typeof v === 'object') return { key: k, label: v.label || VICTORY_LABELS[k], progress: v.progress ?? 0, detail: v.detail || '' };
+            return { key: k, label: VICTORY_LABELS[k], progress: Number(data && data[k.toLowerCase() + 'Progress']) || 0 };
+          });
+      for (const t of items) {
+        const row = makeMeterRow(t.label || VICTORY_LABELS[t.key] || t.key, t.progress ?? 0, 100, 'victory', `${Math.round(Number(t.progress) || 0)}%`);
+        list.appendChild(row);
+        if (t.detail) {
+          const hint = document.createElement('div');
+          hint.className = 'exp-hint';
+          hint.textContent = String(t.detail);
+          list.appendChild(hint);
+        }
+      }
+    }
+
+    if (shipBtn) {
+      const launched = Boolean(data && data.colonyShipLaunched);
+      shipBtn.disabled = launched;
+      shipBtn.textContent = launched ? '已发射星际殖民船' : '发射星际殖民船';
+    }
+  }
+
+  async function refreshCrisisAndVictorySilent() {
+    try {
+      const [c, v] = await Promise.all([
+        B.api(B.withSession('/api/crisis'), { cache: 'no-store' }).catch(() => null),
+        B.api(B.withSession('/api/victory'), { cache: 'no-store' }).catch(() => null),
+      ]);
+      if (c) renderCrisisState(c);
+      if (v) renderVictoryState(v);
+    } catch (e) { /* ignore */ }
+  }
+
+  async function triggerCrisis(type) {
+    try {
+      const res = await B.post('/api/crisis/trigger', sessionBody({ type, crisisType: type }));
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '终局危机已降临！', 4000);
+        await Promise.all([refreshCrisisAndVictorySilent(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '触发危机失败');
+      }
+    } catch (err) {
+      B.showError('触发危机失败：' + err.message);
+    }
+  }
+
+  async function respondCrisis(response) {
+    if (response === 'BETRAY_HUMANITY') {
+      const ok = await B.openConfirmModal('投靠外星舰队', '确认背叛全人类成为“球奸”？全文明关系将暴跌 -80，世界混乱度 +40！', '悍然投敌', '再想想');
+      if (!ok) return;
+    }
+    try {
+      const res = await B.post('/api/crisis/respond', sessionBody({ response }));
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '危机应对已执行！', 4000);
+        await Promise.all([refreshCrisisAndVictorySilent(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '应对失败');
+      }
+    } catch (err) {
+      B.showError('应对危机失败：' + err.message);
+    }
+  }
+
+  async function launchColonyShip() {
+    try {
+      const res = await B.post('/api/victory/colony-ship', sessionBody({}));
+      if (res && res.ok) {
+        B.showNotice(res.message || '星际殖民船已升空！', 4500);
+        await Promise.all([refreshCrisisAndVictorySilent(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '尚未达到发射条件');
+      }
+    } catch (err) {
+      B.showError('发射殖民船失败：' + err.message);
+    }
+  }
+
+  async function openCrisisVictoryModal(tabKey) {
+    const modal = $('crisisVictoryModal');
+    if (!modal) return;
+    modal.hidden = false;
+    switchCvTab(tabKey || 'crisis');
+    await refreshCrisisAndVictorySilent();
+  }
+
     $('warLaunchBtn')?.addEventListener('click', launchCampaign);
+
+    // Wave 3 绑定
+    $('toggleGodMode')?.addEventListener('click', toggleGodMode);
+    $('godCloseBtn')?.addEventListener('click', toggleGodMode);
+    $('godCastBtn')?.addEventListener('click', castMiracle);
+    $('openCrisisVictoryModal')?.addEventListener('click', () => openCrisisVictoryModal('crisis'));
+    $('crisisBannerOpenBtn')?.addEventListener('click', () => openCrisisVictoryModal('crisis'));
+    $('closeCrisisVictoryModal')?.addEventListener('click', () => { $('crisisVictoryModal').hidden = true; });
+    $('crisisVictoryModal')?.addEventListener('click', (e) => { if (e.target === $('crisisVictoryModal')) $('crisisVictoryModal').hidden = true; });
+    document.querySelectorAll('[data-cvtab]').forEach((btn) => btn.addEventListener('click', () => switchCvTab(btn.dataset.cvtab)));
+    $('triggerIceAgeBtn')?.addEventListener('click', () => triggerCrisis('ICE_AGE'));
+    $('triggerAiRebellionBtn')?.addEventListener('click', () => triggerCrisis('AI_REBELLION'));
+    $('triggerAlienBtn')?.addEventListener('click', () => triggerCrisis('ALIEN_INVASION'));
+    $('crisisJoinCoalitionBtn')?.addEventListener('click', () => respondCrisis('JOIN_COALITION'));
+    $('crisisBetrayBtn')?.addEventListener('click', () => respondCrisis('BETRAY_HUMANITY'));
+    $('launchColonyShipBtn')?.addEventListener('click', launchColonyShip);
+
+    // 天道模式下点击地图任意区域自动填选目标区域
+    $('mainMap')?.addEventListener('click', (e) => {
+      if (!_godEnabled) return;
+      const target = e.target.closest && e.target.closest('[data-region-id]');
+      if (!target || !target.dataset.regionId) return;
+      const sel = $('godRegionId');
+      if (sel) sel.value = String(target.dataset.regionId);
+    });
 
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      for (const id of ['warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
+      for (const id of ['crisisVictoryModal', 'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
         const el = $(id);
         if (el && !el.hidden) { el.hidden = true; return; }
       }
@@ -1304,6 +1555,8 @@
     B.registerMapOverlay(renderCampaignsOnMap);
     refreshCreationsSilent();
     refreshWave2OverlaysSilent();
+    syncGodState();
+    refreshCrisisAndVictorySilent();
   }
 
   if (document.readyState === 'loading') {
