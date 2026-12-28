@@ -18,3 +18,8 @@ saves/*.db-wal
 # 系统
 .DS_Store
 Thumbs.db
+
+# 桌面打包产物
+dist/
+desktop/.cache/
+desktop/*.ico
