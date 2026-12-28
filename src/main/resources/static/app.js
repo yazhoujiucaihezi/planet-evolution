@@ -800,7 +800,20 @@ function focusCivilization(civId, civName) {
     showNotice(`${civName || '该文明'} 暂无已探索领土`, 2000);
     return;
   }
-  const center = getRegionCenter(owned.id);
+  let center = getRegionCenter(owned.id);
+  if (!center) {
+    for (const nid of REGION_NEIGHBORS[owned.id] || []) {
+      const c = getRegionCenter(nid);
+      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) { center = c; break; }
+    }
+  }
+  if (!center) {
+    for (const r of lastRegions || []) {
+      if (!r || r.explored === false) continue;
+      const c = getRegionCenter(r.id);
+      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) { center = c; break; }
+    }
+  }
   if (center) {
     if (mainView.scale < 2.2) mainView.scale = 2.2;
     centerMainAt(center.x, center.y);
@@ -1340,14 +1353,14 @@ const REGION_COUNTRIES = {
   10: ['de', 'at', 'ch', 'li'],
   11: ['se', 'no', 'fi', 'dk', 'is'],
   12: ['eg', 'ly', 'tn', 'dz', 'ma', 'sd'],
-  13: ['ng', 'gh', 'ci', 'sn', 'ml', 'ne', 'bf', 'gn', 'gw', 'sl', 'lr', 'tg', 'bj', 'mr'],
+  13: ['ng', 'gh', 'ci', 'sn', 'ml', 'ne', 'bf', 'gn', 'gw', 'sl', 'lr', 'tg', 'bj', 'mr', 'gm'],
   14: ['cd', 'cf', 'td', 'cm', 'ga', 'cg', 'gq', 'ao'],
-  15: ['et', 'ke', 'tz', 'ug', 'rw', 'bi', 'so', 'ss', 'er', 'dj', 'mg'],
+  15: ['et', 'ke', 'tz', 'ug', 'rw', 'bi', 'so', 'ss', 'er', 'dj', 'mg', '_somaliland', 'km', 'mu', 'sc'],
   16: ['za', 'na', 'bw', 'zw', 'mz', 'zm', 'mw', 'ls', 'sz'],
   17: ['us'],
   18: ['ca'],
   19: ['mx', 'gt', 'bz', 'sv', 'hn', 'ni', 'cr', 'pa'],
-  20: ['cu', 'jm', 'ht', 'do', 'pr', 'tt', 'bb', 'bs'],
+  20: ['cu', 'jm', 'ht', 'do', 'pr', 'tt', 'bb', 'bs', 'dm', 'lc', 'vc'],
   21: ['co', 've', 'gy', 'sr', 'gf'],
   22: ['pe', 'ec', 'bo'],
   23: ['br'],
@@ -1355,6 +1368,8 @@ const REGION_COUNTRIES = {
   25: ['au'],
   26: ['nz'],
   27: ['pg', 'fj', 'sb', 'vu', 'ws', 'to', 'nc', 'pf'],
+  29: ['gl'],
+  30: ['cv', 'st'],
 };
 
 const COUNTRY_REGION = new Map();
@@ -1556,6 +1571,14 @@ function centerOnPlayerTerritory(regions, preferredScale = 2.15) {
   for (const r of owned) {
     const c = getRegionCenter(r.id);
     if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) pts.push(c);
+  }
+  if (pts.length === 0) {
+    // 兜底：若己方领土无 SVG 路径（如南极洲），改用任意已探索区域的有效中心点
+    for (const r of regions) {
+      if (!r || r.explored === false) continue;
+      const c = getRegionCenter(r.id);
+      if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) pts.push(c);
+    }
   }
   if (pts.length === 0) return false;
 
