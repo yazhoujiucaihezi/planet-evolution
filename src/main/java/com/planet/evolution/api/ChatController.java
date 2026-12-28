@@ -1,10 +1,11 @@
 package com.planet.evolution.api;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,22 +29,20 @@ import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
 import com.planet.evolution.model.Player;
 import com.planet.evolution.model.Region;
+import com.planet.evolution.model.World;
 import com.planet.evolution.service.ChatRoomService;
 import com.planet.evolution.service.ClockService;
 import com.planet.evolution.service.PlayerService;
 import com.planet.evolution.simulation.EventType;
 import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.GameEvent;
+import com.planet.evolution.simulation.MajorEventRules;
 import com.planet.evolution.simulation.TechNode;
 import com.planet.evolution.simulation.TechTree;
 import com.planet.evolution.simulation.TerrainCalculator;
-import com.planet.evolution.model.World;
 import com.planet.evolution.ws.WorldBroadcaster;
 
-/**
- * 玩家自然语言指挥：用 AI 把一句话翻译成结构化指令，再在本地执行。
- * AI 只负责"翻译"，所有世界改动仍由本地代码完成。
- */
+/** 玩家自然语言指挥、混乱度、AI/PvP 外交与多人聊天接口。 */
 @RestController
 @RequestMapping("/api")
 public class ChatController {
@@ -52,138 +51,61 @@ public class ChatController {
     private static final Pattern SPEED_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:(?:速度|倍速|调速)\\s*(\\d{1,3})\\s*(?:x|X|倍|倍速)?|(\\d{1,3})\\s*(?:x|X|倍|倍速))$");
 
-    /** 没有 sessionId / 找不到玩家时，退回的默认玩家文明 id（兼容旧调用）。 */
     private static final long PLAYER_CIV_ID = 1L;
-    /** develop_tech 每次增加的科技。 */
-    private static final int DEVELOP_TECH_GAIN = 50;
-    /** develop_tech 顺带给的科技点（科学点）。 */
-    private static final int DEVELOP_TECH_SCIENCE_GAIN = 20;
-    /** 打赢一场仗的威望奖励（与 EvolutionEngine 的口径一致）。 */
-    private static final int PRESTIGE_WIN_WAR = 30;
-    /** 建新城（扩张一块领土）的威望奖励。 */
-    private static final int PRESTIGE_NEW_CITY = 20;
-    /** attack 造成的损失比例。 */
-    private static final double ATTACK_SEVERITY = 0.20;
-    /** 玩家方在战争中的损失比例。 */
-    private static final double ATTACK_SELF_LOSS = 0.10;
-    /** 攻击类事件稀有度（>= 60，属重大事件）。 */
-    private static final int RARITY_ATTACK = 70;
-    /** 其余指令的事件稀有度（< 60）。 */
-    private static final int RARITY_PEACEFUL = 50;
-    /** 核子时代的科技门槛，与 EvolutionEngine.ERA_THRESHOLDS[11]（ERAS[11] = "核子时代"）一致。 */
-    private static final int NUKE_TECH_REQUIRED = 7000;
-
-    /**
-     * 自由行动（free）的能力门槛：说法里命中关键词 → 需要解锁的科技树节点。
-     *
-     * <p>后端终判：检查 player.getUnlockedTechs() 里是否有对应的节点 id，有则放行，无则拒绝。
-     *
-     * <p>列表按门槛**从高到低**排列，命中最高的那一档为准。
-     */
-    private record CapabilityGate(String requiredNodeId, String label, List<String> keywords) {
-    }
-
-    /** 能力门槛表（与 prompt 里那张表同源，后端终判用）。 */
-    private static final List<CapabilityGate> CAPABILITY_GATES = List.of(
-            // 星际航行 / 月球基地 → 火箭节点（spc_rocket）解锁后可飞出地球、登月、殖民火星
-            new CapabilityGate("spc_rocket", "星际航行",
-                    List.of("星际航行", "月球基地", "飞出太阳系", "殖民火星", "曲率")),
-            // 卫星 / 空间站 → 卫星节点（spc_satellite）解锁后可造卫星、建空间站
-            new CapabilityGate("spc_satellite", "卫星与空间站",
-                    List.of("卫星", "空间站")),
-            // 核弹 → 核弹节点（mil_nuke）解锁后可核打击
-            new CapabilityGate("mil_nuke", "核弹",
-                    List.of("核弹", "核武器", "核打击")),
-            // 火箭（飞出地球）→ 火箭节点
-            new CapabilityGate("spc_rocket", "火箭",
-                    List.of("火箭", "飞出地球", "飞出大气层", "进入太空", "上太空", "航天", "登月")),
-            // 电力 / 汽车 → 自动化节点（eco_automation）解锁后可建电网、造汽车
-            new CapabilityGate("eco_automation", "电力与汽车",
-                    List.of("电力", "发电", "汽车", "内燃机", "电报")),
-            // 蒸汽机 / 铁路 → 铁路节点（eco_railway）解锁后可建铁路
-            new CapabilityGate("eco_railway", "蒸汽机与铁路",
-                    List.of("蒸汽机", "铁路", "火车")),
-            // 火药 / 大航海 → 指南针节点（spc_compass）解锁后可远洋航行
-            new CapabilityGate("spc_compass", "火药与大航海",
-                    List.of("火药", "大航海", "远洋", "印刷")),
-            // 冶金 / 城市 / 长城 → 工厂节点（eco_factory）解锁后可建城市设施
-            new CapabilityGate("eco_factory", "冶金与城市",
-                    List.of("冶金", "钢铁", "城市", "长城", "铸剑")),
-            // 农业 / 文字 → 农业改良节点（eco_agriculture）解锁后可发展农业
-            new CapabilityGate("eco_agriculture", "农业与文字",
-                    List.of("农业", "灌溉")),
-            // 文字 / 车轮 → 哲学节点（soc_philosophy）解锁后可发明文字
-            new CapabilityGate("soc_philosophy", "文字与车轮",
-                    List.of("文字", "房屋", "车轮")));
-    /** 核打击事件的稀有度（最高档）。 */
-    private static final int RARITY_NUKE = 100;
-    /** 塞进 prompt 的最近事件条数：条数太多会把指令规则淹没。 */
-    private static final int PROMPT_EVENT_LIMIT = 12;
-    /** 四柱单次变化的绝对值上限，与 prompt 里告诉 AI 的 -10~+10 一致；越界一律夹回。 */
-    private static final int PILLAR_DELTA_LIMIT = 10;
-    /** 四柱崩溃事件的稀有度：>= 60 属重大事件，前端会高亮。 */
-    private static final int RARITY_CRASH = 70;
-    /** free（自由行动）单次 tech 变化上限（绝对值）。 */
-    private static final long FREE_TECH_LIMIT = 5000L;
-    /** free 单次 population 变化上限（绝对值）。 */
-    private static final long FREE_POPULATION_LIMIT = 1_000_000L;
-    /** free 单次 food / resources 变化上限（绝对值）。 */
-    private static final long FREE_STOCK_LIMIT = 5_000_000L;
-    /** 已知的固定动作；AI 给出别的（含空的 unknown）时一律回退为 free。 */
+    private static final long LOCK_WAIT_MS = 500L, LOCK_RETRY_MS = 50L;
+    private static final int DEVELOP_TECH_GAIN = 50, DEVELOP_TECH_SCIENCE_GAIN = 20;
+    private static final int PRESTIGE_WIN_WAR = 30, RARITY_ATTACK = 70, RARITY_PEACEFUL = 50, RARITY_NUKE = 100, RARITY_CRASH = 70;
+    private static final int NUKE_TECH_REQUIRED = 7000, PROMPT_EVENT_LIMIT = 12, PILLAR_DELTA_LIMIT = 10, AI_REPLY_PREVIEW_CHARS = 200;
+    private static final long FREE_TECH_LIMIT = 5000L, FREE_POP_LIMIT = 1_000_000L, FREE_STOCK_LIMIT = 5_000_000L;
+    private static final int DIP_WAR_REL = -20, DIP_MILD_REJECT = -5, DIP_HARSH_REJECT = -10, DIP_TRADE_GAIN = 5;
+    private static final double DIP_AID_COST = 0.95;
+    private static final String STANCE_AGREE = "agree", STANCE_REJECT = "reject", STANCE_WAR = "war";
+    private static final String BUSY_MSG = "世界正忙，请重试", INTERRUPTED_MSG = "操作被中断，请重试";
+    private static final String NO_CIV_MSG = "找不到你控制的文明（可能还没分配、尚未诞生或已灭亡）";
     private static final Set<String> KNOWN_ACTIONS = Set.of(
             "ask", "attack", "nuke", "expand", "develop_tech", "research", "list_research", "diplomacy", "free");
 
-    // ==================== 外交回应（action=diplomacy） ====================
+    private record CapabilityGate(String requiredNodeId, String label, List<String> keywords) {}
+    private static final List<CapabilityGate> CAPABILITY_GATES = List.of(
+            new CapabilityGate("spc_rocket", "星际航行", List.of("星际航行", "月球基地", "飞出太阳系", "殖民火星", "曲率")),
+            new CapabilityGate("spc_satellite", "卫星与空间站", List.of("卫星", "空间站")),
+            new CapabilityGate("mil_nuke", "核弹", List.of("核弹", "核武器", "核打击")),
+            new CapabilityGate("spc_rocket", "火箭", List.of("火箭", "飞出地球", "飞出大气层", "进入太空", "上太空", "航天", "登月")),
+            new CapabilityGate("eco_automation", "电力与汽车", List.of("电力", "发电", "汽车", "内燃机", "电报")),
+            new CapabilityGate("eco_railway", "蒸汽机与铁路", List.of("蒸汽机", "铁路", "火车")),
+            new CapabilityGate("spc_compass", "火药与大航海", List.of("火药", "大航海", "远洋", "印刷")),
+            new CapabilityGate("eco_factory", "冶金与城市", List.of("冶金", "钢铁", "城市", "长城", "铸剑")),
+            new CapabilityGate("eco_agriculture", "农业与文字", List.of("农业", "灌溉")),
+            new CapabilityGate("soc_philosophy", "文字与车轮", List.of("文字", "房屋", "车轮")));
 
-    /** 玩家对外交的态度：同意。 */
-    private static final String STANCE_AGREE = "agree";
-    /** 玩家对外交的态度：拒绝。 */
-    private static final String STANCE_REJECT = "reject";
-    /** 玩家对外交的态度：开战。 */
-    private static final String STANCE_WAR = "war";
-    /** 开战类回应造成的关系恶化。 */
-    private static final int DIPLOMACY_WAR_RELATION = -20;
-    /** 拒绝"给好处"类外交（通商 / 送礼 / 求援）只掉 5 关系。 */
-    private static final int DIPLOMACY_MILD_REJECT = -5;
-    /** 拒绝其余外交掉 10 关系。 */
-    private static final int DIPLOMACY_HARSH_REJECT = -10;
-    /** 通商成功：双方资源柱各 +5。 */
-    private static final int DIPLOMACY_TRADE_RESOURCE_GAIN = 5;
-    /** 援助对方：世界资源按此比例扣减。 */
-    private static final double DIPLOMACY_AID_RESOURCE_COST = 0.95;
+    private static final String COMMAND_SYSTEM_PROMPT = """
+            你是星球演化模拟器的指令翻译器。把玩家一句话翻译成单个 JSON 对象，只输出 JSON，不要解释或代码块。
+            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
+            规则：
+            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(世界科技>=7000)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/free(其他一切默认动作，绝不输出unknown)。
+            2. scope: ALL/STRONGEST/WEAKEST/NEIGHBOR/SELF/ONE/UNKNOWN；禁止输出文明id列表；仅 scope=ONE 时填 target。
+            3. research 必须带具体中文科技名（优先使用「可研究」列表），只说「研究」没带名字归为 list_research。
+            4. diplomacy 的 stance 仅填 agree/reject/war。
+            5. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
+            6. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
+            7. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
+            """;
 
     private final World world;
     private final EvolutionEngine engine;
     private final AiNarrator aiNarrator;
     private final WorldMapper worldMapper;
     private final ObjectMapper objectMapper;
-    /** 在线玩家服务：按 sessionId 找到「这次指令是谁发的」，再定位其当前控制的文明。 */
     private final PlayerService playerService;
-    /** 统一的世界状态读写锁。 */
     private final WorldStateLock stateLock;
-    @Autowired(required = false)
-    private ChatRoomService chatRoomService;
-    @Autowired(required = false)
-    private WorldBroadcaster broadcaster;
-    @Autowired(required = false)
-    private ClockService clockService;
+    @Autowired(required = false) private ChatRoomService chatRoomService;
+    @Autowired(required = false) private WorldBroadcaster broadcaster;
+    @Autowired(required = false) private ClockService clockService;
 
-    /** 显式注入多人聊天服务（测试用）。 */
-    public void setChatRoomService(ChatRoomService chatRoomService) {
-        this.chatRoomService = chatRoomService;
-    }
+    public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
+    public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
+    public void setClockService(ClockService c) { this.clockService = c; }
 
-    /** 显式注入 WebSocket 广播器（测试用）。 */
-    public void setBroadcaster(WorldBroadcaster broadcaster) {
-        this.broadcaster = broadcaster;
-    }
-
-    /** 显式注入时钟服务（测试用）。 */
-    public void setClockService(ClockService clockService) {
-        this.clockService = clockService;
-    }
-
-    /** 兼容旧直接构造调用（复用引擎自带锁，若引擎为空则新建）。 */
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
         this(world, engine, aiNarrator, worldMapper, objectMapper, playerService,
@@ -203,100 +125,37 @@ public class ChatController {
         this.stateLock = stateLock == null ? new WorldStateLock() : stateLock;
     }
 
-    /** 抢指令锁的最长等待：AI 调用已挪到锁外，单次持锁只做内存操作，正常远低于此值。 */
-    private static final long COMMAND_LOCK_TIMEOUT_MILLIS = 500L;
-    /** 抢指令锁的重试间隔。 */
-    private static final long COMMAND_LOCK_RETRY_MILLIS = 50L;
-    /** 抢不到锁时的提示。 */
-    private static final String BUSY_MESSAGE = "世界正忙，请重试";
-    /** 等待过程中被中断的提示。 */
-    private static final String INTERRUPTED_MESSAGE = "操作被中断，请重试";
-    /** 认不出「本次指令的玩家文明」时的提示。 */
-    private static final String NO_CIV_MESSAGE = "找不到你控制的文明（可能还没分配、尚未诞生或已灭亡）";
+    // ==================== 指令入口与本地快速通道 ====================
 
-    /** 抢读锁：每 {@link #COMMAND_LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #COMMAND_LOCK_TIMEOUT_MILLIS} ms。 */
-    private boolean acquireCommandReadLock() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + COMMAND_LOCK_TIMEOUT_MILLIS;
-        do {
-            if (stateLock.tryReadLock(COMMAND_LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
-                return true;
-            }
-        } while (System.currentTimeMillis() < deadline);
-        return false;
-    }
-
-    /** 抢写锁：每 {@link #COMMAND_LOCK_RETRY_MILLIS} ms 重试一次，最多等 {@link #COMMAND_LOCK_TIMEOUT_MILLIS} ms。 */
-    private boolean acquireCommandWriteLock() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + COMMAND_LOCK_TIMEOUT_MILLIS;
-        do {
-            if (stateLock.tryWriteLock(COMMAND_LOCK_RETRY_MILLIS, TimeUnit.MILLISECONDS)) {
-                return true;
-            }
-        } while (System.currentTimeMillis() < deadline);
-        return false;
-    }
-
-    /** 抢不到锁时的统一返回。 */
-    private static CommandResult busyResult() {
-        return new CommandResult(null, BUSY_MESSAGE);
-    }
-
-    /** 玩家下达指令。 */
     @PostMapping("/command")
     public CommandResult command(@RequestBody(required = false) CommandRequest request) {
         String text = request == null ? null : request.text();
-        // 本次指令是谁发的：据此定位该玩家当前控制的文明（多玩家时不能再写死 id=1）
         String sessionId = request == null ? null : request.sessionId();
-        if (text == null || text.isBlank()) {
-            return new CommandResult(null, "指令为空");
-        }
-        return executeCommand(text, sessionId);
+        return (text == null || text.isBlank()) ? new CommandResult(null, "指令为空") : executeCommand(text, sessionId);
     }
 
-    /**
-     * 执行一条指令。为了让「外交」这类轻量操作不被别人的 AI 调用堵住，锁被拆成三段：
-     * <ol>
-     *   <li><b>持锁</b>：认出玩家 + 拼 prompt（只读世界）；</li>
-     *   <li><b>放锁</b>：调 AI（1~3 秒网络调用）+ 解析回复（纯计算，不碰世界）；</li>
-     *   <li><b>再持锁</b>：把改动落到世界（见 {@link #applyCommand}）。</li>
-     * </ol>
-     */
     private CommandResult executeCommand(String text, String sessionId) {
-        // ---------- 第 0 段：本地确定性快速通道（零 LLM 调用） ----------
-        CommandResult fastResult = tryFastPath(text, sessionId);
-        if (fastResult != null) {
-            return fastResult;
-        }
+        CommandResult fast = tryFastPath(text, sessionId);
+        if (fast != null) return fast;
 
-        // ---------- 第 1 段：持读锁，认出玩家并拼动态世界状态 ----------
         String userPrompt;
         try {
-            if (!acquireCommandReadLock()) {
-                return busyResult();
-            }
+            if (!stateLock.tryAcquireRead(LOCK_WAIT_MS, LOCK_RETRY_MS)) return new CommandResult(null, BUSY_MSG);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new CommandResult(null, INTERRUPTED_MESSAGE);
+            return new CommandResult(null, INTERRUPTED_MSG);
         }
         try {
             Civilization player = playerCivilization(sessionId);
-            if (player == null) {
-                return new CommandResult(null, NO_CIV_MESSAGE);
-            }
-            if (aiNarrator == null) {
-                return new CommandResult(null, "AI 未启用，无法翻译指令");
-            }
+            if (player == null) return new CommandResult(null, NO_CIV_MSG);
+            if (aiNarrator == null) return new CommandResult(null, "AI 未启用，无法翻译指令");
             userPrompt = buildUserStatePrompt(text, player);
         } finally {
             stateLock.unlockRead();
         }
 
-        // ---------- 第 2 段：不持锁，走 SMART 模型 + JSON 模式调用 AI 并解析 ----------
-        String reply = aiNarrator.narrate(COMMAND_SYSTEM_PROMPT, userPrompt,
-                AiNarrator.ModelTier.SMART, true);
-        if (reply == null) {
-            return new CommandResult(null, "AI 未返回结果（可能未配置 API Key 或调用失败）");
-        }
+        String reply = aiNarrator.narrate(COMMAND_SYSTEM_PROMPT, userPrompt, AiNarrator.ModelTier.SMART, true);
+        if (reply == null) return new CommandResult(null, "AI 未返回结果（可能未配置 API Key 或调用失败）");
 
         ParsedCommand cmd;
         try {
@@ -305,14 +164,11 @@ public class ChatController {
             return new CommandResult(null, "指令失败：AI 说了：" + previewAiReply(reply));
         }
 
-        // ---------- 第 3 段：再持写锁，落地改动 ----------
         try {
-            if (!acquireCommandWriteLock()) {
-                return busyResult();
-            }
+            if (!stateLock.tryAcquireWrite(LOCK_WAIT_MS, LOCK_RETRY_MS)) return new CommandResult(null, BUSY_MSG);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new CommandResult(null, INTERRUPTED_MESSAGE);
+            return new CommandResult(null, INTERRUPTED_MSG);
         }
         try {
             return applyCommand(text, sessionId, cmd);
@@ -321,1840 +177,782 @@ public class ChatController {
         }
     }
 
-    /**
-     * 确定性本地指令快速通道（命中时直接执行，零 LLM 调用）：
-     * 暂停/恢复、倍速调节、待回应外交同意/拒绝、查看状态。
-     */
     private CommandResult tryFastPath(String rawText, String sessionId) {
-        String trimmed = rawText.trim();
-        String compact = trimmed.replaceAll("[。！!.,，]", "").trim();
-
+        String compact = rawText.trim().replaceAll("[。！!.,，]", "").trim();
         if (clockService != null) {
-            boolean isSpeedOrPause = "暂停".equals(compact) || "暂停时间".equals(compact)
-                    || "恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact)
-                    || SPEED_FAST_PATH_PATTERN.matcher(compact).matches();
-            if (isSpeedOrPause && playerService != null && playerService.onlineCount() > 1) {
+            boolean isPause = "暂停".equals(compact) || "暂停时间".equals(compact);
+            boolean isResume = "恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact);
+            Matcher sm = SPEED_FAST_PATH_PATTERN.matcher(compact);
+            boolean isSpeed = sm.matches();
+            if ((isPause || isResume || isSpeed) && playerService != null && playerService.onlineCount() > 1) {
                 return new CommandResult("多人模式下请使用时间轮/投票按钮调整暂停或倍速。", null);
             }
-            if ("暂停".equals(compact) || "暂停时间".equals(compact)) {
-                clockService.pause();
-                return new CommandResult("时间已暂停。", null);
-            }
-            if ("恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact)) {
-                clockService.resume();
-                return new CommandResult("时间已恢复。", null);
-            }
-            Matcher speedMatcher = SPEED_FAST_PATH_PATTERN.matcher(compact);
-            if (speedMatcher.matches()) {
-                String num = speedMatcher.group(1) != null ? speedMatcher.group(1) : speedMatcher.group(2);
-                int parsed = Integer.parseInt(num);
+            if (isPause) { clockService.pause(); return new CommandResult("时间已暂停。", null); }
+            if (isResume) { clockService.resume(); return new CommandResult("时间已恢复。", null); }
+            if (isSpeed) {
+                int parsed = Integer.parseInt(sm.group(1) != null ? sm.group(1) : sm.group(2));
                 int applied = clockService.setSpeed(Math.max(1, Math.min(100, parsed)));
                 return new CommandResult("速度已设为 " + applied + "×。", null);
             }
         }
-
         if ("状态".equals(compact) || "查看状态".equals(compact) || "我的状态".equals(compact)) {
             return stateLock.withReadLock(() -> {
-                Civilization player = playerCivilization(sessionId);
-                if (player == null) {
-                    return new CommandResult(null, NO_CIV_MESSAGE);
-                }
-                String summary = String.format(
+                Civilization p = playerCivilization(sessionId);
+                if (p == null) return new CommandResult(null, NO_CIV_MSG);
+                return new CommandResult(String.format(
                         "【%s】第 %d 年 · %s | 人口 %d | 科技 %d | 领土 %d 块 | 四柱 科技%d/民生%d/资源%d/军力%d",
-                        player.getName(), world.getYear(), player.currentEra(),
-                        player.getPopulation(), player.getTechLevel(), player.getTerritory().size(),
-                        player.getScience(), player.getWelfare(), player.getResource(), player.getMilitary());
-                return new CommandResult(summary, null);
+                        p.getName(), world.getYear(), p.currentEra(), p.getPopulation(), p.getTechLevel(),
+                        p.getTerritory().size(), p.getScience(), p.getWelfare(), p.getResource(), p.getMilitary()), null);
             });
         }
-
-        if (engine != null && ("同意".equals(compact) || "接受".equals(compact)
-                || "拒绝".equals(compact) || "不同意".equals(compact))) {
+        if (engine != null && Set.of("同意", "接受", "拒绝", "不同意").contains(compact)) {
             boolean accept = "同意".equals(compact) || "接受".equals(compact);
             return stateLock.withWriteLock(() -> {
-                Civilization player = playerCivilization(sessionId);
-                if (player == null) {
-                    return null;
-                }
-                if (engine.getPendingDiplomacy((int) player.getId()) == null) {
-                    return null;
-                }
-                List<CombatEvent> combatEvents = new ArrayList<>();
-                String result = doDiplomacy(player, accept ? STANCE_AGREE : STANCE_REJECT,
-                        accept ? "同意" : "拒绝", combatEvents);
-                return new CommandResult(result, null, combatEvents, engine.consumeChaosChange());
+                Civilization p = playerCivilization(sessionId);
+                if (p == null || engine.getPendingDiplomacy((int) p.getId()) == null) return null;
+                List<CombatEvent> combats = new ArrayList<>();
+                String result = doDiplomacy(p, accept ? STANCE_AGREE : STANCE_REJECT, accept ? "同意" : "拒绝", combats);
+                return new CommandResult(result, null, combats, engine.consumeChaosChange());
             });
         }
         return null;
     }
 
-    /** 把 AI 回复解析成结构化指令；纯计算、不碰世界，调用时不需要持锁。 */
     private ParsedCommand parseCommand(String reply) throws Exception {
-        JsonNode node = parseJson(reply);
+        log.debug("AI raw reply: {}", reply);
+        String json = AiNarrator.extractJson(reply);
+        if (json == null) throw new IllegalArgumentException("没有找到 JSON 对象");
+        JsonNode node = objectMapper.readTree(json);
         String action = node.path("action").asText("free").trim().toLowerCase();
-        // free 是默认动作：AI 给了未知 / 空动作时一律当 free，绝不落到「无法理解」
-        if (!KNOWN_ACTIONS.contains(action)) {
-            action = "free";
+        if (!KNOWN_ACTIONS.contains(action)) action = "free";
+        String scope = node.path("scope").asText("UNKNOWN").trim().toUpperCase();
+        if (scope.isEmpty()) scope = "UNKNOWN";
+        JsonNode effects = node.path("effects");
+        long[] freeEffects = effects != null && effects.isObject() ? new long[] {
+                clamp(parseLong(effects.path("tech")), FREE_TECH_LIMIT),
+                clamp(parseLong(effects.path("population")), FREE_POP_LIMIT),
+                clamp(parseLong(effects.path("food")), FREE_STOCK_LIMIT),
+                clamp(parseLong(effects.path("resources")), FREE_STOCK_LIMIT)
+        } : new long[4];
+        List<String> newRegions = new ArrayList<>();
+        JsonNode nr = node.path("newRegions");
+        if (nr != null && nr.isArray()) {
+            for (JsonNode item : nr) {
+                if (item != null && item.isTextual() && !item.asText().trim().isEmpty()) newRegions.add(item.asText().trim());
+            }
         }
-        String scope = parseScope(node.path("scope"));
-        String target = node.path("target").asText("").trim();
-        // 只有 action=ask 会用到 reply；其他 action 即使带了 reply 也一律忽略（applyCommand 不读它）
-        String replyText = node.path("reply").asText("").trim();
-        // 只有 action=diplomacy 会用到 stance；缺失或认不出时按原话关键词兜底（见 normalizeStance）
-        String stance = node.path("stance").asText("").trim().toLowerCase();
-        // 四柱变化由 AI 顺手判断，缺失或非法一律当 0，绝不让它影响指令本身的执行
-        int[] pillarDelta = parsePillarDeltas(node.path("pillars"));
-        // free（自由行动）相关字段
-        boolean freeFailed = false;
-        String freeReason = "";
-        String freeNarrative = "";
-        String freeEvent = "";
-        long[] freeEffects = new long[4];
-        List<String> freeNewRegions = new ArrayList<>();
-        if ("free".equals(action)) {
-            freeFailed = node.path("failed").asBoolean(false);
-            freeReason = node.path("reason").asText("").trim();
-            freeNarrative = node.path("narrative").asText("").trim();
-            freeEvent = node.path("event").asText("").trim();
-            freeEffects = parseFreeEffects(node.path("effects"));
-            freeNewRegions = parseNewRegions(node.path("newRegions"));
-        }
-        return new ParsedCommand(action, scope, target, replyText, stance, pillarDelta,
-                freeFailed, freeReason, freeNarrative, freeEvent, freeEffects, freeNewRegions);
+        return new ParsedCommand(action, scope, node.path("target").asText("").trim(),
+                node.path("reply").asText("").trim(), node.path("stance").asText("").trim().toLowerCase(),
+                parsePillarDeltas(node.path("pillars")), node.path("failed").asBoolean(false),
+                node.path("reason").asText("").trim(), node.path("narrative").asText("").trim(),
+                node.path("event").asText("").trim(), freeEffects, newRegions);
     }
 
-    /**
-     * 持锁执行：把一条已解析的指令落到世界（关系值、人口、科技、事件、四柱、因果种子…）。
-     * 只覆盖内存操作，正常 &lt; 10ms；由 {@link #executeCommand} 保证调用时持有指令锁。
-     */
     private CommandResult applyCommand(String text, String sessionId, ParsedCommand cmd) {
-        // AI 调用期间世界可能推进过：重新认一次玩家，避免把改动落到已经灭亡 / 已被切走的文明上
         Civilization player = playerCivilization(sessionId);
-        if (player == null) {
-            return new CommandResult(null, NO_CIV_MESSAGE);
-        }
+        if (player == null) return new CommandResult(null, NO_CIV_MSG);
 
-        String action = cmd.action();
-        String scope = cmd.scope();
-        String target = cmd.target();
+        String action = cmd.action(), scope = cmd.scope(), target = cmd.target();
         List<Long> targetCivIds = expandScope(scope, target, player);
-        // 只看清单的指令（list_research，以及没带科技名的 research）不算治国动作，不参与四柱变化
         boolean viewOnly = "list_research".equals(action) || ("research".equals(action) && target.isBlank());
+        List<CombatEvent> combats = new ArrayList<>();
+        if (engine != null) engine.beginChaos();
 
-        // 本次指令产生的战斗：边执行边收集，最后原样回给前端播动画
-        List<CombatEvent> combatEvents = new ArrayList<>();
-        // 混乱度：本条指令的累计从零开始（单次上限按整条指令算）
-        if (engine != null) {
-            engine.beginChaos();
-        }
-
-        String result;
-        switch (action) {
-            case "ask" -> result = cmd.replyText().isEmpty()
-                    ? "我还没想好怎么回答，换个问法再问我一次。"
-                    : cmd.replyText();
-            case "attack" -> {
-                if (targetCivIds == null || targetCivIds.isEmpty()) {
-                    result = attackNoTargetMessage(player, target, combatEvents);
-                } else {
-                    result = doAttack(player, targetCivIds, combatEvents);
-                }
-            }
-            case "nuke" -> {
-                if (targetCivIds == null || targetCivIds.isEmpty()) {
-                    result = "没听清要核平谁。可以说「核平全世界」「核平最强的」这类话，我再判断。";
-                } else {
-                    result = doNuke(player, targetCivIds, combatEvents);
-                }
-            }
-            case "develop_tech" -> result = doDevelopTech(player);
-            // research 没带科技名（「研究」这种没头没尾的）→ 按「看清单」处理，不报「没听清要研究什么」
-            case "research" -> result = target.isBlank() ? doListResearch(player) : doResearch(player, target);
-            case "list_research" -> result = doListResearch(player);
-            // 外交回应：目标不由 AI 决定，取引擎里挂起的「最近一条外交」，stance 只区分同意/拒绝/开战
-            case "diplomacy" -> result = doDiplomacy(player, cmd.stance(), text, combatEvents);
-            case "expand" -> {
-                if ("ONE".equals(scope) && !target.isEmpty()) {
-                    result = doExpandTo(player, target);
-                } else if ("ALL".equals(scope)) {
-                    result = doExpandAll(player);
-                } else {
-                    result = doExpand(player);
-                }
-            }
-            // 自由行动：玩家说什么都能尝试。能力门槛由后端终判（检查科技树节点），AI 只负责"想干什么"。
+        String result = switch (action) {
+            case "ask" -> cmd.replyText().isEmpty() ? "我还没想好怎么回答，换个问法再问我一次。" : cmd.replyText();
+            case "attack" -> targetCivIds.isEmpty() ? attackNoTargetMessage(player, target, combats) : doAttack(player, targetCivIds, combats);
+            case "nuke" -> targetCivIds.isEmpty() ? "没听清要核平谁。可以说「核平全世界」「核平最强的」这类话，我再判断。" : doNuke(player, targetCivIds, combats);
+            case "develop_tech" -> doDevelopTech(player);
+            case "research" -> target.isBlank() ? doListResearch(player) : doResearch(player, target);
+            case "list_research" -> doListResearch(player);
+            case "diplomacy" -> doDiplomacy(player, cmd.stance(), text, combats);
+            case "expand" -> ("ONE".equals(scope) && !target.isEmpty()) ? doExpandTo(player, target)
+                    : "ALL".equals(scope) ? doExpandAll(player) : doExpand(player);
             case "free" -> {
-                CapabilityGate gate = matchCapabilityGate(text);
                 String gateFail = capabilityGateFailure(player, text);
-                if (gateFail != null) {
-                    result = gateFail;
-                } else if (gate != null && cmd.freeFailed()) {
-                    // 门槛其实过了，AI 却判成失败：以后端为准，放行
-                    result = doFree(player, false, cmd.freeReason(), cmd.freeNarrative(), cmd.freeEvent(),
-                            cmd.freeEffects(), cmd.freeNewRegions());
-                } else {
-                    result = doFree(player, cmd.freeFailed(), cmd.freeReason(), cmd.freeNarrative(),
-                            cmd.freeEvent(), cmd.freeEffects(), cmd.freeNewRegions());
-                }
+                if (gateFail != null) yield gateFail;
+                boolean failed = matchCapabilityGate(text) == null && cmd.freeFailed();
+                yield doFree(player, failed, cmd.freeReason(), cmd.freeNarrative(), cmd.freeEvent(), cmd.freeEffects(), cmd.freeNewRegions());
             }
-            default -> result = "我试着照做，但没能理解出可行的结果，换种说法再试试。";
-        }
+            default -> "我试着照做，但没能理解出可行的结果，换种说法再试试。";
+        };
 
-        // 指令执行完，再把四柱变化落到玩家身上。
-        // ask 只是问问题、看清单（viewOnly）也只是查看，都不动国政，所以不吃四柱变化；玩家已经灭亡也就不必再算了。
         if (!"ask".equals(action) && !viewOnly && player.getPopulation() > 0) {
             String crash = applyPillarsAndCheckCrash(player, cmd.pillarDelta());
-            if (crash != null) {
-                result = result + "\n" + crash;
-            }
+            if (crash != null) result = result + "\n" + crash;
         }
-
-        // 关键事件后：让 AI 判断这次指令是否留下长期后果（因果种子）。
-        // 问问题 / 看清单不算治国动作，不种种子。
         if (engine != null && !"ask".equals(action) && !viewOnly) {
             engine.considerSeed((int) player.getId(), "玩家指令「" + text + "」，结果是：" + result);
         }
-        return new CommandResult(result, null, combatEvents,
-                engine == null ? null : engine.consumeChaosChange());
+        return new CommandResult(result, null, combats, engine == null ? null : engine.consumeChaosChange());
     }
 
-    // ==================== 四柱（参考《王权》） ====================
+    // ==================== 四柱崩溃与解析 ====================
 
-    /**
-     * 把本次指令的四柱变化应用到玩家文明，然后判定崩溃。
-     *
-     * @return 崩溃提示（拼到给玩家的回复里）；没崩溃返回 null
-     */
-    private String applyPillarsAndCheckCrash(Civilization player, int[] delta) {
-        int[] before = {player.getScience(), player.getWelfare(), player.getResource(), player.getMilitary()};
-        // 取值 0~100 的夹取由 Civilization 的 setter 负责，这里只管加
-        player.setScience(before[0] + delta[0]);
-        player.setWelfare(before[1] + delta[1]);
-        player.setResource(before[2] + delta[2]);
-        player.setMilitary(before[3] + delta[3]);
-        return checkPillarCrash(player, before);
+    private String applyPillarsAndCheckCrash(Civilization p, int[] d) {
+        int[] before = {p.getScience(), p.getWelfare(), p.getResource(), p.getMilitary()};
+        p.setScience(before[0] + d[0]); p.setWelfare(before[1] + d[1]);
+        p.setResource(before[2] + d[2]); p.setMilitary(before[3] + d[3]);
+        int[] after = {p.getScience(), p.getWelfare(), p.getResource(), p.getMilitary()};
+        String[] floorMsgs = {"文明退化回蒙昧", "人民暴动，你的文明陷入内乱", "大饥荒，人口锐减", "外敌趁虚而入"};
+        List<String> crashes = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            if (before[i] > Civilization.PILLAR_MIN && after[i] <= Civilization.PILLAR_MIN) crashes.add(floorMsgs[i]);
+            else if (before[i] < Civilization.PILLAR_MAX && after[i] >= Civilization.PILLAR_MAX) crashes.add("盛极而衰，周边文明联合起来对抗你");
+        }
+        if (crashes.isEmpty()) return null;
+        p.setPopulation(p.getPopulation() / 2);
+        String msg = String.join("；", crashes);
+        record(world.getYear(), EventType.PLAYER_COMMAND, p.getName() + "的王国崩溃：" + msg + "（人口减半）", RARITY_CRASH);
+        return "【王国崩溃】" + msg + "（人口减半，当前人口 " + p.getPopulation() + "）";
     }
 
-    /**
-     * 四柱崩溃判定：某一柱 <= 0 或 >= 100 就崩溃。
-     *
-     * <p>只认「本次指令把柱子推过了界」：柱子已经停在 0/100 时不再重复触发。
-     * 否则一根贴底的柱子会让之后每条指令都减半一次人口，几个回合就把玩家玩死。
-     *
-     * <p>崩溃后果：人口减半（一次指令只减一次，不管同时崩了几柱）+ 写一条 PLAYER_COMMAND 事件。
-     *
-     * @param before 本次指令之前的四柱值，顺序为 science / welfare / resource / military
-     * @return 崩溃提示；没崩溃返回 null
-     */
-    private String checkPillarCrash(Civilization player, int[] before) {
-        List<String> messages = new ArrayList<>();
-        if (crossedFloor(before[0], player.getScience())) {
-            messages.add("文明退化回蒙昧");
-        } else if (crossedCeiling(before[0], player.getScience())) {
-            messages.add("盛极而衰，周边文明联合起来对抗你");
-        }
-        if (crossedFloor(before[1], player.getWelfare())) {
-            messages.add("人民暴动，你的文明陷入内乱");
-        } else if (crossedCeiling(before[1], player.getWelfare())) {
-            messages.add("盛极而衰，周边文明联合起来对抗你");
-        }
-        if (crossedFloor(before[2], player.getResource())) {
-            messages.add("大饥荒，人口锐减");
-        } else if (crossedCeiling(before[2], player.getResource())) {
-            messages.add("盛极而衰，周边文明联合起来对抗你");
-        }
-        if (crossedFloor(before[3], player.getMilitary())) {
-            messages.add("外敌趁虚而入");
-        } else if (crossedCeiling(before[3], player.getMilitary())) {
-            messages.add("盛极而衰，周边文明联合起来对抗你");
-        }
-        if (messages.isEmpty()) {
-            return null;
-        }
-
-        player.setPopulation(player.getPopulation() / 2);
-        String text = String.join("；", messages);
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "的王国崩溃：" + text + "（人口减半）", RARITY_CRASH);
-        return "【王国崩溃】" + text + "（人口减半，当前人口 " + player.getPopulation() + "）";
-    }
-
-    /** 本次指令把这一柱从上方推到触底。 */
-    private static boolean crossedFloor(int before, int after) {
-        return before > Civilization.PILLAR_MIN && after <= Civilization.PILLAR_MIN;
-    }
-
-    /** 本次指令把这一柱从下方推到爆满。 */
-    private static boolean crossedCeiling(int before, int after) {
-        return before < Civilization.PILLAR_MAX && after >= Civilization.PILLAR_MAX;
-    }
-
-    /**
-     * 解析 AI 给的 pillars 字段，顺序 science / welfare / resource / military。
-     * 字段缺失、类型不对、或者根本不是对象时一律返回全 0——四柱只是附加效果，解析失败不该让指令失败。
-     * 每项夹到 ±{@link #PILLAR_DELTA_LIMIT}。
-     */
     private int[] parsePillarDeltas(JsonNode pillars) {
-        int[] delta = new int[4];
-        if (pillars == null || !pillars.isObject()) {
-            return delta;
+        if (pillars == null || !pillars.isObject()) return new int[4];
+        String[] keys = {"science", "welfare", "resource", "military"};
+        int[] out = new int[4];
+        for (int i = 0; i < 4; i++) {
+            out[i] = (int) clamp(parseLong(pillars.path(keys[i])), PILLAR_DELTA_LIMIT);
         }
-        delta[0] = parsePillarDelta(pillars.path("science"));
-        delta[1] = parsePillarDelta(pillars.path("welfare"));
-        delta[2] = parsePillarDelta(pillars.path("resource"));
-        delta[3] = parsePillarDelta(pillars.path("military"));
-        return delta;
+        return out;
     }
 
-    /** 单个柱子的变化量：容忍 5 / 5.0 / "+5" / "5" 这些写法，其余按 0 处理。 */
-    private int parsePillarDelta(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return 0;
-        }
-        int value;
-        if (node.isNumber()) {
-            value = (int) Math.round(node.asDouble());
-        } else {
-            // 模型常写成 "+5" 或 "5"，NumberInput 不认前导加号，这里先剥掉
-            String raw = node.asText("").trim().replace("+", "");
-            try {
-                value = (int) Math.round(Double.parseDouble(raw));
-            } catch (NumberFormatException e) {
-                return 0;
-            }
-        }
-        return Math.max(-PILLAR_DELTA_LIMIT, Math.min(PILLAR_DELTA_LIMIT, value));
+    // ==================== 战争 / 核打击 / 灭绝复用 ====================
+
+    private void extinguish(Civilization victim, int year, String reason) {
+        victim.setPopulation(0L);
+        record(year, EventType.EXTINCTION, victim.getName() + reason, MajorEventRules.extinctionRarity());
     }
 
-    /**
-     * attack 没能展开出文明 id 时的提示：先分清「目标是区域、但那里没人」和「根本没听懂」，
-     * 免得玩家说「进攻南美北部」（无主）却被当成没识别出来。
-     *
-     * @param target AI 翻译出的目标名字（scope=ONE 时才有意义）
-     */
-    private String attackNoTargetMessage(Civilization player, String target, List<CombatEvent> combatEvents) {
-        if (target != null && !target.trim().isEmpty()) {
-            Region region = findRegionByName(target);
-            if (region != null) {
-                if (region.isUnowned()) {
-                    return region.getName() + "是无主区域，没有可攻击的文明。想占领它请说「占领"
-                            + region.getName() + "」。";
-                }
-                Civilization owner = findCivilization(region.getOwnerCivId());
-                if (owner != null && owner.getId() == player.getId()) {
-                    return region.getName() + "是你自己的领土，没有可攻击的文明。";
-                }
-                if (owner != null && owner.getPopulation() > 0) {
-                    // 有主且归属者存活：本不该走到这里，兜底按归属文明正常打
-                    return doAttack(player, List.of(owner.getId()), combatEvents);
-                }
-                return region.getName() + "的归属文明已经灭亡，没有可攻击的文明。";
+    private String attackNoTargetMessage(Civilization player, String target, List<CombatEvent> combats) {
+        if (target != null && !target.isBlank()) {
+            Region r = findRegionByName(target);
+            if (r != null) {
+                if (r.isUnowned()) return r.getName() + "是无主区域，没有可攻击的文明。想占领它请说「占领" + r.getName() + "」。";
+                Civilization owner = world.findCivilization(r.getOwnerCivId());
+                if (owner != null && owner.getId() == player.getId()) return r.getName() + "是你自己的领土，没有可攻击的文明。";
+                if (owner != null && owner.getPopulation() > 0) return doAttack(player, List.of(owner.getId()), combats);
+                return r.getName() + "的归属文明已经灭亡，没有可攻击的文明。";
             }
         }
         return "没听清要打谁。可以说「核平全世界」「灭了最强的」「打南亚」这类话，我再判断。";
     }
 
-    /**
-     * 攻打 targetCivIds 里的每个文明：接壤是物理限制，必须保留，所以只打它与玩家接壤的那块边境区域；
-     * 不设实力门槛——想打就打，胜负按双方人口对比分四档：
-     * ratio &gt; 3 守方直接灭亡且区域归玩家；ratio &gt; 1.5 守方损失 60%，跌破灭绝线即灭亡并占地；
-     * 0.7 &le; ratio &le; 1.5 双方各损失 30%；ratio &lt; 0.7 玩家损失 40%。
-     */
-    private String doAttack(Civilization player, List<Long> targetCivIds, List<CombatEvent> combatEvents) {
-        if (targetCivIds == null || targetCivIds.isEmpty()) {
-            return "没听清要打谁。可以说「攻打南亚」「打旁边的」这类话，我再判断。";
-        }
-        List<String> messages = new ArrayList<>();
-        // 同时打多个国家算「大范围攻击」
-        if (engine != null && targetCivIds.size() > 1) {
-            engine.addChaos(10, "大范围攻击");
-        }
+    private String doAttack(Civilization player, List<Long> targetCivIds, List<CombatEvent> combats) {
+        if (targetCivIds == null || targetCivIds.isEmpty()) return "没听清要打谁。可以说「攻打南亚」「打旁边的」这类话，我再判断。";
+        if (engine != null && targetCivIds.size() > 1) engine.addChaos(10, "大范围攻击");
+        List<String> msgs = new ArrayList<>();
         for (Long civId : targetCivIds) {
-            if (player.getPopulation() <= 0) {
-                messages.add("你的文明已经灭亡，后续目标不再进攻。");
-                break;
-            }
-            messages.add(attackOne(player, civId, combatEvents));
+            if (player.getPopulation() <= 0) { msgs.add("你的文明已经灭亡，后续目标不再进攻。"); break; }
+            msgs.add(attackOne(player, civId, combats));
         }
-        return String.join("\n", messages);
+        return String.join("\n", msgs);
     }
 
-    /** 对单个文明发起一次进攻：只打它与玩家接壤的那块边境区域，然后按四档人口比结算。 */
-    private String attackOne(Civilization player, long defenderCivId, List<CombatEvent> combatEvents) {
-        Civilization defender = findCivilization(defenderCivId);
-        if (defender == null) {
-            return "找不到 id=" + defenderCivId + " 的文明，跳过。";
-        }
-        if (defender.getId() == player.getId()) {
-            return "那是你自己的文明，跳过。";
-        }
-        if (defender.getPopulation() <= 0) {
-            return defender.getName() + "已经灭亡了，跳过。";
-        }
-        Region region = borderRegionOf(player, defender);
-        if (region == null) {
-            return defender.getName() + "与你的领土不接壤，无法进攻。";
-        }
+    private String attackOne(Civilization player, long defenderCivId, List<CombatEvent> combats) {
+        Civilization def = world.findCivilization(defenderCivId);
+        if (def == null) return "找不到 id=" + defenderCivId + " 的文明，跳过。";
+        if (def.getId() == player.getId()) return "那是你自己的文明，跳过。";
+        if (def.getPopulation() <= 0) return def.getName() + "已经灭亡了，跳过。";
+        Region region = world.borderRegionBetween(player, def);
+        if (region == null) return def.getName() + "与你的领土不接壤，无法进攻。";
 
         int year = world.getYear();
+        combats.add(new CombatEvent((int) player.getId(), (int) def.getId(), region.getId(), "attack"));
+        if (engine != null) engine.noteWar(player, def);
+        player.breakAlliance(def.getId());
+        def.breakAlliance(player.getId());
 
-        // 战斗确实发生了（找到了接壤的边境区域）：直接记一条给前端播动画
-        combatEvents.add(new CombatEvent((int) player.getId(), (int) defender.getId(),
-                region.getId(), "attack"));
-        // 战争标记：双方和平年数清零，年内标记为「卷入战争」（状态指标据此加民怨 / 紧张度、扣文化）
+        int defBonus = region.getDefenseBonus();
+        double effectiveDef = def.getPopulation() * TerrainCalculator.defenseMultiplier(defBonus);
+        double ratio = effectiveDef <= 0 ? Double.MAX_VALUE : player.getPopulation() / effectiveDef;
+        boolean crushed = ratio > 3.0;
+        double defLossRate = crushed ? 1.0 : ratio > 1.5 ? 0.60 : ratio >= 0.7 ? 0.30 : 0.0;
+        double plyLossRate = ratio > 1.5 ? 0.0 : ratio >= 0.7 ? 0.30 : 0.40;
+        String balance = crushed ? "碾压" : ratio > 1.5 ? "占优" : ratio >= 0.7 ? "势均力敌" : "劣势";
+        plyLossRate = Math.min(0.90, plyLossRate + TerrainCalculator.moveAttrition(region.getMoveCost()));
+
+        long defLeft = Math.max(0, def.getPopulation() - Math.round(def.getPopulation() * defLossRate));
+        long plyLeft = Math.max(0, player.getPopulation() - Math.round(player.getPopulation() * plyLossRate));
+        (defLossRate >= plyLossRate ? player : def).addPrestige(PRESTIGE_WIN_WAR);
+
+        long extLine = engine.getProfile().extinctionPopulation();
+        boolean defDied = crushed || defLeft < extLine, plyDied = plyLeft < extLine;
         if (engine != null) {
-            engine.noteWar(player, defender);
+            boolean betrayed = player.relationTo(def.getId()) > Civilization.ALLY_RELATION_THRESHOLD;
+            engine.addChaos(betrayed ? 20 : 5, betrayed ? "违反盟约" : "主动宣战");
+            if (defDied) engine.addChaos(10, "灭国");
         }
+        if (defDied) extinguish(def, year, "人口凋零，文明灭亡"); else def.setPopulation(defLeft);
+        if (plyDied) extinguish(player, year, "人口凋零，文明灭亡"); else player.setPopulation(plyLeft);
+        boolean annexed = defDied && !plyDied;
+        if (annexed) annex(player, region);
 
-        long playerPopulation = player.getPopulation();
-        long defenderPopulation = defender.getPopulation();
-        int defenseBonus = region.getDefenseBonus();
-        double defenseMultiplier = TerrainCalculator.defenseMultiplier(defenseBonus);
-        double moveCost = region.getMoveCost();
-        double effectiveDefenderPop = defenderPopulation * defenseMultiplier;
-        double ratio = effectiveDefenderPop <= 0 ? Double.MAX_VALUE
-                : (double) playerPopulation / effectiveDefenderPop;
-
-        double defenderLossRate;
-        double playerLossRate;
-        String balance;
-        // 碾压档：守方必定灭亡，不走灭绝线判定
-        boolean crushed = false;
-        if (ratio > 3.0) {
-            // 玩家实力 > 守方有效防御 × 3：守方直接灭亡，区域归玩家
-            crushed = true;
-            defenderLossRate = 1.0;
-            playerLossRate = 0.0;
-            balance = "碾压";
-        } else if (ratio > 1.5) {
-            // 玩家实力 > 守方有效防御 × 1.5：守方损失 60%，跌破灭绝线就灭亡并占地
-            defenderLossRate = 0.60;
-            playerLossRate = 0.0;
-            balance = "占优";
-        } else if (ratio >= 0.7) {
-            // 玩家实力在守方有效防御 × 0.7 ~ 1.5：各损失 30%
-            defenderLossRate = 0.30;
-            playerLossRate = 0.30;
-            balance = "势均力敌";
-        } else {
-            // 玩家实力 < 守方有效防御 × 0.7：玩家损失 40%
-            defenderLossRate = 0.0;
-            playerLossRate = 0.40;
-            balance = "劣势";
-        }
-        // 高行军消耗地形额外增加攻方损耗
-        double attrition = TerrainCalculator.moveAttrition(moveCost);
-        if (attrition > 0.0) {
-            playerLossRate = Math.min(0.90, playerLossRate + attrition);
-        }
-
-        long defenderLoss = Math.round(defenderPopulation * defenderLossRate);
-        long playerLoss = Math.round(playerPopulation * playerLossRate);
-        long defenderLeft = Math.max(0, defenderPopulation - defenderLoss);
-        long playerLeft = Math.max(0, playerPopulation - playerLoss);
-        // 威望：损失更小的一方算「打赢了」
-        if (defenderLossRate >= playerLossRate) {
-            player.addPrestige(PRESTIGE_WIN_WAR);
-        } else {
-            defender.addPrestige(PRESTIGE_WIN_WAR);
-        }
-
-        long extinctionLine = engine.getProfile().extinctionPopulation();
-        boolean defenderDied = crushed || defenderLeft < extinctionLine;
-        boolean playerDied = playerLeft < extinctionLine;
-        // 混乱度：主动宣战 +5；打盟约国（关系 > 50）+20；把对方打灭国再 +10
-        if (engine != null) {
-            boolean betrayedAlly = player.relationTo(defender.getId()) > 50;
-            engine.addChaos(betrayedAlly ? 20 : 5, betrayedAlly ? "违反盟约" : "主动宣战");
-            if (defenderDied) {
-                engine.addChaos(10, "灭国");
-            }
-        }
-
-        if (defenderDied) {
-            defender.setPopulation(0L);
-            record(year, EventType.EXTINCTION, defender.getName() + "人口凋零，文明灭亡",
-                    com.planet.evolution.simulation.MajorEventRules.extinctionRarity());
-        } else {
-            defender.setPopulation(defenderLeft);
-        }
-
-        if (playerDied) {
-            player.setPopulation(0L);
-            record(year, EventType.EXTINCTION, player.getName() + "人口凋零，文明灭亡",
-                    com.planet.evolution.simulation.MajorEventRules.extinctionRarity());
-        } else {
-            player.setPopulation(playerLeft);
-        }
-
-        // 只有玩家还活着才谈得上吞并
-        boolean annexed = defenderDied && !playerDied;
-        if (annexed) {
-            annex(player, region);
-        }
-
-        int playerLossPercent = (int) Math.round(playerLossRate * 100);
-        int defenderLossPercent = (int) Math.round(defenderLossRate * 100);
-        String terrainNote = defenseBonus >= 20
-                ? "，依托" + region.getTerrainLabel() + "(+" + defenseBonus + "%防御)"
-                : "";
-        StringBuilder message = new StringBuilder();
-        message.append("你进攻").append(defender.getName()).append("的").append(region.getName())
-                .append("（").append(balance).append(terrainNote).append("）：你损失约").append(playerLossPercent)
-                .append("%人口，对方损失约").append(defenderLossPercent).append("%人口");
-        if (playerDied) {
-            message.append("。你损失惨重，文明已经灭亡。");
-        } else if (crushed) {
-            message.append("。对方毫无还手之力，直接灭国，你吞并了").append(region.getName()).append("。");
-        } else if (annexed) {
-            message.append("。对方灭国，你吞并了").append(region.getName()).append("。");
-        } else if (defenderDied) {
-            message.append("。对方灭国。");
-        } else {
-            message.append("。双方均未灭国，领土未变。");
-        }
-
-        // 带背景：谁、什么性格、跟对方什么关系
+        int pp = (int) Math.round(plyLossRate * 100), dp = (int) Math.round(defLossRate * 100);
+        String terrainNote = defBonus >= 20 ? "，依托" + region.getTerrainLabel() + "(+" + defBonus + "%防御)" : "";
+        String suffix = plyDied ? "。你损失惨重，文明已经灭亡。"
+                : crushed ? "。对方毫无还手之力，直接灭国，你吞并了" + region.getName() + "。"
+                : annexed ? "。对方灭国，你吞并了" + region.getName() + "。"
+                : defDied ? "。对方灭国。" : "。双方均未灭国，领土未变。";
         record(year, EventType.PLAYER_COMMAND,
-                "【" + player.getName() + "】（" + player.personalityLabel() + "，对" + defender.getName()
-                        + "关系" + player.relationTo(defender.getId()) + "）进攻【" + defender.getName() + "】的"
-                        + region.getName()
-                        + "（" + balance + "，双方损失 " + playerLossPercent + "% / " + defenderLossPercent + "%）"
-                        + (playerDied ? "，玩家文明灭亡" : annexed ? "，灭其国并吞并该地" : ""),
-                RARITY_ATTACK);
-        return message.toString();
+                "【" + player.getName() + "】（" + player.personalityLabel() + "，对" + def.getName()
+                        + "关系" + player.relationTo(def.getId()) + "）进攻【" + def.getName() + "】的" + region.getName()
+                        + "（" + balance + "，双方损失 " + pp + "% / " + dp + "%）"
+                        + (plyDied ? "，玩家文明灭亡" : annexed ? "，灭其国并吞并该地" : ""), RARITY_ATTACK);
+        return "你进攻" + def.getName() + "的" + region.getName() + "（" + balance + terrainNote
+                + "）：你损失约" + pp + "%人口，对方损失约" + dp + "%人口" + suffix;
     }
 
-    /** 目标文明与玩家领土接壤的边境区域；没有任何一块接壤就返回 null。 */
-    private Region borderRegionOf(Civilization player, Civilization defender) {
-        for (Integer regionId : defender.getTerritory()) {
-            Region region = world.getRegionMap().get(regionId);
-            if (region != null && bordersPlayerTerritory(player, region)) {
-                return region;
-            }
-        }
-        return null;
-    }
-
-    /** 文明与玩家的关系：自己 / 接壤 / 不接壤。 */
-    private String relationOf(Civilization player, Civilization civilization) {
-        if (civilization.getId() == player.getId()) {
-            return "自己";
-        }
-        return borderRegionOf(player, civilization) != null ? "接壤" : "不接壤";
-    }
-
-    /**
-     * 核打击 targetCivIds 里的每个文明：人口清零，所占区域全部变无主（ownerCivId = 0）。
-     * 门槛看世界总科技（对齐 EvolutionEngine.ERA_THRESHOLDS[11]，ERAS[11] = "核子时代"），不看玩家自己的科技。
-     */
-    private String doNuke(Civilization player, List<Long> targetCivIds, List<CombatEvent> combatEvents) {
-        int tech = worldTech();
-        if (tech < NUKE_TECH_REQUIRED) {
-            return "世界还没进入核子时代（需要总科技 " + NUKE_TECH_REQUIRED + "，当前 " + tech + "）";
-        }
-        if (targetCivIds == null || targetCivIds.isEmpty()) {
-            return "没听清要核平谁。可以说「核平全世界」「核平最强的」这类话，我再判断。";
-        }
-
+    private String doNuke(Civilization player, List<Long> targetCivIds, List<CombatEvent> combats) {
+        int tech = world.totalTech();
+        if (tech < NUKE_TECH_REQUIRED) return "世界还没进入核子时代（需要总科技 " + NUKE_TECH_REQUIRED + "，当前 " + tech + "）";
+        if (targetCivIds == null || targetCivIds.isEmpty()) return "没听清要核平谁。可以说「核平全世界」「核平最强的」这类话，我再判断。";
         int year = world.getYear();
-        List<String> hit = new ArrayList<>();
-        List<String> skipped = new ArrayList<>();
+        List<String> hit = new ArrayList<>(), skipped = new ArrayList<>();
         for (Long civId : targetCivIds) {
-            Civilization victim = findCivilization(civId);
-            if (victim == null) {
-                skipped.add("id=" + civId + "（不存在）");
-                continue;
+            Civilization v = world.findCivilization(civId);
+            if (v == null) { skipped.add("id=" + civId + "（不存在）"); continue; }
+            if (v.getPopulation() <= 0) { skipped.add(v.getName() + "（已灭亡）"); continue; }
+            List<Integer> regions = new ArrayList<>(v.getTerritory());
+            for (Integer rid : regions) {
+                Region owned = world.getRegionMap().get(rid);
+                if (owned != null) owned.setOwnerCivId(Region.UNOWNED);
+                v.removeRegion(rid);
+                combats.add(new CombatEvent((int) player.getId(), (int) v.getId(), rid, "nuke"));
             }
-            if (victim.getPopulation() <= 0) {
-                skipped.add(victim.getName() + "（已灭亡）");
-                continue;
-            }
-            // 先把目标占的区域全部改为无主，再从它的领土表里摘掉
-            List<Integer> nukedRegions = new ArrayList<>(victim.getTerritory());
-            for (Integer regionId : nukedRegions) {
-                Region owned = world.getRegionMap().get(regionId);
-                if (owned != null) {
-                    owned.setOwnerCivId(Region.UNOWNED);
-                }
-                victim.removeRegion(regionId);
-            }
-            if (nukedRegions.isEmpty()) {
-                // 已经没有领土了也记一条（regionId = 0），前端照样播核爆
-                combatEvents.add(new CombatEvent((int) player.getId(), (int) victim.getId(), 0, "nuke"));
-            } else {
-                // 每块易主的区域各记一条，前端可以把每个区域都炸一遍
-                for (Integer regionId : nukedRegions) {
-                    combatEvents.add(new CombatEvent((int) player.getId(), (int) victim.getId(),
-                            regionId, "nuke"));
-                }
-            }
-            victim.setPopulation(0L);
-            record(year, EventType.EXTINCTION, victim.getName() + "遭核打击，彻底毁灭",
-                    com.planet.evolution.simulation.MajorEventRules.extinctionRarity());
-            hit.add(victim.getName());
+            if (regions.isEmpty()) combats.add(new CombatEvent((int) player.getId(), (int) v.getId(), 0, "nuke"));
+            extinguish(v, year, "遭核打击，彻底毁灭");
+            hit.add(v.getName());
         }
-
-        // 核打击是最大的混乱源：每灭掉一个国家 +15（单条指令上限由引擎钳制）
-        if (engine != null && !hit.isEmpty()) {
-            engine.addChaos(15 * hit.size(), "核打击");
-        }
-
-        if (hit.isEmpty()) {
-            return "没有可以核平的目标：" + String.join("、", skipped) + "。";
-        }
-        record(year, EventType.PLAYER_COMMAND,
-                "【" + player.getName() + "】（" + player.personalityLabel() + "）对【"
-                        + String.join("、", hit) + "】发动核打击。",
-                RARITY_NUKE);
-
+        if (engine != null && !hit.isEmpty()) engine.addChaos(15 * hit.size(), "核打击");
+        if (hit.isEmpty()) return "没有可以核平的目标：" + String.join("、", skipped) + "。";
         String names = String.join("、", hit);
-        StringBuilder message = new StringBuilder();
-        message.append("你向").append(names).append("投下核弹，").append(names).append("从地图上消失了。");
-        if (!skipped.isEmpty()) {
-            message.append("（跳过：").append(String.join("、", skipped)).append("）");
-        }
-        return message.toString();
+        record(year, EventType.PLAYER_COMMAND, "【" + player.getName() + "】（" + player.personalityLabel() + "）对【" + names + "】发动核打击。", RARITY_NUKE);
+        return "你向" + names + "投下核弹，" + names + "从地图上消失了。" + (skipped.isEmpty() ? "" : "（跳过：" + String.join("、", skipped) + "）");
     }
 
-    /** 发展科技：科技 +N，顺带攒一点科学点，混乱度 -1。 */
+    // ==================== 科技 / 扩张 / 自由行动 ====================
+
     private String doDevelopTech(Civilization player) {
         player.gainTech(DEVELOP_TECH_GAIN);
-        if (engine != null) {
-            engine.addChaos(-1, "发展科技");
-        }
+        if (engine != null) engine.addChaos(-1, "发展科技");
         player.addPoints(Civilization.POINT_SCIENCE, DEVELOP_TECH_SCIENCE_GAIN);
-        String message = "你投入资源发展科技，科技 +" + DEVELOP_TECH_GAIN
-                + "（当前科技 " + player.getTechLevel() + "，科学点 +" + DEVELOP_TECH_SCIENCE_GAIN + "）。";
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "集中资源发展科技（科技 +" + DEVELOP_TECH_GAIN + "）", RARITY_PEACEFUL);
-        return message;
+        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "集中资源发展科技（科技 +" + DEVELOP_TECH_GAIN + "）", RARITY_PEACEFUL);
+        return "你投入资源发展科技，科技 +" + DEVELOP_TECH_GAIN + "（当前科技 " + player.getTechLevel() + "，科学点 +" + DEVELOP_TECH_SCIENCE_GAIN + "）。";
     }
 
-    // ==================== 科技树指令 ====================
-
-    /**
-     * 研究某个科技：按中文名找节点。已解锁 / 前置没解锁 / 同互斥组已占 / 科技点不够都给提示，
-     * 够就花科技点解锁，并返回剩余科技点。
-     */
     private String doResearch(Civilization player, String target) {
-        if (target == null || target.isBlank()) {
-            return "没听清要研究什么。可以说「研究火器」「研究银行」，或者问「有什么能研究」。";
-        }
+        if (target == null || target.isBlank()) return "没听清要研究什么。可以说「研究火器」「研究银行」，或者问「有什么能研究」。";
         TechNode node = TechTree.getByName(target);
-        if (node == null) {
-            return "科技树里没有「" + target.trim() + "」。问一句「有什么能研究」可以看当前能研究的方向。";
-        }
-        if (player.hasUnlockedTech(node.id())) {
-            return "【" + node.name() + "】已经解锁过了。";
-        }
+        if (node == null) return "科技树里没有「" + target.trim() + "」。问一句「有什么能研究」可以看当前能研究的方向。";
+        if (player.hasUnlockedTech(node.id())) return "【" + node.name() + "】已经解锁过了。";
         if (node.prerequisite() != null && !player.hasUnlockedTech(node.prerequisite())) {
-            TechNode prerequisite = TechTree.getById(node.prerequisite());
-            String prereqName = prerequisite != null ? prerequisite.name() : node.prerequisite();
-            return "需要先解锁 " + prereqName + "。";
+            TechNode pre = TechTree.getById(node.prerequisite());
+            return "需要先解锁 " + (pre != null ? pre.name() : node.prerequisite()) + "。";
         }
-        // 同组惩罚：同 exclusiveGroup 里已选过别的节点时，每种资源的实际消耗 ×2
         Map<String, Integer> costs = TechTree.actualCosts(node, player);
         if (!TechTree.canAfford(player, costs)) {
-            return "资源点不够（需要 " + TechTree.costText(costs)
-                    + "，当前 " + TechTree.costText(player.pointMap()) + "）。";
+            return "资源点不够（需要 " + TechTree.costText(costs) + "，当前 " + TechTree.costText(player.pointMap()) + "）。";
         }
         TechTree.pay(player, costs);
         TechTree.unlock(player, node);
-        // 解锁奖励：科技 +techBonus
         player.setTechLevel(player.getTechLevel() + node.techBonus());
-        // 闷头搞研究属于内政，混乱度 -1
-        if (engine != null) {
-            engine.addChaos(-1, "内政");
-        }
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL);
+        if (engine != null) engine.addChaos(-1, "内政");
+        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL);
         return "已解锁【" + node.name() + "】，剩余 " + TechTree.costText(player.pointMap()) + "。";
     }
 
-    /** 列出当前可研究的科技（按分支分组，标出花费）与当前科技点。 */
     private String doListResearch(Civilization player) {
         List<TechNode> available = TechTree.getAvailable(player);
-        if (available.isEmpty()) {
-            return "当前没有可研究的科技：能解锁的都已经解锁了。";
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("当前可研究（共 ").append(available.size()).append(" 项，你有 ")
+        if (available.isEmpty()) return "当前没有可研究的科技：能解锁的都已经解锁了。";
+        StringBuilder sb = new StringBuilder("当前可研究（共 ").append(available.size()).append(" 项，你有 ")
                 .append(TechTree.costText(player.pointMap())).append("）：\n");
         for (String branch : TechTree.branches()) {
-            List<String> names = new ArrayList<>();
-            for (TechNode node : available) {
-                if (node.branch().equals(branch)) {
-                    names.add(node.name() + "（" + TechTree.costText(TechTree.actualCosts(node, player))
-                            + (TechTree.isPenalized(node, player) ? "，同组已选 ×2" : "") + "）");
-                }
-            }
-            if (!names.isEmpty()) {
-                sb.append("- ").append(TechTree.branchLabel(branch)).append("：")
-                        .append(String.join("、", names)).append('\n');
-            }
+            List<String> names = available.stream().filter(n -> n.branch().equals(branch))
+                    .map(n -> n.name() + "（" + TechTree.costText(TechTree.actualCosts(n, player))
+                            + (TechTree.isPenalized(n, player) ? "，同组已选 ×2" : "") + "）").toList();
+            if (!names.isEmpty()) sb.append("- ").append(TechTree.branchLabel(branch)).append("：").append(String.join("、", names)).append('\n');
         }
-        // 根节点等不属于四大分支的（分支名不在 branches 里）单独列一行
-        List<String> others = new ArrayList<>();
-        for (TechNode node : available) {
-            if (!TechTree.branches().contains(node.branch())) {
-                others.add(node.name() + "（" + TechTree.costText(TechTree.actualCosts(node, player)) + "）");
-            }
-        }
-        if (!others.isEmpty()) {
-            sb.append("- 基础：").append(String.join("、", others)).append('\n');
-        }
-        sb.append("已解锁 ").append(player.getUnlockedTechs().size()).append(" 项。"
-                + "说「研究某个科技名」即可花资源点解锁。");
-        return sb.toString();
+        List<String> others = available.stream().filter(n -> !TechTree.branches().contains(n.branch()))
+                .map(n -> n.name() + "（" + TechTree.costText(TechTree.actualCosts(n, player)) + "）").toList();
+        if (!others.isEmpty()) sb.append("- 基础：").append(String.join("、", others)).append('\n');
+        return sb.append("已解锁 ").append(player.getUnlockedTechs().size()).append(" 项。说「研究某个科技名」即可花资源点解锁。").toString();
     }
 
-    /** 扩张：占一块与现有领土接壤的无主区域。 */
     private String doExpand(Civilization player) {
-        List<Region> candidates = new ArrayList<>();
-        for (Region region : world.getRegionMap().all()) {
-            if (region.isUnowned() && bordersPlayerTerritory(player, region)) {
-                candidates.add(region);
-            }
-        }
-        if (candidates.isEmpty()) {
-            return "没有与领土接壤的无主区域可以扩张。";
-        }
-        Region region = candidates.get(0);
-        double bestScore = TerrainCalculator.expansionScore(region);
-        for (int i = 1; i < candidates.size(); i++) {
-            Region candidate = candidates.get(i);
-            double score = TerrainCalculator.expansionScore(candidate);
-            if (score > bestScore) {
-                bestScore = score;
-                region = candidate;
-            }
-        }
-        annex(player, region);
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "扩张至" + region.getName(), RARITY_PEACEFUL);
-        return "你的领土扩张到了" + region.getName() + "（当前 " + player.getTerritory().size() + " 块区域）。";
+        Region best = world.getRegionMap().all().stream()
+                .filter(r -> r.isUnowned() && world.borders(player, r))
+                .max(Comparator.comparingDouble(TerrainCalculator::expansionScore)).orElse(null);
+        if (best == null) return "没有与领土接壤的无主区域可以扩张。";
+        return annexWithMessage(player, best);
     }
 
-    /** 一口气占掉所有能连到的无主区域：从玩家领土向外一圈圈扩散，直到没有新的可占区域。 */
+    private String doExpandTo(Civilization player, String regionName) {
+        Region r = findRegionByName(regionName);
+        if (r == null) return "找不到区域「" + regionName + "」。";
+        if (!r.isUnowned()) {
+            Civilization owner = world.findCivilization(r.getOwnerCivId());
+            return r.getName() + " 已经被 " + (owner != null ? owner.getName() : "其他势力") + " 占了。";
+        }
+        if (!world.borders(player, r)) return r.getName() + " 和你的领土不接壤，打不到。";
+        return annexWithMessage(player, r);
+    }
+
     private String doExpandAll(Civilization player) {
         int taken = 0;
         while (true) {
-            List<Region> batch = new ArrayList<>();
-            for (Region region : world.getRegionMap().all()) {
-                if (region.isUnowned() && bordersPlayerTerritory(player, region)) {
-                    batch.add(region);
-                }
-            }
-            if (batch.isEmpty()) {
-                break;
-            }
-            for (Region region : batch) {
-                annex(player, region);
-                taken++;
-            }
+            List<Region> batch = world.getRegionMap().all().stream()
+                    .filter(r -> r.isUnowned() && world.borders(player, r)).toList();
+            if (batch.isEmpty()) break;
+            for (Region r : batch) { annex(player, r); taken++; }
         }
-        if (taken == 0) {
-            return "没有和你领土接壤的无主区域可以扩张。";
-        }
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "一口气吞并了" + taken + "块无主区域", RARITY_PEACEFUL);
+        if (taken == 0) return "没有和你领土接壤的无主区域可以扩张。";
+        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "一口气吞并了" + taken + "块无主区域", RARITY_PEACEFUL);
         return "你一口气吞并了 " + taken + " 块无主区域（当前 " + player.getTerritory().size() + " 块区域）。";
     }
 
-    /**
-     * 把区域划归该文明，并让探索圈随领土一起向外扩一圈。
-     * 「占领」「扩张」和灭国吞并都走这里，所以只需在这一处调 exploreAround。
-     */
-    private void annex(Civilization civilization, Region region) {
-        region.setOwnerCivId((int) civilization.getId());
-        civilization.addRegion(region.getId());
-        world.exploreAround(civilization);
+    private String annexWithMessage(Civilization player, Region r) {
+        annex(player, r);
+        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "扩张至" + r.getName(), RARITY_PEACEFUL);
+        return "你的领土扩张到了" + r.getName() + "（当前 " + player.getTerritory().size() + " 块区域）。";
     }
 
-    /** 指定区域名扩张：精确占领玩家点名的那块接壤无主区域。 */
-    private String doExpandTo(Civilization player, String regionName) {
-        Region region = findRegionByName(regionName);
-        if (region == null) {
-            return "找不到区域「" + regionName + "」。";
-        }
-        if (!region.isUnowned()) {
-            Civilization owner = findCivilization(region.getOwnerCivId());
-            String ownerName = owner != null ? owner.getName() : "其他势力";
-            return region.getName() + " 已经被 " + ownerName + " 占了。";
-        }
-        if (!bordersPlayerTerritory(player, region)) {
-            return region.getName() + " 和你的领土不接壤，打不到。";
-        }
-        annex(player, region);
-        record(world.getYear(), EventType.PLAYER_COMMAND,
-                player.getName() + "扩张至" + region.getName(), RARITY_PEACEFUL);
-        return "你的领土扩张到了" + region.getName() + "（当前 " + player.getTerritory().size() + " 块区域）。";
+    private void annex(Civilization civ, Region region) {
+        region.setOwnerCivId((int) civ.getId());
+        civ.addRegion(region.getId());
+        world.exploreAround(civ);
     }
 
-    // ==================== 自由行动（free） ====================
-
-    /** 命中说法里的能力门槛；没命中返回 null（= 这件事不受科技门槛限制）。 */
     private static CapabilityGate matchCapabilityGate(String text) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        for (CapabilityGate gate : CAPABILITY_GATES) {   // 已按门槛从高到低排列
-            for (String keyword : gate.keywords()) {
-                if (text.contains(keyword)) {
-                    return gate;
-                }
-            }
+        if (text == null || text.isBlank()) return null;
+        for (CapabilityGate g : CAPABILITY_GATES) {
+            for (String kw : g.keywords()) if (text.contains(kw)) return g;
         }
         return null;
     }
 
-    /**
-     * 后端终判能力门槛：命中门槛且玩家未解锁对应科技树节点时返回失败提示，够则返回 null（放行）。
-     */
     private static String capabilityGateFailure(Civilization player, String text) {
         CapabilityGate gate = matchCapabilityGate(text);
-        if (gate == null) {
-            return null;
-        }
-        if (player.getUnlockedTechs().contains(gate.requiredNodeId())) {
-            return null;
-        }
+        if (gate == null || player.getUnlockedTechs().contains(gate.requiredNodeId())) return null;
         TechNode node = TechTree.getById(gate.requiredNodeId());
-        String nodeName = node != null ? node.name() : gate.label();
-        return "你的文明还没解锁【" + nodeName + "】（需要先研究对应的科技），这件事暂时做不到。";
+        return "你的文明还没解锁【" + (node != null ? node.name() : gate.label()) + "】（需要先研究对应的科技），这件事暂时做不到。";
     }
 
-    /**
-     * 自由行动：玩家说什么都能尝试。AI 已按能力门槛判断可行性，这里只负责把结果落地。
-     *
-     * <p>failed=true 时直接返回 reason，不改动世界；否则把 effects 应用到玩家文明（tech、population）
-     * 与世界（food、resources），按 newRegions 动态新增区域，写一条 PLAYER_COMMAND 事件，并返回 narrative。
-     *
-     * @param effects 顺序为 tech / population / food / resources，已夹到单次上限
-     */
     private String doFree(Civilization player, boolean failed, String reason, String narrative,
             String event, long[] effects, List<String> newRegions) {
-        if (failed) {
-            return reason == null || reason.isBlank()
-                    ? "你的文明当前还做不到这件事。"
-                    : reason;
-        }
-
-        int year = world.getYear();
-
-        // tech → 玩家文明（int，不低于 0）；增长时科技点同额增长
+        if (failed) return (reason == null || reason.isBlank()) ? "你的文明当前还做不到这件事。" : reason;
         if (effects[0] != 0) {
-            long tech = (long) player.getTechLevel() + effects[0];
-            int after = (int) Math.max(0, Math.min(Integer.MAX_VALUE, tech));
+            int after = (int) Math.max(0, Math.min(Integer.MAX_VALUE, (long) player.getTechLevel() + effects[0]));
             int delta = after - player.getTechLevel();
-            if (delta > 0) {
-                player.gainTech(delta);
-            } else if (delta < 0) {
-                player.setTechLevel(after);
-            }
+            if (delta > 0) player.gainTech(delta); else if (delta < 0) player.setTechLevel(after);
         }
-        // population → 玩家文明（long，不低于 0）
-        if (effects[1] != 0) {
-            player.setPopulation(Math.max(0, player.getPopulation() + effects[1]));
-        }
-        // food / resources → 世界（double，不低于 0）；引擎唯一写入口是 restoreState，时代下标原样保留
+        if (effects[1] != 0) player.setPopulation(Math.max(0, player.getPopulation() + effects[1]));
         if (effects[2] != 0 || effects[3] != 0) {
-            engine.restoreState(
-                    Math.max(0, engine.getFood() + effects[2]),
-                    Math.max(0, engine.getResources() + effects[3]),
-                    engine.currentEraIndex());
+            engine.restoreState(Math.max(0, engine.getFood() + effects[2]),
+                    Math.max(0, engine.getResources() + effects[3]), engine.currentEraIndex());
         }
-
-        // newRegions → 动态新建区域，归属玩家，邻接取玩家已有的一块领土
-        List<String> created = new ArrayList<>();
         if (newRegions != null && !newRegions.isEmpty()) {
-            List<Integer> territory = player.getTerritory();
-            List<Integer> neighbors = territory.isEmpty()
-                    ? new ArrayList<>()
-                    : new ArrayList<>(List.of(territory.get(0)));
+            List<Integer> neighbors = player.getTerritory().isEmpty() ? List.of() : List.of(player.getTerritory().get(0));
             for (String name : newRegions) {
-                if (name == null || name.isBlank()) {
-                    continue;
-                }
-                Region region = world.getRegionMap().addDynamicRegion(name.trim(), (int) player.getId(), neighbors);
-                region.setExplored(true);
-                player.addRegion(region.getId());
-                created.add(region.getName());
+                if (name == null || name.isBlank()) continue;
+                Region r = world.getRegionMap().addDynamicRegion(name.trim(), (int) player.getId(), neighbors);
+                r.setExplored(true);
+                player.addRegion(r.getId());
             }
-            if (!created.isEmpty()) {
-                world.exploreAround(player);
-            }
+            world.exploreAround(player);
         }
-
-        // 事件：优先用 AI 给的 event，其次 narrative
-        String description = !event.isBlank() ? event : !narrative.isBlank() ? narrative : "玩家自由行动";
-        record(year, EventType.PLAYER_COMMAND, player.getName() + "：" + description, RARITY_PEACEFUL);
-
-        // 返回 narrative；AI 没给就兜底一句
+        String desc = !event.isBlank() ? event : !narrative.isBlank() ? narrative : "玩家自由行动";
+        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "：" + desc, RARITY_PEACEFUL);
         return narrative.isBlank() ? "你尝试了这项行动，世界因此有了变化。" : narrative;
     }
 
-    /** 解析 free 的 effects：tech / population / food / resources，缺失或非法按 0，单项夹到单次上限。 */
-    private long[] parseFreeEffects(JsonNode effects) {
-        long[] out = new long[4];
-        if (effects == null || !effects.isObject()) {
-            return out;
-        }
-        out[0] = clampFree(parseLong(effects.path("tech")), FREE_TECH_LIMIT);
-        out[1] = clampFree(parseLong(effects.path("population")), FREE_POPULATION_LIMIT);
-        out[2] = clampFree(parseLong(effects.path("food")), FREE_STOCK_LIMIT);
-        out[3] = clampFree(parseLong(effects.path("resources")), FREE_STOCK_LIMIT);
-        return out;
-    }
+    // ==================== 混乱度 / 外交 / 聊天接口 ====================
 
-    /** 解析 free 的 newRegions：只保留非空字符串。 */
-    private List<String> parseNewRegions(JsonNode node) {
-        List<String> out = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return out;
-        }
-        for (JsonNode item : node) {
-            if (item != null && item.isTextual()) {
-                String name = item.asText().trim();
-                if (!name.isEmpty()) {
-                    out.add(name);
-                }
-            }
-        }
-        return out;
-    }
-
-    /** 宽容地把 JSON 值读成 long：数字、"123"、"+123"、"1,234" 都认，其余按 0。 */
-    private long parseLong(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return 0L;
-        }
-        if (node.isNumber()) {
-            return Math.round(node.asDouble());
-        }
-        String raw = node.asText("").trim().replace("+", "").replace(",", "");
-        try {
-            return Math.round(Double.parseDouble(raw));
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
-    }
-
-    /** 把变化量夹到 ±limit。 */
-    private static long clampFree(long value, long limit) {
-        return Math.max(-limit, Math.min(limit, value));
-    }
-
-    // ==================== 外交回应（action=diplomacy） ====================
-
-    /** 当前世界混乱度（前端进度条轮询这个接口，0~100）。 */
     @GetMapping("/chaos")
-    public ChaosState chaos() {
-        return stateLock.withReadLock(() -> new ChaosState(engine == null ? 0 : engine.getChaosLevel()));
-    }
+    public ChaosState chaos() { return stateLock.withReadLock(() -> new ChaosState(engine == null ? 0 : engine.getChaosLevel())); }
 
-    /** 混乱度对外视图。 */
-    public record ChaosState(int chaosLevel) {
-    }
-
-    /** 当前待回应的 AI / PvP 外交（前端「外交提示条」轮询）。没有时 pending=false。 */
     @GetMapping("/diplomacy")
     public DiplomacyState diplomacy(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
-            if (engine == null) {
-                return DiplomacyState.none();
-            }
-            Civilization player = playerCivilization(sessionId);
-            if (player == null) {
-                return DiplomacyState.none();
-            }
-            int civId = (int) player.getId();
+            if (engine == null) return DiplomacyState.none();
+            Civilization p = playerCivilization(sessionId);
+            if (p == null) return DiplomacyState.none();
+            int civId = (int) p.getId();
             EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(civId);
-            if (pending == null) {
-                return DiplomacyState.none();
-            }
-            int remaining = engine.pendingDiplomacyCount(civId);
-            return new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
-                    pending.actionLabel(), pending.civName() + pending.summary(), pending.year(), remaining);
+            return pending == null ? DiplomacyState.none()
+                    : new DiplomacyState(true, pending.civId(), pending.civName(), pending.action(),
+                            pending.actionLabel(), pending.civName() + pending.summary(), pending.year(),
+                            engine.pendingDiplomacyCount(civId));
         });
     }
 
-    /**
-     * PvP 外交提案接口：接受 {@code {"sessionId":"...","targetCivId":2,"action":"alliance"|"peace"|"trade"|"war"}}。
-     * <ul>
-     *   <li>{@code war}：立即解除同盟、降低关系、记录事件并广播 WS；</li>
-     *   <li>{@code alliance}/{@code peace}/{@code trade}：若对方由玩家控制则入队对方待回应外交队列并推送 WS；
-     *       若对方为纯 AI 文明，则纯本地确定性结算（零 LLM 调用）。</li>
-     * </ul>
-     */
     @PostMapping("/diplomacy/propose")
-    public DiplomacyProposeResult proposeDiplomacy(
-            @RequestBody(required = false) DiplomacyProposeRequest request) {
-        if (request == null || request.targetCivId() == null || request.targetCivId() <= 0) {
-            return new DiplomacyProposeResult(false, "请指定有效目标文明。");
-        }
-        String actionKey = request.action() == null ? "" : request.action().trim().toLowerCase();
-        if (!Set.of("alliance", "peace", "trade", "war").contains(actionKey)) {
-            return new DiplomacyProposeResult(false, "不支持的外交动作：" + actionKey);
-        }
+    public DiplomacyProposeResult proposeDiplomacy(@RequestBody(required = false) DiplomacyProposeRequest req) {
+        if (req == null || req.targetCivId() == null || req.targetCivId() <= 0) return new DiplomacyProposeResult(false, "请指定有效目标文明。");
+        String act = req.action() == null ? "" : req.action().trim().toLowerCase();
+        if (!Set.of("alliance", "peace", "trade", "war").contains(act)) return new DiplomacyProposeResult(false, "不支持的外交动作：" + act);
+
         EvolutionEngine.PendingDiplomacy[] pushed = new EvolutionEngine.PendingDiplomacy[1];
         int[] pushTarget = new int[1];
         GameEvent[] pushedEvent = new GameEvent[1];
         DiplomacyProposeResult result = stateLock.withWriteLock(() -> {
-            Civilization actor = playerCivilization(request.sessionId());
-            if (actor == null) {
-                return new DiplomacyProposeResult(false, NO_CIV_MESSAGE);
-            }
-            Civilization target = findCivilization(request.targetCivId());
-            if (target == null || target.getPopulation() <= 0) {
-                return new DiplomacyProposeResult(false, "目标文明不存在或已灭亡。");
-            }
-            if (target.getId() == actor.getId()) {
-                return new DiplomacyProposeResult(false, "不能对自己发起外交。");
-            }
+            Civilization actor = playerCivilization(req.sessionId());
+            if (actor == null) return new DiplomacyProposeResult(false, NO_CIV_MSG);
+            Civilization target = world.findCivilization(req.targetCivId());
+            if (target == null || target.getPopulation() <= 0) return new DiplomacyProposeResult(false, "目标文明不存在或已灭亡。");
+            if (target.getId() == actor.getId()) return new DiplomacyProposeResult(false, "不能对自己发起外交。");
             int year = world.getYear();
-            if ("war".equals(actionKey)) {
-                actor.breakAlliance(target.getId());
-                target.breakAlliance(actor.getId());
-                rememberBothWays(actor, target, year, "宣战",
-                        "我们向" + target.getName() + "宣战",
-                        actor.getName() + "向我们宣战", -1.0, DIPLOMACY_WAR_RELATION);
-                pushedEvent[0] = recordAndReturn(year, EventType.WAR,
-                        "【" + actor.getName() + "】正式向【" + target.getName() + "】宣战！", RARITY_ATTACK);
+            if ("war".equals(act)) {
+                actor.breakAlliance(target.getId()); target.breakAlliance(actor.getId());
+                rememberBothWays(actor, target, year, "宣战", "我们向" + target.getName() + "宣战", actor.getName() + "向我们宣战", -1.0, DIP_WAR_REL);
+                pushedEvent[0] = recordAndReturn(year, EventType.WAR, "【" + actor.getName() + "】正式向【" + target.getName() + "】宣战！", RARITY_ATTACK);
                 return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 宣战，同盟已解除。");
             }
-
-            EvolutionEngine.DiplomacyAction action = switch (actionKey) {
-                case "alliance" -> EvolutionEngine.DiplomacyAction.ALLIANCE;
-                case "trade" -> EvolutionEngine.DiplomacyAction.TRADE;
-                default -> EvolutionEngine.DiplomacyAction.REQUEST;
-            };
-            String label = "peace".equals(actionKey) ? "媾和" : action.getLabel();
-            String summary = "peace".equals(actionKey) ? "请求媾和" : action.getSummary();
-
-            boolean targetIsPlayer = playerService != null
-                    && playerService.isControlledByOther((int) target.getId(), request.sessionId());
-            if (targetIsPlayer && engine != null) {
-                EvolutionEngine.PendingDiplomacy proposal = new EvolutionEngine.PendingDiplomacy(
-                        actor.getId(), actor.getName(), action.name(), label, summary,
+            EvolutionEngine.DiplomacyAction dAct = "alliance".equals(act) ? EvolutionEngine.DiplomacyAction.ALLIANCE
+                    : "trade".equals(act) ? EvolutionEngine.DiplomacyAction.TRADE : EvolutionEngine.DiplomacyAction.REQUEST;
+            String label = "peace".equals(act) ? "媾和" : dAct.getLabel();
+            String summary = "peace".equals(act) ? "请求媾和" : dAct.getSummary();
+            if (playerService != null && playerService.isControlledByOther((int) target.getId(), req.sessionId()) && engine != null) {
+                pushed[0] = new EvolutionEngine.PendingDiplomacy(actor.getId(), actor.getName(), dAct.name(), label, summary,
                         "【" + actor.getName() + "】向【" + target.getName() + "】" + summary + "。", year);
-                engine.enqueueDiplomacy((int) target.getId(), proposal);
-                pushed[0] = proposal;
                 pushTarget[0] = (int) target.getId();
+                engine.enqueueDiplomacy(pushTarget[0], pushed[0]);
                 return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 发送" + label + "提案。");
             }
-
-            // 目标为 AI 文明：纯本地确定性结算（零 LLM 调用）
             int rel = actor.relationTo(target.getId());
-            if ("peace".equals(actionKey)) {
-                int boost = rel < 0 ? Math.min(20, -rel) : 5;
-                rememberBothWays(actor, target, year, "媾和",
-                        "我们与" + target.getName() + "达成媾和",
-                        "我们与" + actor.getName() + "达成媾和", 0.5, boost);
-                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
-                        "【" + actor.getName() + "】与【" + target.getName() + "】达成媾和。", RARITY_PEACEFUL);
+            if ("peace".equals(act)) {
+                rememberBothWays(actor, target, year, "媾和", "我们与" + target.getName() + "达成媾和", "我们与" + actor.getName() + "达成媾和", 0.5, rel < 0 ? Math.min(20, -rel) : 5);
+                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】达成媾和。", RARITY_PEACEFUL);
                 return new DiplomacyProposeResult(true, target.getName() + " 接受了你的媾和请求。");
             }
-            if ("alliance".equals(actionKey)) {
-                if (rel >= -10) {
-                    actor.formAlliance(target.getId());
-                    target.formAlliance(actor.getId());
-                    rememberBothWays(actor, target, year, "结盟",
-                            "我们与" + target.getName() + "结盟",
-                            "我们与" + actor.getName() + "结盟", 1.0, 30);
-                    pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
-                            "【" + actor.getName() + "】与【" + target.getName() + "】缔结同盟。", RARITY_PEACEFUL);
-                    return new DiplomacyProposeResult(true, target.getName() + " 接受了结盟请求，双方共享视野！");
-                }
-                return new DiplomacyProposeResult(false, target.getName() + " 关系过低（" + rel + "），拒绝了结盟。");
+            if ("alliance".equals(act)) {
+                if (rel < -10) return new DiplomacyProposeResult(false, target.getName() + " 关系过低（" + rel + "），拒绝了结盟。");
+                actor.formAlliance(target.getId()); target.formAlliance(actor.getId());
+                rememberBothWays(actor, target, year, "结盟", "我们与" + target.getName() + "结盟", "我们与" + actor.getName() + "结盟", 1.0, 30);
+                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】缔结同盟。", RARITY_PEACEFUL);
+                return new DiplomacyProposeResult(true, target.getName() + " 接受了结盟请求，双方共享视野！");
             }
-            // trade
-            if (rel >= -30) {
-                bumpResource(actor, DIPLOMACY_TRADE_RESOURCE_GAIN);
-                bumpResource(target, DIPLOMACY_TRADE_RESOURCE_GAIN);
-                rememberBothWays(actor, target, year, "通商",
-                        "我们与" + target.getName() + "通商",
-                        "我们与" + actor.getName() + "通商", 0.5, 5);
-                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND,
-                        "【" + actor.getName() + "】与【" + target.getName() + "】开启通商。", RARITY_PEACEFUL);
-                return new DiplomacyProposeResult(true, target.getName() + " 同意通商，双方资源 +5。");
-            }
-            return new DiplomacyProposeResult(false, target.getName() + " 拒绝了你的通商请求。");
+            if (rel < -30) return new DiplomacyProposeResult(false, target.getName() + " 拒绝了你的通商请求。");
+            actor.setResource(actor.getResource() + DIP_TRADE_GAIN); target.setResource(target.getResource() + DIP_TRADE_GAIN);
+            rememberBothWays(actor, target, year, "通商", "我们与" + target.getName() + "通商", "我们与" + actor.getName() + "通商", 0.5, 5);
+            pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】开启通商。", RARITY_PEACEFUL);
+            return new DiplomacyProposeResult(true, target.getName() + " 同意通商，双方资源 +5。");
         });
         if (broadcaster != null) {
-            if (pushed[0] != null) {
-                broadcaster.sendDiplomacy(pushTarget[0], pushed[0]);
-            }
-            if (pushedEvent[0] != null) {
-                broadcaster.broadcastEvents(List.of(pushedEvent[0]));
-            }
+            if (pushed[0] != null) broadcaster.sendDiplomacy(pushTarget[0], pushed[0]);
+            if (pushedEvent[0] != null) broadcaster.broadcastEvents(List.of(pushedEvent[0]));
         }
         return result;
     }
 
-    private GameEvent recordAndReturn(int year, EventType type, String description, int rarity) {
-        GameEvent event = new GameEvent(year, type, description, rarity);
-        if (worldMapper instanceof WorldMapperImpl impl) {
-            return impl.insertAndReturn(event);
-        }
-        if (worldMapper != null) {
-            worldMapper.insertEvent(event);
-        }
-        return event;
-    }
-
-    /** PvP 外交提案请求体与响应体。 */
-    public record DiplomacyProposeRequest(String sessionId, Integer targetCivId, String action) {
-    }
-
-    public record DiplomacyProposeResult(boolean ok, String message) {
-    }
-
-    // ==================== 多人实时聊天（WORLD / ALLIANCE / DIRECT） ====================
-
-    @PostMapping("/chat/send")
-    public ChatSendResult sendChat(@RequestBody(required = false) ChatSendRequest request) {
-        if (chatRoomService == null) {
-            return new ChatSendResult(false, null, "聊天服务未启用");
-        }
-        if (request == null || request.text() == null || request.text().isBlank()) {
-            return new ChatSendResult(false, null, "消息内容不能为空");
-        }
-        String sessionId = request.sessionId();
-        Player sender = (sessionId != null && !sessionId.isBlank() && playerService != null)
-                ? playerService.get(sessionId) : null;
-        int fromCivId = stateLock.withReadLock(() -> {
-            Civilization civ = playerCivilization(sessionId);
-            return civ == null ? 0 : (int) civ.getId();
-        });
-        String fromName = sender != null ? sender.getName()
-                : (fromCivId > 0 ? "文明-" + fromCivId : "匿名");
-
-        ChatRoomService.ChatMessage message = chatRoomService.send(
-                sessionId, fromName, fromCivId, request.channel(), request.toCivId(), request.text());
-        if (message == null) {
-            return new ChatSendResult(false, null, "发送失败（内容为空或私聊目标无效）");
-        }
-        if (broadcaster != null) {
-            broadcaster.broadcastChat(message, viewerCivId -> {
-                Set<Integer> allied = stateLock.withReadLock(() -> alliedCivIdsOf(viewerCivId));
-                return ChatRoomService.isVisibleTo(message, viewerCivId, allied);
-            });
-        }
-        return new ChatSendResult(true, message, null);
-    }
-
-    @GetMapping("/chat/messages")
-    public List<ChatRoomService.ChatMessage> listChatMessages(
-            @RequestParam(required = false) String sessionId,
-            @RequestParam(required = false) Long afterId,
-            @RequestParam(required = false) Integer limit) {
-        if (chatRoomService == null) {
-            return List.of();
-        }
-        int effectiveLimit = (limit == null || limit <= 0) ? ChatRoomService.DEFAULT_HISTORY_LIMIT : limit;
-        return stateLock.withReadLock(() -> {
-            Civilization viewer = playerCivilization(sessionId);
-            int viewerCivId = viewer == null ? 0 : (int) viewer.getId();
-            Set<Integer> allied = alliedCivIdsOf(viewerCivId);
-            return chatRoomService.listVisible(viewerCivId, allied, afterId, effectiveLimit);
-        });
-    }
-
-    private Set<Integer> alliedCivIdsOf(int viewerCivId) {
-        if (viewerCivId <= 0) {
-            return Set.of();
-        }
-        Civilization viewer = findCivilization(viewerCivId);
-        if (viewer == null) {
-            return Set.of();
-        }
-        Set<Integer> result = new java.util.LinkedHashSet<>();
-        for (Civilization other : world.getCivilizations()) {
-            if (other.getId() != viewerCivId && other.getPopulation() > 0
-                    && viewer.isAlliedWith(other.getId()) && other.isAlliedWith(viewerCivId)) {
-                result.add((int) other.getId());
-            }
-        }
-        return result;
-    }
-
-    public record ChatSendRequest(String sessionId, String channel, Integer toCivId, String text) {
-    }
-
-    public record ChatSendResult(boolean ok, ChatRoomService.ChatMessage message, String error) {
-    }
-
-    /**
-     * 确定性本地外交回应接口（零 LLM 调用）：
-     * 接受 {@code {"sessionId":"...","accept":true/false}}，在统一写锁下立即结算调用方文明队头外交提案。
-     */
     @PostMapping("/diplomacy/respond")
-    public DiplomacyRespondResult respondDiplomacy(
-            @RequestBody(required = false) DiplomacyRespondRequest request) {
-        if (engine == null) {
-            return new DiplomacyRespondResult(false, "AI 外交未启用。", 0);
-        }
-        String sessionId = request == null ? null : request.sessionId();
-        boolean accept = request != null && Boolean.TRUE.equals(request.accept());
+    public DiplomacyRespondResult respondDiplomacy(@RequestBody(required = false) DiplomacyRespondRequest req) {
+        if (engine == null) return new DiplomacyRespondResult(false, "AI 外交未启用。", 0);
+        String sid = req == null ? null : req.sessionId();
+        boolean accept = req != null && Boolean.TRUE.equals(req.accept());
         return stateLock.withWriteLock(() -> {
-            Civilization player = playerCivilization(sessionId);
-            if (player == null) {
-                return new DiplomacyRespondResult(false, NO_CIV_MESSAGE, 0);
-            }
-            int civId = (int) player.getId();
-            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(civId);
-            if (pending == null) {
-                return new DiplomacyRespondResult(false, "当前没有待回应的外交。", 0);
-            }
-            List<CombatEvent> combatEvents = new ArrayList<>();
-            String stance = accept ? STANCE_AGREE : STANCE_REJECT;
-            String message = doDiplomacy(player, stance, accept ? "同意" : "拒绝", combatEvents);
-            int remaining = engine.pendingDiplomacyCount(civId);
-            return new DiplomacyRespondResult(true, message, remaining);
+            Civilization p = playerCivilization(sid);
+            if (p == null) return new DiplomacyRespondResult(false, NO_CIV_MSG, 0);
+            int civId = (int) p.getId();
+            if (engine.getPendingDiplomacy(civId) == null) return new DiplomacyRespondResult(false, "当前没有待回应的外交。", 0);
+            String msg = doDiplomacy(p, accept ? STANCE_AGREE : STANCE_REJECT, accept ? "同意" : "拒绝", new ArrayList<>());
+            return new DiplomacyRespondResult(true, msg, engine.pendingDiplomacyCount(civId));
         });
     }
 
-    /** 外交快速回应请求体。 */
-    public record DiplomacyRespondRequest(String sessionId, Boolean accept) {
-    }
-
-    /** 外交快速回应响应体。 */
-    public record DiplomacyRespondResult(boolean ok, String message, int remainingCount) {
-    }
-
-    /**
-     * 回应「最近一条」待处理的 AI 外交（按调用方文明自己的队列出队结算）。
-     */
-    private String doDiplomacy(Civilization player, String stance, String text,
-            List<CombatEvent> combatEvents) {
-        if (engine == null) {
-            return "AI 外交未启用。";
-        }
-        int playerCivId = (int) player.getId();
-        EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(playerCivId);
-        if (pending == null) {
-            return "当前没有待回应的外交。";
-        }
-        Civilization envoy = findCivilization(pending.civId());
-        if (envoy == null || envoy.getPopulation() <= 0) {
-            engine.clearDiplomacy(playerCivId);
-            return pending.civName() + "已经灭亡，这条外交作废。";
-        }
+    private String doDiplomacy(Civilization player, String stance, String text, List<CombatEvent> combats) {
+        if (engine == null) return "AI 外交未启用。";
+        int pid = (int) player.getId();
+        EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy(pid);
+        if (pending == null) return "当前没有待回应的外交。";
+        Civilization envoy = world.findCivilization(pending.civId());
+        if (envoy == null || envoy.getPopulation() <= 0) { engine.clearDiplomacy(pid); return pending.civName() + "已经灭亡，这条外交作废。"; }
 
         EvolutionEngine.DiplomacyAction action = parseDiplomacyAction(pending.action());
         String resolved = normalizeStance(stance, text);
         int year = world.getYear();
-        String civName = envoy.getName();
-
         String result;
         if (STANCE_WAR.equals(resolved)) {
-            player.breakAlliance(envoy.getId());
-            envoy.breakAlliance(player.getId());
-            result = "你对" + civName + "开战。" + doAttack(player, List.of(envoy.getId()), combatEvents);
-            rememberBothWays(player, envoy, year, "开战",
-                    "我们对" + civName + "开战", player.getName() + "对我们开战", -1.0, DIPLOMACY_WAR_RELATION);
+            player.breakAlliance(envoy.getId()); envoy.breakAlliance(player.getId());
+            result = "你对" + envoy.getName() + "开战。" + doAttack(player, List.of(envoy.getId()), combats);
+            rememberBothWays(player, envoy, year, "开战", "我们对" + envoy.getName() + "开战", player.getName() + "对我们开战", -1.0, DIP_WAR_REL);
         } else if (STANCE_AGREE.equals(resolved)) {
-            result = agreeDiplomacy(player, envoy, action, combatEvents);
+            result = agreeDiplomacy(player, envoy, action, combats);
         } else {
-            result = rejectDiplomacy(player, envoy, action);
+            int penalty = (action == EvolutionEngine.DiplomacyAction.TRADE || action == EvolutionEngine.DiplomacyAction.GIFT
+                    || action == EvolutionEngine.DiplomacyAction.AID) ? DIP_MILD_REJECT : DIP_HARSH_REJECT;
+            rememberBothWays(player, envoy, year, "拒绝", "我们拒绝了" + envoy.getName(), envoy.getName() + "被" + player.getName() + "拒绝", -1.0, penalty);
+            result = "你拒绝了" + envoy.getName() + "，双方关系 " + penalty + "。";
         }
-
-        engine.clearDiplomacy(playerCivId);
-        record(year, EventType.PLAYER_COMMAND,
-                "【" + player.getName() + "】回应【" + civName + "】的外交（" + pending.actionLabel() + "）："
-                        + (STANCE_WAR.equals(resolved) ? "开战" : STANCE_AGREE.equals(resolved) ? "同意" : "拒绝"),
-                RARITY_PEACEFUL);
+        engine.clearDiplomacy(pid);
+        record(year, EventType.PLAYER_COMMAND, "【" + player.getName() + "】回应【" + envoy.getName() + "】的外交（" + pending.actionLabel() + "）："
+                + (STANCE_WAR.equals(resolved) ? "开战" : STANCE_AGREE.equals(resolved) ? "同意" : "拒绝"), RARITY_PEACEFUL);
         return result;
     }
 
-    /** 同意对方的提议：按动作类型执行正面结果。 */
-    private String agreeDiplomacy(Civilization player, Civilization envoy,
-            EvolutionEngine.DiplomacyAction action, List<CombatEvent> combatEvents) {
+    private String agreeDiplomacy(Civilization p, Civilization e, EvolutionEngine.DiplomacyAction a, List<CombatEvent> combats) {
         int year = world.getYear();
-        String civName = envoy.getName();
-        String playerName = player.getName();
-        // 和平外交（结盟 / 送礼 / 联姻 / 通商 / 援助）让世界缓和一点；宣战档不算
-        if (engine != null && action != EvolutionEngine.DiplomacyAction.WAR) {
-            engine.addChaos(-3, action.getLabel());
-        }
-        switch (action) {
+        if (engine != null && a != EvolutionEngine.DiplomacyAction.WAR) engine.addChaos(-3, a.getLabel());
+        return switch (a) {
             case ALLIANCE -> {
-                player.formAlliance(envoy.getId());
-                envoy.formAlliance(player.getId());
-                rememberBothWays(player, envoy, year, "结盟",
-                        "我们与" + civName + "结盟", "我们与" + playerName + "结盟", 1.0, 30);
-                return "你接受了" + civName + "的结盟请求，双方缔结同盟并共享视野（关系 +30）。";
+                p.formAlliance(e.getId()); e.formAlliance(p.getId());
+                rememberBothWays(p, e, year, "结盟", "我们与" + e.getName() + "结盟", "我们与" + p.getName() + "结盟", 1.0, 30);
+                yield "你接受了" + e.getName() + "的结盟请求，双方缔结同盟并共享视野（关系 +30）。";
             }
             case MARRIAGE -> {
-                rememberBothWays(player, envoy, year, "联姻",
-                        "我们与" + civName + "联姻", "我们与" + playerName + "联姻", 1.0, 30);
-                return "你与" + civName + "结为姻亲，双方关系 +30。";
+                rememberBothWays(p, e, year, "联姻", "我们与" + e.getName() + "联姻", "我们与" + p.getName() + "联姻", 1.0, 30);
+                yield "你与" + e.getName() + "结为姻亲，双方关系 +30。";
             }
             case GIFT -> {
-                rememberBothWays(player, envoy, year, "受礼",
-                        "我们收下了" + civName + "的礼物", "我们向" + playerName + "送了礼", 0.5, 20);
-                return "你收下了" + civName + "送来的礼物，双方关系 +20。";
+                rememberBothWays(p, e, year, "受礼", "我们收下了" + e.getName() + "的礼物", "我们向" + p.getName() + "送了礼", 0.5, 20);
+                yield "你收下了" + e.getName() + "送来的礼物，双方关系 +20。";
             }
             case TRADE -> {
-                // 同意通商 → 双方资源 +5%
-                bumpResource(player, DIPLOMACY_TRADE_RESOURCE_GAIN);
-                bumpResource(envoy, DIPLOMACY_TRADE_RESOURCE_GAIN);
-                rememberBothWays(player, envoy, year, "通商",
-                        "我们与" + civName + "通商", "我们与" + playerName + "通商", 0.5, 5);
-                return "你与" + civName + "开通商路，双方资源各 +5%。";
+                p.setResource(p.getResource() + DIP_TRADE_GAIN); e.setResource(e.getResource() + DIP_TRADE_GAIN);
+                rememberBothWays(p, e, year, "通商", "我们与" + e.getName() + "通商", "我们与" + p.getName() + "通商", 0.5, 5);
+                yield "你与" + e.getName() + "开通商路，双方资源各 +5%。";
             }
             case AID -> {
-                // 援助对方：付出世界资源，换来关系
-                if (engine != null) {
-                    engine.restoreState(engine.getFood(),
-                            Math.max(0, engine.getResources() * DIPLOMACY_AID_RESOURCE_COST),
-                            engine.currentEraIndex());
-                }
-                rememberBothWays(player, envoy, year, "援助",
-                        "我们援助了" + civName, "我们得到了" + playerName + "的援助", 1.0, 15);
-                return "你向" + civName + "伸出援手，双方关系 +15（世界资源 -5%）。";
+                if (engine != null) engine.restoreState(engine.getFood(), Math.max(0, engine.getResources() * DIP_AID_COST), engine.currentEraIndex());
+                rememberBothWays(p, e, year, "援助", "我们援助了" + e.getName(), "我们得到了" + p.getName() + "的援助", 1.0, 15);
+                yield "你向" + e.getName() + "伸出援手，双方关系 +15（世界资源 -5%）。";
             }
-            case REQUEST, PROBE, THREATEN, ULTIMATUM ->
-                    // 让步：满足对方的试探 / 威胁 / 最后通牒，关系略回暖，但本质是被拿捏
-                    rememberBothWays(player, envoy, year, "让步",
-                            "我们对" + civName + "作出让步", "我们对" + playerName + "施压得逞", 0.5, 10);
+            case REQUEST, PROBE, THREATEN, ULTIMATUM -> {
+                rememberBothWays(p, e, year, "让步", "我们对" + e.getName() + "作出让步", "我们对" + p.getName() + "施压得逞", 0.5, 10);
+                yield "你满足了" + e.getName() + "的要求，双方关系 +10。";
+            }
             case WAR -> {
-                // 对方已宣战，玩家选择迎战
-                player.breakAlliance(envoy.getId());
-                envoy.breakAlliance(player.getId());
-                return "你选择迎战。" + doAttack(player, List.of(envoy.getId()), combatEvents);
+                p.breakAlliance(e.getId()); e.breakAlliance(p.getId());
+                yield "你选择迎战。" + doAttack(p, List.of(e.getId()), combats);
             }
-            default -> {
-                return "你同意了" + civName + "的提议。";
-            }
-        }
-        return "你满足了" + civName + "的要求，双方关系 +10。";
-    }
-
-    /** 拒绝对方的提议：按动作类型扣关系（给好处类的只扣 5，其余扣 10）。 */
-    private String rejectDiplomacy(Civilization player, Civilization envoy,
-            EvolutionEngine.DiplomacyAction action) {
-        int year = world.getYear();
-        String civName = envoy.getName();
-        int penalty = switch (action) {
-            case TRADE, GIFT, AID -> DIPLOMACY_MILD_REJECT;
-            default -> DIPLOMACY_HARSH_REJECT;
         };
-        rememberBothWays(player, envoy, year, "拒绝",
-                "我们拒绝了" + civName, civName + "被" + player.getName() + "拒绝", -1.0, penalty);
-        return "你拒绝了" + civName + "，双方关系 " + penalty + "。";
     }
 
-    /**
-     * 双方同时记一笔同类记忆，并各自把对对方的关系调整 {@code relationDelta}。
-     *
-     * <p>注意 {@link Civilization#remember} 本身会按 {@code sentiment × 10} 顺手改关系，
-     * 这里把这部分算进总量，差多少再补 {@code adjustRelation}，保证关系总变化正好等于 relationDelta。
-     */
-    private void rememberBothWays(Civilization player, Civilization other, int year, String type,
-            String playerDesc, String otherDesc, double sentiment, int relationDelta) {
-        exchangeMemory(player, other, year, type, playerDesc, sentiment, relationDelta);
-        exchangeMemory(other, player, year, type, otherDesc, sentiment, relationDelta);
+    @PostMapping("/chat/send")
+    public ChatSendResult sendChat(@RequestBody(required = false) ChatSendRequest req) {
+        if (chatRoomService == null) return new ChatSendResult(false, null, "聊天服务未启用");
+        if (req == null || req.text() == null || req.text().isBlank()) return new ChatSendResult(false, null, "消息内容不能为空");
+        String sid = req.sessionId();
+        Player sender = (sid != null && !sid.isBlank() && playerService != null) ? playerService.get(sid) : null;
+        int fromCivId = stateLock.withReadLock(() -> { Civilization c = playerCivilization(sid); return c == null ? 0 : (int) c.getId(); });
+        String fromName = sender != null ? sender.getName() : (fromCivId > 0 ? "文明-" + fromCivId : "匿名");
+        ChatRoomService.ChatMessage msg = chatRoomService.send(sid, fromName, fromCivId, req.channel(), req.toCivId(), req.text());
+        if (msg == null) return new ChatSendResult(false, null, "发送失败（内容为空或私聊目标无效）");
+        if (broadcaster != null) {
+            broadcaster.broadcastChat(msg, v -> ChatRoomService.isVisibleTo(msg, v, stateLock.withReadLock(() -> alliedCivIdsOf(v))));
+        }
+        return new ChatSendResult(true, msg, null);
     }
 
-    /** 记一笔记忆并让 actor 对 target 的关系恰好变化 totalDelta。 */
-    private void exchangeMemory(Civilization actor, Civilization target, int year, String type,
-            String description, double sentiment, int totalDelta) {
-        double clamped = Math.max(-1.0, Math.min(1.0, sentiment));
-        int fromMemory = (int) Math.round(clamped * 10);
-        actor.remember(new Memory(year, type, (int) target.getId(), description, clamped));
-        int rest = totalDelta - fromMemory;
-        if (rest != 0) {
-            actor.adjustRelation(target.getId(), rest);
-        }
+    @GetMapping("/chat/messages")
+    public List<ChatRoomService.ChatMessage> listChatMessages(@RequestParam(required = false) String sessionId,
+            @RequestParam(required = false) Long afterId, @RequestParam(required = false) Integer limit) {
+        if (chatRoomService == null) return List.of();
+        int safeLimit = (limit == null || limit <= 0) ? ChatRoomService.DEFAULT_HISTORY_LIMIT : limit;
+        return stateLock.withReadLock(() -> {
+            Civilization v = playerCivilization(sessionId);
+            int vid = v == null ? 0 : (int) v.getId();
+            return chatRoomService.listVisible(vid, alliedCivIdsOf(vid), afterId, safeLimit);
+        });
     }
 
-    /** 把文明的「资源」柱 +delta（四柱 0~100，setter 自带夹取）。 */
-    private static void bumpResource(Civilization civilization, int delta) {
-        civilization.setResource(civilization.getResource() + delta);
+    // ==================== 辅助方法 ====================
+
+    private void rememberBothWays(Civilization a, Civilization b, int year, String type, String ad, String bd, double s, int totalDelta) {
+        exchangeMemory(a, b, year, type, ad, s, totalDelta);
+        exchangeMemory(b, a, year, type, bd, s, totalDelta);
     }
 
-    /** 还原挂起外交的动作枚举；认不出时退回「提要求」。 */
-    private static EvolutionEngine.DiplomacyAction parseDiplomacyAction(String name) {
-        if (name == null) {
-            return EvolutionEngine.DiplomacyAction.REQUEST;
-        }
-        try {
-            return EvolutionEngine.DiplomacyAction.valueOf(name.trim());
-        } catch (IllegalArgumentException e) {
-            return EvolutionEngine.DiplomacyAction.REQUEST;
-        }
+    private void exchangeMemory(Civilization actor, Civilization target, int year, String type, String desc, double s, int totalDelta) {
+        double c = Math.max(-1.0, Math.min(1.0, s));
+        actor.remember(new Memory(year, type, (int) target.getId(), desc, c));
+        int rest = totalDelta - (int) Math.round(c * 10);
+        if (rest != 0) actor.adjustRelation(target.getId(), rest);
     }
 
-    /**
-     * 归一化玩家态度：优先用 AI 给的 stance（agree / reject / war），
-     * 认不出时按原话关键词兜底（开战 &gt; 拒绝 &gt; 同意，先判「不」避免「不同意」被当成同意）。
-     */
-    private static String normalizeStance(String stance, String text) {
-        String s = stance == null ? "" : stance.trim().toLowerCase();
-        if (STANCE_AGREE.equals(s) || STANCE_REJECT.equals(s) || STANCE_WAR.equals(s)) {
-            return s;
+    private Set<Integer> alliedCivIdsOf(int viewerCivId) {
+        Civilization v = viewerCivId <= 0 ? null : world.findCivilization(viewerCivId);
+        if (v == null) return Set.of();
+        Set<Integer> res = new LinkedHashSet<>();
+        for (Civilization o : world.getCivilizations()) {
+            if (o.getId() != viewerCivId && o.getPopulation() > 0 && v.isAlliedWith(o.getId()) && o.isAlliedWith(viewerCivId)) res.add((int) o.getId());
         }
-        String t = text == null ? "" : text.trim();
-        if (t.contains("开战") || t.contains("宣战") || t.contains("进攻") || t.contains("出兵")) {
-            return STANCE_WAR;
-        }
-        if (t.contains("拒绝") || t.contains("不") || t.contains("否")) {
-            return STANCE_REJECT;
-        }
-        if (t.contains("同意") || t.contains("接受") || t.contains("答应")
-                || t.contains("可以") || t.contains("好")) {
-            return STANCE_AGREE;
-        }
-        // 兜底：没听清就当拒绝（不开打、也不白送好处）
-        return STANCE_REJECT;
+        return res;
     }
 
-    /**
-     * 待回应外交的对外视图。
-     *
-     * @param pending 是否有待回应外交
-     * @param prompt  提示条正文（如「文明-3请求结盟」）
-     */
-    public record DiplomacyState(boolean pending, long civId, String civName, String action,
-            String actionLabel, String prompt, int year, int remainingCount) {
-
-        static DiplomacyState none() {
-            return new DiplomacyState(false, 0, null, null, null, null, 0, 0);
-        }
+    private Civilization playerCivilization(String sessionId) {
+        int cid = playerService != null ? playerService.resolveCivId(sessionId) : (int) PLAYER_CIV_ID;
+        Civilization c = cid > 0 ? world.findCivilization(cid) : null;
+        return (c != null && c.getPopulation() > 0) ? c : null;
     }
 
-    /** 目标区域是否与玩家现有领土接壤。 */
-    private boolean bordersPlayerTerritory(Civilization player, Region target) {
-        for (Integer ownedId : player.getTerritory()) {
-            if (target.getNeighbors().contains(ownedId)) {
-                return true;
+    private Region findRegionByName(String name) {
+        if (name == null || name.isBlank()) return null;
+        String w = name.trim();
+        for (Region r : world.getRegionMap().all()) if (r.getName().equals(w)) return r;
+        for (Region r : world.getRegionMap().all()) if (r.getName().contains(w) || w.contains(r.getName())) return r;
+        return null;
+    }
+
+    private List<Long> expandScope(String scope, String target, Civilization player) {
+        long pid = player.getId();
+        List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != pid).toList();
+        return switch (scope.toUpperCase()) {
+            case "ALL" -> others.stream().map(Civilization::getId).toList();
+            case "STRONGEST" -> others.stream().max(Comparator.comparingLong(Civilization::getPopulation)).map(c -> List.of(c.getId())).orElse(List.of());
+            case "WEAKEST" -> others.stream().min(Comparator.comparingLong(Civilization::getPopulation)).map(c -> List.of(c.getId())).orElse(List.of());
+            case "NEIGHBOR" -> others.stream().filter(c -> isNearNeighbor(player, c)).map(Civilization::getId).toList();
+            case "ONE" -> resolveOneTarget(target, pid, others);
+            default -> List.of();
+        };
+    }
+
+    private boolean isNearNeighbor(Civilization player, Civilization other) {
+        if (world.borderRegionBetween(player, other) != null) return true;
+        for (Integer rid : other.getTerritory()) {
+            Region own = world.getRegionMap().get(rid);
+            if (own == null) continue;
+            for (Integer gapId : own.getNeighbors()) {
+                Region gap = world.getRegionMap().get(gapId);
+                if (gap != null && gap.isUnowned() && world.borders(player, gap)) return true;
             }
         }
         return false;
     }
 
-    /**
-     * 解析「本次指令的玩家文明」。
-     *
-     * <p>带 sessionId：按它找到玩家，取其当前控制的文明（玩家不存在 / 该文明尚未诞生 / 已灭亡时返回 null）。
-     * 没带 sessionId 或找不到该玩家：退回文明 id=1，兼容旧调用。
-     */
-    private Civilization playerCivilization(String sessionId) {
-        if (playerService != null) {
-            int civId = playerService.resolveCivId(sessionId);
-            return civId > 0 ? aliveOrNull(findCivilization(civId)) : null;
-        }
-        return aliveOrNull(findCivilization(PLAYER_CIV_ID));
+    private List<Long> resolveOneTarget(String target, long pid, List<Civilization> others) {
+        if (target == null || target.isBlank()) return List.of();
+        String w = target.trim();
+        for (Civilization c : others) if (c.getName().equals(w)) return List.of(c.getId());
+        for (Civilization c : others) if (c.getName().contains(w) || w.contains(c.getName())) return List.of(c.getId());
+        Region r = findRegionByName(w);
+        if (r != null && !r.isUnowned() && r.getOwnerCivId() != pid) return List.of((long) r.getOwnerCivId());
+        return List.of();
     }
 
-    /** 文明存在且人口 &gt; 0 才算「活着的玩家文明」。 */
-    private static Civilization aliveOrNull(Civilization civilization) {
-        return civilization != null && civilization.getPopulation() > 0 ? civilization : null;
-    }
-
-    private Civilization findCivilization(long id) {
-        for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getId() == id) {
-                return civilization;
-            }
-        }
-        return null;
-    }
-
-    /** 按名字找区域，先精确匹配再包含匹配。 */
-    private Region findRegionByName(String name) {
-        String wanted = name.trim();
-        for (Region region : world.getRegionMap().all()) {
-            if (region.getName().equals(wanted)) {
-                return region;
-            }
-        }
-        for (Region region : world.getRegionMap().all()) {
-            if (region.getName().contains(wanted) || wanted.contains(region.getName())) {
-                return region;
-            }
-        }
-        return null;
-    }
-
-    /** 「解析失败」提示里回显 AI 原文的长度上限。 */
-    private static final int AI_REPLY_PREVIEW_CHARS = 200;
-
-    /**
-     * 截取 AI 原始回复的前 {@link #AI_REPLY_PREVIEW_CHARS} 个字，供「解析失败」时回显。
-     * 顺手把换行/连续空白压成单个空格，免得撑破前端那一行提示。
-     */
-    private static String previewAiReply(String reply) {
-        if (reply == null) {
-            return "(空)";
-        }
-        String flat = reply.replaceAll("\\s+", " ").trim();
-        return flat.length() <= AI_REPLY_PREVIEW_CHARS
-                ? flat
-                : flat.substring(0, AI_REPLY_PREVIEW_CHARS) + "…";
-    }
-
-    /** 容忍模型带 markdown 代码块或前后说明文字：复用 {@link AiNarrator#extractJson(String)} 提取 JSON。 */
-    private JsonNode parseJson(String reply) throws Exception {
-        log.debug("AI raw reply: {}", reply);
-        String json = AiNarrator.extractJson(reply);
-        if (json == null) {
-            throw new IllegalArgumentException("没有找到 JSON 对象");
-        }
-        return objectMapper.readTree(json);
-    }
-
-    /** 静态系统指令（与动态世界状态分离，便于供应商 Prompt Cache 命中）。 */
-    private static final String COMMAND_SYSTEM_PROMPT = """
-            你是星球演化模拟器的指令翻译器。把玩家一句话翻译成单个 JSON 对象，只输出 JSON，不要解释或代码块。
-            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
-            规则：
-            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(世界科技>=7000)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/free(其他一切默认动作，绝不输出unknown)。
-            2. scope: ALL/STRONGEST/WEAKEST/NEIGHBOR/SELF/ONE/UNKNOWN；禁止输出文明id列表；仅 scope=ONE 时填 target。
-            3. research 必须带具体中文科技名（优先使用「可研究」列表），只说「研究」没带名字归为 list_research。
-            4. diplomacy 的 stance 仅填 agree/reject/war。
-            5. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
-            6. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
-            7. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
-            """;
-
-    /** 动态用户消息：压缩后的当前世界与玩家状态快照。 */
     private String buildUserStatePrompt(String text, Civilization player) {
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("年份=").append(world.getYear())
-                .append(" | 世界科技=").append(worldTech())
-                .append(" | 存活他国=").append(aliveCivCountExcludingPlayer(player))
-                .append(" | 世界人口=").append(totalPopulation()).append('\n');
-        prompt.append("玩家: id=").append(player.getId())
-                .append(", 名=").append(player.getName())
-                .append(", 人口=").append(player.getPopulation())
-                .append(", 科技=").append(player.getTechLevel())
-                .append(", 四柱=").append(player.getScience()).append('/')
-                .append(player.getWelfare()).append('/')
-                .append(player.getResource()).append('/')
-                .append(player.getMilitary()).append('\n');
-        prompt.append("领土: ").append(describeRegions(player.getTerritory())).append('\n');
-        prompt.append("可扩张: ").append(describeExpandable(player)).append('\n');
-        prompt.append("已解锁科技: ").append(player.getUnlockedTechs().size())
-                .append(player.getUnlockedTechs().isEmpty() ? "" : describeUnlockedTechs(player)).append('\n');
-        prompt.append("资源点: ").append(TechTree.costText(player.pointMap())).append('\n');
-        prompt.append("可研究: ").append(describeAvailableResearch(player)).append('\n');
+        StringBuilder sb = new StringBuilder();
+        long aliveOthers = world.getCivilizations().stream().filter(c -> c.getId() != player.getId() && c.getPopulation() > 0).count();
+        sb.append("年份=").append(world.getYear()).append(" | 世界科技=").append(world.totalTech())
+                .append(" | 存活他国=").append(aliveOthers).append(" | 世界人口=").append(world.totalPopulation()).append('\n');
+        sb.append("玩家: id=").append(player.getId()).append(", 名=").append(player.getName())
+                .append(", 人口=").append(player.getPopulation()).append(", 科技=").append(player.getTechLevel())
+                .append(", 四柱=").append(player.getScience()).append('/').append(player.getWelfare())
+                .append('/').append(player.getResource()).append('/').append(player.getMilitary()).append('\n');
+        sb.append("领土: ").append(joinRegionNames(player.getTerritory())).append('\n');
+        sb.append("可扩张: ").append(world.getRegionMap().all().stream()
+                .filter(r -> r.isUnowned() && world.borders(player, r)).map(Region::getName)
+                .reduce((a, b) -> a + " " + b).orElse("（无）")).append('\n');
+        sb.append("已解锁科技: ").append(player.getUnlockedTechs().size()).append(unlockedTechNames(player)).append('\n');
+        sb.append("资源点: ").append(TechTree.costText(player.pointMap())).append('\n');
+        sb.append("可研究: ").append(availableTechNames(player)).append('\n');
         if (engine != null) {
-            EvolutionEngine.PendingDiplomacy pending = engine.getPendingDiplomacy((int) player.getId());
-            if (pending != null) {
-                prompt.append("待回应外交: ").append(pending.civName())
-                        .append("(id=").append(pending.civId()).append(") ")
-                        .append(pending.actionLabel()).append(" — ").append(pending.message()).append('\n');
-            }
+            EvolutionEngine.PendingDiplomacy p = engine.getPendingDiplomacy((int) player.getId());
+            if (p != null) sb.append("待回应外交: ").append(p.civName()).append("(id=").append(p.civId()).append(") ")
+                    .append(p.actionLabel()).append(" — ").append(p.message()).append('\n');
         }
-        prompt.append("存活文明:\n").append(describeCivs(player));
-        prompt.append("最近事件:\n").append(describeRecentEvents());
-        prompt.append("\n玩家指令: ").append(text);
-        return prompt.toString();
+        sb.append("存活文明:\n");
+        for (Civilization c : world.aliveCivilizations()) {
+            String rel = c.getId() == player.getId() ? "自己" : world.borderRegionBetween(player, c) != null ? "接壤" : "不接壤";
+            sb.append("  id=").append(c.getId()).append(",名=").append(c.getName()).append(",人=").append(c.getPopulation())
+                    .append(",科=").append(c.getTechLevel()).append(",地=").append(c.getTerritory().size()).append(",").append(rel).append('\n');
+        }
+        sb.append("最近事件:\n");
+        List<GameEvent> evs = worldMapper.selectEvents();
+        if (evs == null || evs.isEmpty()) sb.append("  （无）\n");
+        else for (int i = evs.size() - 1; i >= Math.max(0, evs.size() - PROMPT_EVENT_LIMIT); i--) {
+            GameEvent e = evs.get(i);
+            sb.append("  [").append(e.year()).append("] ").append(e.type().getLabel()).append(": ").append(e.description()).append('\n');
+        }
+        return sb.append("\n玩家指令: ").append(text).toString();
     }
 
-    private String describeRegions(List<Integer> regionIds) {
-        if (regionIds.isEmpty()) {
-            return "（无）";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Integer id : regionIds) {
-            Region region = world.getRegionMap().get(id);
-            if (region != null) {
-                sb.append(region.getName()).append(' ');
-            }
-        }
-        return sb.toString().trim();
+    private String joinRegionNames(List<Integer> ids) {
+        if (ids.isEmpty()) return "（无）";
+        List<String> names = new ArrayList<>();
+        for (Integer id : ids) { Region r = world.getRegionMap().get(id); if (r != null) names.add(r.getName()); }
+        return String.join(" ", names);
     }
 
-    private String describeExpandable(Civilization player) {
-        StringBuilder sb = new StringBuilder();
-        for (Region region : world.getRegionMap().all()) {
-            if (region.isUnowned() && bordersPlayerTerritory(player, region)) {
-                sb.append(region.getName()).append(' ');
-            }
-        }
-        return sb.length() == 0 ? "（无）" : sb.toString().trim();
+    private String unlockedTechNames(Civilization p) {
+        if (p.getUnlockedTechs().isEmpty()) return "";
+        List<String> names = new ArrayList<>();
+        for (String id : p.getUnlockedTechs()) { TechNode n = TechTree.getById(id); if (n != null) names.add(n.name()); }
+        return "（" + String.join("、", names) + "）";
     }
 
-    /** 玩家已解锁的科技名（按解锁顺序），给模型当上下文用。 */
-    private String describeUnlockedTechs(Civilization player) {
-        StringBuilder sb = new StringBuilder("（");
-        boolean first = true;
-        for (String techId : player.getUnlockedTechs()) {
-            TechNode node = TechTree.getById(techId);
-            if (node == null) {
-                continue;
-            }
-            if (!first) {
-                sb.append('、');
-            }
-            sb.append(node.name());
-            first = false;
-        }
-        return sb.append('）').toString();
-    }
-
-    /** 当前可研究的科技名清单（按分支分组），research 的 target 只能从这里取。 */
-    private String describeAvailableResearch(Civilization player) {
-        List<TechNode> available = TechTree.getAvailable(player);
-        if (available.isEmpty()) {
-            return "（无，科技树已全部解锁）";
-        }
+    private String availableTechNames(Civilization p) {
+        List<TechNode> avail = TechTree.getAvailable(p);
+        if (avail.isEmpty()) return "（无，已全部解锁）";
         List<String> parts = new ArrayList<>();
-        for (String branch : TechTree.branches()) {
-            List<String> names = new ArrayList<>();
-            for (TechNode node : available) {
-                if (node.branch().equals(branch)) {
-                    names.add(node.name());
-                }
-            }
-            if (!names.isEmpty()) {
-                parts.add(TechTree.branchLabel(branch) + "：" + String.join("、", names));
-            }
+        for (String b : TechTree.branches()) {
+            List<String> ns = avail.stream().filter(n -> n.branch().equals(b)).map(TechNode::name).toList();
+            if (!ns.isEmpty()) parts.add(TechTree.branchLabel(b) + "：" + String.join("、", ns));
         }
         return String.join("；", parts);
     }
 
-    /** 世界总科技：各文明科技之和，口径与 EvolutionEngine.totalTech() 一致。 */
-    private int worldTech() {
-        return world.getCivilizations().stream().mapToInt(Civilization::getTechLevel).sum();
+    private static EvolutionEngine.DiplomacyAction parseDiplomacyAction(String name) {
+        if (name == null) return EvolutionEngine.DiplomacyAction.REQUEST;
+        try { return EvolutionEngine.DiplomacyAction.valueOf(name.trim()); }
+        catch (IllegalArgumentException e) { return EvolutionEngine.DiplomacyAction.REQUEST; }
     }
 
-    /** 存活文明总数（不含玩家，只算人口 > 0 的）。 */
-    private int aliveCivCountExcludingPlayer(Civilization player) {
-        int count = 0;
-        for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getId() != player.getId() && civilization.getPopulation() > 0) {
-                count++;
-            }
-        }
-        return count;
+    private static String normalizeStance(String stance, String text) {
+        String s = stance == null ? "" : stance.trim().toLowerCase();
+        if (STANCE_AGREE.equals(s) || STANCE_REJECT.equals(s) || STANCE_WAR.equals(s)) return s;
+        String t = text == null ? "" : text.trim();
+        if (t.contains("开战") || t.contains("宣战") || t.contains("进攻") || t.contains("出兵")) return STANCE_WAR;
+        if (t.contains("拒绝") || t.contains("不") || t.contains("否")) return STANCE_REJECT;
+        if (t.contains("同意") || t.contains("接受") || t.contains("答应") || t.contains("可以") || t.contains("好")) return STANCE_AGREE;
+        return STANCE_REJECT;
     }
 
-    /** 世界总人口（含玩家，只算存活文明）。 */
-    private long totalPopulation() {
-        long total = 0;
-        for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getPopulation() > 0) {
-                total += civilization.getPopulation();
-            }
-        }
-        return total;
+    private static String previewAiReply(String reply) {
+        String flat = reply.replaceAll("\\s+", " ").trim();
+        return flat.length() <= AI_REPLY_PREVIEW_CHARS ? flat : flat.substring(0, AI_REPLY_PREVIEW_CHARS) + "…";
     }
 
-    /** 存活文明清单：id / 名称 / 人口 / 科技 / 占地块数 / 与玩家关系。 */
-    private String describeCivs(Civilization player) {
-        StringBuilder sb = new StringBuilder();
-        for (Civilization civilization : world.getCivilizations()) {
-            if (civilization.getPopulation() <= 0) {
-                continue;
-            }
-            sb.append("  id=").append(civilization.getId())
-                    .append("，名称=").append(civilization.getName())
-                    .append("，人口=").append(civilization.getPopulation())
-                    .append("，科技=").append(civilization.getTechLevel())
-                    .append("，占地=").append(civilization.getTerritory().size()).append("块")
-                    .append("，与玩家关系=").append(relationOf(player, civilization))
-                    .append('\n');
-        }
-        return sb.toString();
+    private static long parseLong(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) return 0L;
+        if (node.isNumber()) return Math.round(node.asDouble());
+        try { return Math.round(Double.parseDouble(node.asText("").trim().replace("+", "").replace(",", ""))); }
+        catch (NumberFormatException e) { return 0L; }
     }
 
-    /** 最近若干条历史事件，最新在前，供模型判断"最近的敌人""打过我的"。 */
-    private String describeRecentEvents() {
-        List<GameEvent> events = worldMapper.selectEvents();
-        if (events == null || events.isEmpty()) {
-            return "  （无）\n";
-        }
-        int from = Math.max(0, events.size() - PROMPT_EVENT_LIMIT);
-        StringBuilder sb = new StringBuilder();
-        for (int i = events.size() - 1; i >= from; i--) {
-            GameEvent event = events.get(i);
-            sb.append("  [").append(event.year()).append("年] ")
-                    .append(event.type().getLabel()).append('：')
-                    .append(event.description()).append('\n');
-        }
-        return sb.toString();
+    private static long clamp(long v, long limit) { return Math.max(-limit, Math.min(limit, v)); }
+
+    private void record(int year, EventType type, String desc, int rarity) {
+        if (worldMapper != null) worldMapper.insertEvent(new GameEvent(year, type, desc, rarity));
     }
 
-    /** 解析 scope 字段，默认 "UNKNOWN"，转大写。 */
-    private String parseScope(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return "UNKNOWN";
-        }
-        String scope = node.asText().trim().toUpperCase();
-        return scope.isEmpty() ? "UNKNOWN" : scope;
+    private GameEvent recordAndReturn(int year, EventType type, String desc, int rarity) {
+        GameEvent ev = new GameEvent(year, type, desc, rarity);
+        if (worldMapper instanceof WorldMapperImpl impl) return impl.insertAndReturn(ev);
+        if (worldMapper != null) worldMapper.insertEvent(ev);
+        return ev;
     }
 
-    /** 按 scope 和 target 展开为文明 id 列表。 */
-    private List<Long> expandScope(String scope, String target, Civilization player) {
-        scope = scope.toUpperCase();
-        long playerId = player.getId();
+    // ==================== DTO ====================
 
-        switch (scope) {
-            case "ALL":
-                // 除玩家外所有存活文明 id
-                List<Long> allIds = new ArrayList<>();
-                for (Civilization civ : world.getCivilizations()) {
-                    if (civ.getId() != playerId && civ.getPopulation() > 0) {
-                        allIds.add(civ.getId());
-                    }
-                }
-                return allIds;
-
-            case "STRONGEST":
-                // 人口最多的一个（不含玩家）
-                Long strongest = null;
-                long strongestPop = -1;
-                for (Civilization civ : world.getCivilizations()) {
-                    if (civ.getId() == playerId || civ.getPopulation() <= 0) continue;
-                    if (civ.getPopulation() > strongestPop) {
-                        strongestPop = civ.getPopulation();
-                        strongest = civ.getId();
-                    }
-                }
-                return strongest != null ? List.of(strongest) : List.of();
-
-            case "WEAKEST":
-                // 人口最少的一个（不含玩家）
-                Long weakest = null;
-                long weakestPop = Long.MAX_VALUE;
-                for (Civilization civ : world.getCivilizations()) {
-                    if (civ.getId() == playerId || civ.getPopulation() <= 0) continue;
-                    if (civ.getPopulation() < weakestPop) {
-                        weakestPop = civ.getPopulation();
-                        weakest = civ.getId();
-                    }
-                }
-                return weakest != null ? List.of(weakest) : List.of();
-
-            case "NEIGHBOR":
-                // 邻居 = 领土直接接壤，或中间只隔 1 块无主区域。
-                // 原来只看玩家「第一块」区域的邻居表，玩家其他领土旁边的文明全被漏掉，
-                // 于是「打邻国」明明识别对了却返回空列表、报「没听清要打谁」。
-                List<Long> neighborIds = new ArrayList<>();
-                for (Civilization civ : world.getCivilizations()) {
-                    if (civ.getId() == playerId || civ.getPopulation() <= 0) {
-                        continue;
-                    }
-                    // a. 直接接壤：沿用 borderRegionOf（它覆盖玩家的全部领土）
-                    boolean neighbor = borderRegionOf(player, civ) != null;
-                    if (!neighbor) {
-                        // b. 隔一块：该文明的某块领土旁边，有一块「无主区域」与玩家领土接壤
-                        for (Integer rid : civ.getTerritory()) {
-                            Region own = world.getRegionMap().get(rid);
-                            if (own == null) {
-                                continue;
-                            }
-                            for (Integer gapId : own.getNeighbors()) {
-                                Region gap = world.getRegionMap().get(gapId);
-                                if (gap != null && gap.isUnowned() && bordersPlayerTerritory(player, gap)) {
-                                    neighbor = true;
-                                    break;
-                                }
-                            }
-                            if (neighbor) {
-                                break;
-                            }
-                        }
-                    }
-                    if (neighbor) {
-                        neighborIds.add(civ.getId());
-                    }
-                }
-                return neighborIds;
-
-            case "ONE":
-                // 按 target 找文明：先按文明名，找不到再按区域名反查归属文明
-                // （玩家习惯说「进攻南亚」「打欧洲」，而不是先查那里归谁）
-                if (target != null && !target.trim().isEmpty()) {
-                    Long found = findCivilizationByName(target.trim(), playerId);
-                    if (found != null) return List.of(found);
-
-                    Region region = findRegionByName(target.trim());
-                    if (region != null && !region.isUnowned()) {
-                        Civilization owner = findCivilization(region.getOwnerCivId());
-                        // 归属者是玩家自己时不返回：既不能打自己，更不能核自己
-                        if (owner != null && owner.getId() != playerId) {
-                            return List.of(owner.getId());
-                        }
-                    }
-                    // 区域无主、或它属于玩家自己，都当作没有可打的文明，交给调用方出提示
-                }
-                // target 为空或没匹配到，返回空列表，让调用方决定如何提示
-                return List.of();
-
-            default:
-                // UNKNOWN 或其他：返回空列表
-                return List.of();
-        }
+    public record ChaosState(int chaosLevel) {}
+    public record DiplomacyProposeRequest(String sessionId, Integer targetCivId, String action) {}
+    public record DiplomacyProposeResult(boolean ok, String message) {}
+    public record DiplomacyRespondRequest(String sessionId, Boolean accept) {}
+    public record DiplomacyRespondResult(boolean ok, String message, int remainingCount) {}
+    public record DiplomacyState(boolean pending, long civId, String civName, String action,
+            String actionLabel, String prompt, int year, int remainingCount) {
+        static DiplomacyState none() { return new DiplomacyState(false, 0, null, null, null, null, 0, 0); }
     }
-
-    /** 精确匹配优先，再包含匹配，跳过「当前玩家自己」和已灭亡文明。 */
-    private Long findCivilizationByName(String name, long playerCivId) {
-        String wanted = name.trim();
-        // 先精确匹配
-        for (Civilization civ : world.getCivilizations()) {
-            if (civ.getId() == playerCivId) continue;
-            if (civ.getPopulation() <= 0) continue;
-            if (civ.getName().equals(wanted)) {
-                return civ.getId();
-            }
-        }
-        // 再包含匹配
-        for (Civilization civ : world.getCivilizations()) {
-            if (civ.getId() == playerCivId) continue;
-            if (civ.getPopulation() <= 0) continue;
-            if (civ.getName().contains(wanted) || wanted.contains(civ.getName())) {
-                return civ.getId();
-            }
-        }
-        return null;
-    }
-
-    private void record(int year, EventType type, String description, int rarity) {
-        worldMapper.insertEvent(new GameEvent(year, type, description, rarity));
-    }
-
-    /** 请求体。sessionId 可选：带上就能按「该玩家当前控制的文明」执行指令，不带则退回文明 id=1。 */
-    public record CommandRequest(String text, String sessionId) {
-    }
-
-    /**
-     * 一条已解析的指令（AI 回复的落地形态）。解析在锁外完成、落地在锁内完成，
-     * 两者靠这个不可变载体传递，避免解析期间一直占着锁。
-     */
-    private record ParsedCommand(String action, String scope, String target, String replyText, String stance,
-            int[] pillarDelta, boolean freeFailed, String freeReason, String freeNarrative,
-            String freeEvent, long[] freeEffects, List<String> freeNewRegions) {
-    }
-
-    /**
-     * 一场具体战斗（供前端直接播动画，不必再靠对比区域归属变化去猜）。
-     *
-     * @param attackerCivId 进攻方文明 id（一般都是玩家 1）
-     * @param defenderCivId 防守方文明 id
-     * @param regionId      交战/易主的区域 id（0 表示该文明已无领土）
-     * @param type          类型：attack / nuke
-     */
-    public record CombatEvent(int attackerCivId, int defenderCivId, int regionId, String type) {
-    }
-
-    /** 响应体：成功给 result，失败给 error；combatEvents 是本次指令产生的战斗列表；chaosChange 是混乱度变化文本。 */
+    public record ChatSendRequest(String sessionId, String channel, Integer toCivId, String text) {}
+    public record ChatSendResult(boolean ok, ChatRoomService.ChatMessage message, String error) {}
+    public record CommandRequest(String text, String sessionId) {}
+    public record CombatEvent(int attackerCivId, int defenderCivId, int regionId, String type) {}
     public record CommandResult(String result, String error, List<CombatEvent> combatEvents, String chaosChange) {
-
-        /** 兼容原调用点的两参构造：没有战斗、没有混乱度变化。 */
-        public CommandResult(String result, String error) {
-            this(result, error, List.of(), null);
-        }
-
-        /** 兼容原调用点的三参构造：没有混乱度变化。 */
-        public CommandResult(String result, String error, List<CombatEvent> combatEvents) {
-            this(result, error, combatEvents, null);
-        }
+        public CommandResult(String result, String error) { this(result, error, List.of(), null); }
+        public CommandResult(String result, String error, List<CombatEvent> combatEvents) { this(result, error, combatEvents, null); }
     }
+    private record ParsedCommand(String action, String scope, String target, String replyText, String stance,
+            int[] pillarDelta, boolean freeFailed, String freeReason, String freeNarrative, String freeEvent,
+            long[] freeEffects, List<String> freeNewRegions) {}
 }

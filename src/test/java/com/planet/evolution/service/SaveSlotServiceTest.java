@@ -4,6 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -21,6 +26,7 @@ import com.planet.evolution.model.World;
 import com.planet.evolution.simulation.EarthLikeProfile;
 import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.TechTree;
+import com.planet.evolution.ws.WorldBroadcaster;
 
 class SaveSlotServiceTest {
 
@@ -43,7 +49,8 @@ class SaveSlotServiceTest {
         EvolutionEngine engine = new EvolutionEngine(world, new EarthLikeProfile(), 1L, lock);
         WorldMapperImpl mapper = new WorldMapperImpl();
         SaveService saveService = new SaveService(world, engine, mapper, new ObjectMapper(), lock);
-        SaveSlotService slotService = new SaveSlotService(dbFile, saveService, engine, mapper, null);
+        WorldBroadcaster broadcaster = mock(WorldBroadcaster.class);
+        SaveSlotService slotService = new SaveSlotService(dbFile, saveService, engine, mapper, broadcaster);
 
         // Create named slot 1
         SaveSlotService.CreateSlotResponse r1 = slotService.createSlot("初期开荒");
@@ -67,7 +74,7 @@ class SaveSlotServiceTest {
         assertEquals(r2.slot().id(), slots.get(0).id());
         assertEquals(r1.slot().id(), slots.get(1).id());
 
-        // Load slot 1 back -> verifies year, tech, exploration restored!
+        // Load slot 1 back -> verifies year, tech, exploration restored AND broadcaster notified after DB close!
         SaveSlotService.LoadSlotResponse loaded = slotService.loadSlot(r1.slot().id());
         assertTrue(loaded.ok());
         assertEquals(25, world.getYear());
@@ -76,6 +83,8 @@ class SaveSlotServiceTest {
         assertEquals(120, restored.getTechLevel());
         assertTrue(restored.hasUnlockedTech("basic_fire"));
         assertFalse(restored.hasExplored(26), "Region 26 was explored after slot 1 and must not remain");
+        verify(broadcaster).broadcastTick(anyInt(), any(), anyBoolean(), anyInt());
+        verify(broadcaster).broadcastEvents(any());
 
         // Missing slot error handling
         assertFalse(slotService.loadSlot(99999L).ok());

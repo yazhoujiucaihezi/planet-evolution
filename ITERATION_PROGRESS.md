@@ -15,6 +15,11 @@
   - `@working`: Civ VI `#saveSlotsModal` wired to `/api/saves` with `#openSaveSlots` & `#saveWorld`, `createElement`+`textContent` XSS-safe rendering, modal/WASD/`Y` guards (`node --check`, `check-dom-ids.js` 182/154 PASS).
   - `@check`: `VERDICT: PASS` (full E2E smoke test on `18089` PASS, 34/34 JUnit 5 PASS).
 
+- [x] **Camera Auto-Center & Backend Compression**:
+  - `@working`: `app.js` (+29/-0) auto-centers `#mainMap` once on player civilization's starting territory / centroid (`centerOnPlayerTerritory`), resets on `startNewGame`/`loadSaveSlot`/`switchToCiv`, leaves Turn Wheel speed pills and `resetMapView()` untouched (`node --check`, `check-dom-ids.js` 182/154 PASS).
+  - `@backend`: `src/main/java` compressed `11,589 → 8,299` lines (`-3,290`, `-28.4%`) across `EvolutionEngine` (`3,378→2,428`), `ChatController` (`2,059→949`), `WorldController` (`899→536`), `Civilization` (`882→308`), `SaveService` (`434→257`); fixed `SaveSlotService.loadSlot` closing SQLite `Connection` before snapshot import & broadcast, fixed `WorldController.setResearchMode`/`setAiLevel` multi-lock TOCTOU, deduplicated `World`/`TerrainCalculator`/`AiNarrator.extractJson`/`WorldStateLock` helpers (34/34 JUnit 5 PASS).
+  - `@check`: `VERDICT: PASS` (`18089` 8/8 APIs HTTP 200, 34/34 JUnit 5 PASS, `node --check` & `check-dom-ids.js` PASS).
+
 ## Iteration Log
 
 | Iter | Commit | Status | 5h Quota | Notes |
@@ -25,4 +30,5 @@
 | Sprint A | `f70744c` | done | 31% | Civ VI full HUD/tech tree + WASD panning + Phase 1A multi-civ isolation, 19/19 JUnit 5 PASS (`@check` PASS) |
 | Sprint B | `10a8398` | done | 22% | WebSocket `/ws/world`, bounded events/index, TTL/reconnect, PvP diplomacy/chat, `--civ-muted` & `50x` fix, 25/25 JUnit 5 PASS (`@check` PASS) |
 | Sprint C | `ff0b1dd` | done | 18% | Multi-provider AI, Fast/Smart routing, timeouts/retries, dual pools, local fast-path, `#aiSettingsModal`, 33/33 JUnit 5 PASS (`@check` PASS) |
-| Sprint D | pending | done | 96% | SQLite multi-slot saves, `TerrainCalculator`, portable `run.ps1`/`start.bat`, multiplayer fast-path guard, `#saveSlotsModal`, 34/34 JUnit 5 PASS (`@check` PASS) |
+| Sprint D | `65589ba` | done | 96% | SQLite multi-slot saves, `TerrainCalculator`, portable `run.ps1`/`start.bat`, multiplayer fast-path guard, `#saveSlotsModal`, 34/34 JUnit 5 PASS (`@check` PASS) |
+| Sprint E (Auto-Center + Backend Compress) | pending | done | 98% | Player territory camera auto-center + `src/main/java` `-3,290` lines (`-28.4%`), `SaveSlotService` conn-close & `WorldController` lock fixes, 34/34 JUnit 5 PASS (`@check` PASS) |

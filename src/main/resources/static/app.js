@@ -237,6 +237,7 @@ async function loadSaveSlot(slot) {
     const res = await post(`/api/saves/${encodeURIComponent(slot.id)}/load`, {});
     if (res && res.ok) {
       closeSaveSlotsModal();
+      hasAutoCenteredOnPlayer = false;
       showNotice(res.message || `已读取存档「${label}」`, 3500);
       await Promise.all([refresh(), refreshTechRingSilently()]);
       if (!$('techPanel').hidden) await loadTechTree();
@@ -869,6 +870,7 @@ function closeEraPicker() {
 async function startNewGame(key) {
   closeEraPicker();
   $('gameOverOverlay').hidden = true;
+  hasAutoCenteredOnPlayer = false;
   await run(async () => {
     const result = await post('/api/world/new-game-with-era', { startEra: key });
     if (result && result.error) {
@@ -1541,6 +1543,29 @@ const MAX_SCALE = 12;
 const INITIAL_SCALE = 1.65;
 
 let mainView = { scale: INITIAL_SCALE, cx: baseView.x + baseView.w / 2, cy: baseView.y + baseView.h / 2 };
+let hasAutoCenteredOnPlayer = false;
+
+/** 首次进入 / 切换文明 / 新开局 / 读档后将主地图平滑聚焦到己方领土质心（仅触发一次，不抢后续手动操作）。 */
+function centerOnPlayerTerritory(regions, preferredScale = 2.15) {
+  if (!playerCivId || playerCivId <= 0 || !Array.isArray(regions) || regions.length === 0) return false;
+  let owned = regions.filter((r) => r && r.ownerCivId === playerCivId && r.explored !== false);
+  if (owned.length === 0) owned = regions.filter((r) => r && r.ownerCivId === playerCivId);
+  if (owned.length === 0) return false;
+
+  const pts = [];
+  for (const r of owned) {
+    const c = getRegionCenter(r.id);
+    if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) pts.push(c);
+  }
+  if (pts.length === 0) return false;
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const p of pts) { sumX += p.x; sumY += p.y; }
+  mainView.scale = Math.max(mainView.scale, preferredScale);
+  centerMainAt(sumX / pts.length, sumY / pts.length);
+  return true;
+}
 
 function loadMapSvg() {
   if (mapSvgPromise === null) {
@@ -2498,6 +2523,9 @@ async function refresh() {
     mapErrorShown = false;
     renderMiniMap(regions);
     renderMainMap(regions);
+    if (!hasAutoCenteredOnPlayer && playerCivId > 0 && centerOnPlayerTerritory(regions)) {
+      hasAutoCenteredOnPlayer = true;
+    }
   } catch (error) {
     if (!mapErrorShown) {
       mapErrorShown = true;
@@ -3630,6 +3658,7 @@ async function switchToCiv(civId, label) {
   });
   if (result && result.ok) {
     playerCivId = civId;
+    hasAutoCenteredOnPlayer = false;
     showNotice(`已切换到 ${label || ('文明 ' + civId)}`, 2000);
     await refresh();
     return true;
