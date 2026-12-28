@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=4">
-  <link rel="stylesheet" href="/expansion.css?v=4">
+  <link rel="stylesheet" href="/styles.css?v=5">
+  <link rel="stylesheet" href="/expansion.css?v=5">
 </head>
 <body>
   <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
@@ -229,6 +229,9 @@
   <nav id="expansionDock" class="expansion-dock" aria-label="扩展玩法">
     <button id="openIntrigueModal" class="dock-pill" type="button" title="多轮谈判、密约日记与间谍暗战">谈判/谍战</button>
     <button id="openForgeModal" class="dock-pill" type="button" title="AI 奇观地标、创教立法与自定义兵种">造物工坊</button>
+    <button id="openCourtModal" class="dock-pill" type="button" title="四大政体、四臣议政与活人伟人">朝堂伟人</button>
+    <button id="openTradeGeoModal" class="dock-pill" type="button" title="丝绸之路商路、气候与超级工程">商路工程</button>
+    <button id="openWarModal" class="dock-pill" type="button" title="多回合行军、补给线与围城战役">战线司令部</button>
   </nav>
 
   <!-- 左上角：文明 VI 科技树圆形金边徽章（带青色进度弧） -->
@@ -786,7 +789,148 @@
     </div>
   </div>
 
-  <script src="/app.js?v=4"></script>
-  <script src="/expansion.js?v=4"></script>
+  <!-- Wave 2：朝堂内阁 & 活人伟人 -->
+  <div id="courtModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>中枢朝堂 · 政体与伟人</h2>
+        <div class="exp-tabs" role="tablist">
+          <button id="tabCourtCabinet" class="exp-tab active" type="button" data-ctab="cabinet">朝堂内阁</button>
+          <button id="tabCourtHeroes" class="exp-tab" type="button" data-ctab="heroes">活人伟人</button>
+        </div>
+        <button id="closeCourtModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div id="courtPaneCabinet" class="exp-pane">
+          <div class="exp-subcard">
+            <div class="exp-row">
+              <label class="exp-field" style="flex:1 1 220px">国家政体
+                <select id="courtRegimeSelect">
+                  <option value="AUTOCRACY">君主专制（军力↑ 集中决策）</option>
+                  <option value="THREE_DEPARTMENTS">三省六部（产能/稳定均衡）</option>
+                  <option value="REPUBLIC">议会共和（科研/商业↑）</option>
+                  <option value="THEOCRACY">神权政治（文化/信仰↑）</option>
+                </select>
+              </label>
+              <button id="courtRegimeBtn" class="btn-primary-gold" type="button">颁布改制</button>
+            </div>
+            <div id="courtRegimeHint" class="exp-hint">当前政体：-</div>
+          </div>
+          <div class="exp-section-title">四臣忠诚与立场</div>
+          <div id="courtMinistersGrid" class="exp-grid-2"></div>
+          <div class="exp-section-title">待议内阁提案（采纳一方将降低敌对大臣忠诚）</div>
+          <div id="courtProposalsList" class="exp-card-list"></div>
+        </div>
+
+        <div id="courtPaneHeroes" class="exp-pane" hidden>
+          <div class="exp-subcard">
+            <div class="exp-row">
+              <label class="exp-field" style="flex:1 1 180px">招募类型（消耗 15 文化/科技点）
+                <select id="heroRecruitRole">
+                  <option value="GENERAL">名将（军事加成）</option>
+                  <option value="SCIENTIST">学者（科研加成）</option>
+                  <option value="GOVERNOR">总督（民生/产能加成）</option>
+                  <option value="ENVOY">使节（外交关系加成）</option>
+                </select>
+              </label>
+              <button id="heroRecruitBtn" class="btn-primary-gold" type="button">礼聘伟人</button>
+            </div>
+          </div>
+          <div class="exp-section-title">在世与历代伟人录</div>
+          <div id="heroesList" class="exp-card-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wave 2：丝绸之路商路 / 气候与超级工程 -->
+  <div id="tradeGeoModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>丝路贸易 · 气候与工程</h2>
+        <div class="exp-tabs" role="tablist">
+          <button id="tabTgTrade" class="exp-tab active" type="button" data-tgtab="trade">丝绸之路</button>
+          <button id="tabTgGeo" class="exp-tab" type="button" data-tgtab="geo">气候与超级工程</button>
+        </div>
+        <button id="closeTradeGeoModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div id="tgPaneTrade" class="exp-pane">
+          <div id="tradeScarcityBox" class="exp-result-box" hidden></div>
+          <div class="exp-subcard">
+            <div class="exp-grid-2">
+              <label class="exp-field">起点（己方领土）<select id="tradeFromRegion"></select></label>
+              <label class="exp-field">终点（目标区域）<select id="tradeToRegion"></select></label>
+            </div>
+            <div class="exp-row">
+              <span class="exp-hint">战略资源丰富或与盟友通商可获得更高年度收益</span>
+              <button id="tradeCreateBtn" class="btn-primary-gold" type="button">开辟商路</button>
+            </div>
+          </div>
+          <div class="exp-section-title">活跃商路（可撤销己方或劫掠敌方）</div>
+          <div id="tradeRoutesList" class="exp-card-list"></div>
+        </div>
+
+        <div id="tgPaneGeo" class="exp-pane" hidden>
+          <div class="exp-subcard">
+            <div class="exp-section-title">全球气候监测</div>
+            <div class="exp-meter-row">
+              <span>变暖指数</span>
+              <div class="exp-meter-track"><div id="geoWarmingBar" class="exp-meter-fill warm"></div></div>
+              <span id="geoWarmingText">0 / 100</span>
+            </div>
+            <div id="geoWinterBadge" class="exp-hint">当前无核冬天影响</div>
+          </div>
+          <div class="exp-subcard">
+            <div class="exp-section-title">兴建超级工程</div>
+            <div class="exp-grid-2">
+              <label class="exp-field">工程类型
+                <select id="geoProjectType">
+                  <option value="CANAL">运河贯通（永久打通两地邻接）</option>
+                  <option value="GREENING">沙漠绿化（沙漠 → 平原）</option>
+                  <option value="BRIDGE">跨海大桥/铁路（行军减半+产出↑）</option>
+                </select>
+              </label>
+              <label class="exp-field">主区域<select id="geoRegionId"></select></label>
+              <label class="exp-field" id="geoTargetWrap">目标区域（运河/大桥）<select id="geoTargetRegionId"></select></label>
+            </div>
+            <div class="exp-row">
+              <span class="exp-hint">永久改变世界地理拓扑或地形产出</span>
+              <button id="geoBuildBtn" class="btn-primary-gold" type="button">动工兴建</button>
+            </div>
+          </div>
+          <div class="exp-section-title">已竣工超级工程</div>
+          <div id="geoProjectsList" class="exp-card-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wave 2：战线司令部（多回合行军与围城拉锯） -->
+  <div id="warModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>战线司令部 · 围城与补给</h2>
+        <button id="closeWarModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div class="exp-subcard">
+          <div class="exp-grid-2">
+            <label class="exp-field">出击基地（己方领土）<select id="warFromRegion"></select></label>
+            <label class="exp-field">围城目标（邻接区域）<select id="warTargetRegion"></select></label>
+          </div>
+          <div class="exp-row">
+            <span class="exp-hint">多回合围城受地形防御与行军消耗影响，补给归零将败退</span>
+            <button id="warLaunchBtn" class="btn-war-sm" type="button">发起战役</button>
+          </div>
+        </div>
+        <div class="exp-section-title">活跃与历史战线</div>
+        <div id="warCampaignsList" class="exp-card-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=5"></script>
+  <script src="/expansion.js?v=5"></script>
 </body>
 </html>

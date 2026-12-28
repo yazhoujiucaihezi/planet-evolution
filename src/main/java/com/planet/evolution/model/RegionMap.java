@@ -162,6 +162,21 @@ public final class RegionMap {
         return regions.size();
     }
 
+    /** 永久在两个有效区域间建立双向邻接（如运河贯通）。 */
+    public boolean addBidirectionalNeighbor(int regionA, int regionB) {
+        if (regionA == regionB) {
+            return false;
+        }
+        Region a = byId.get(regionA);
+        Region b = byId.get(regionB);
+        if (a == null || b == null) {
+            return false;
+        }
+        boolean addedA = a.addNeighbor(regionB);
+        boolean addedB = b.addNeighbor(regionA);
+        return addedA || addedB;
+    }
+
     /** 随机挑一个无主区域；没有无主区域时返回 null。 */
     public Region randomUnowned(Random random) {
         List<Region> free = new ArrayList<>();

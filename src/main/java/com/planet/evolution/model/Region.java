@@ -101,6 +101,15 @@ public class Region {
         return Collections.unmodifiableList(neighbors);
     }
 
+    /** 添加邻接区域（忽略自环与重复项），用于运河贯通等超级工程。 */
+    public boolean addNeighbor(int neighborId) {
+        if (neighborId == this.id || neighbors.contains(neighborId)) {
+            return false;
+        }
+        neighbors.add(neighborId);
+        return true;
+    }
+
     /** 是否无主。 */
     public boolean isUnowned() {
         return ownerCivId == UNOWNED;

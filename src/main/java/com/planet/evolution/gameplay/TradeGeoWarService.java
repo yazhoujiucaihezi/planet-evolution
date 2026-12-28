@@ -1,0 +1,540 @@
+package com.planet.evolution.gameplay;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.mapper.WorldMapper;
+import com.planet.evolution.model.Civilization;
+import com.planet.evolution.model.Region;
+import com.planet.evolution.model.World;
+import com.planet.evolution.service.PlayerService;
+import com.planet.evolution.simulation.EventType;
+import com.planet.evolution.simulation.GameEvent;
+
+/** Wave 2 商路、气候工程与多回合战争系统：丝绸之路(#11)、变暖/核冬天/超级工程(#12)、围城战役(#13)。 */
+@Service
+public class TradeGeoWarService implements GameplayTickHook {
+
+    private static final int RARITY_TRADE = 50;
+    private static final int RARITY_GEO = 65;
+    private static final int RARITY_WAR = 60;
+    private static final int MAX_ROUTES_PER_CIV = 8;
+
+    public record TradeRoute(String id, long ownerCivId, int fromRegionId, String fromName,
+            int toRegionId, String toName, long partnerCivId, String partnerName,
+            String resource, int valuePerYear, boolean active, int lastRaidedYear) {}
+    public record RoutesState(boolean ok, long playerCivId, List<TradeRoute> routes, String scarcityNote) {}
+    public record RouteActionResult(boolean ok, TradeRoute route, String message) {}
+
+    public record GeoProject(String id, String type, int regionId, String regionName,
+            Integer targetRegionId, String targetRegionName, long ownerCivId, int builtYear, String summary) {}
+    public record GeoState(boolean ok, int globalWarmingIndex, int nuclearWinterYears,
+            List<GeoProject> projects, List<Integer> bridgedRegions, String statusNote) {}
+    public record ProjectResult(boolean ok, GeoProject project, String message) {}
+
+    public record Campaign(String id, long attackerCivId, String attackerName,
+            long defenderCivId, String defenderName, int fromRegionId, String fromName,
+            int targetRegionId, String targetName, int supply, int siegeProgress, String status, int startYear) {}
+    public record CampaignsState(boolean ok, long playerCivId, List<Campaign> campaigns) {}
+    public record CampaignActionResult(boolean ok, Campaign campaign, String message) {}
+
+    private static final class RouteState {
+        final String id;
+        final long ownerCivId, partnerCivId;
+        final int fromRegionId, toRegionId, valuePerYear;
+        final String resource;
+        boolean active = true;
+        int lastRaidedYear = -1;
+        RouteState(String id, long ownerCivId, int fromRegionId, int toRegionId, long partnerCivId,
+                String resource, int valuePerYear) {
+            this.id = id; this.ownerCivId = ownerCivId; this.fromRegionId = fromRegionId;
+            this.toRegionId = toRegionId; this.partnerCivId = partnerCivId;
+            this.resource = resource; this.valuePerYear = valuePerYear;
+        }
+        TradeRoute toView(World world) {
+            Region from = world.getRegionMap().get(fromRegionId);
+            Region to = world.getRegionMap().get(toRegionId);
+            Civilization p = partnerCivId > 0 ? world.findCivilization(partnerCivId) : null;
+            return new TradeRoute(id, ownerCivId, fromRegionId, from == null ? ("#" + fromRegionId) : from.getName(),
+                    toRegionId, to == null ? ("#" + toRegionId) : to.getName(),
+                    partnerCivId, p == null ? "自由港" : p.getName(), resource, valuePerYear, active, lastRaidedYear);
+        }
+    }
+
+    private static final class CampaignState {
+        final String id;
+        final long attackerCivId, defenderCivId;
+        final int fromRegionId, targetRegionId, startYear;
+        int supply = 100;
+        int siegeProgress = 10;
+        String status = "ACTIVE";
+        CampaignState(String id, long attackerCivId, long defenderCivId,
+                int fromRegionId, int targetRegionId, int startYear) {
+            this.id = id; this.attackerCivId = attackerCivId; this.defenderCivId = defenderCivId;
+            this.fromRegionId = fromRegionId; this.targetRegionId = targetRegionId; this.startYear = startYear;
+        }
+        Campaign toView(World world) {
+            Civilization att = world.findCivilization(attackerCivId);
+            Civilization def = defenderCivId > 0 ? world.findCivilization(defenderCivId) : null;
+            Region from = world.getRegionMap().get(fromRegionId);
+            Region to = world.getRegionMap().get(targetRegionId);
+            return new Campaign(id, attackerCivId, att == null ? ("#" + attackerCivId) : att.getName(),
+                    defenderCivId, def == null ? "无主荒原" : def.getName(),
+                    fromRegionId, from == null ? ("#" + fromRegionId) : from.getName(),
+                    targetRegionId, to == null ? ("#" + targetRegionId) : to.getName(),
+                    supply, siegeProgress, status, startYear);
+        }
+    }
+
+    private final WorldStateLock stateLock;
+    private final World world;
+    private final WorldMapper worldMapper;
+    private final PlayerService playerService;
+
+    private final List<RouteState> routes = new ArrayList<>();
+    private final List<GeoProject> projects = new ArrayList<>();
+    private final Set<Integer> bridgedRegions = new HashSet<>();
+    private final List<CampaignState> campaigns = new ArrayList<>();
+    private double globalWarmingIndex = 0.0;
+    private int nuclearWinterYears = 0;
+    private boolean stage60Done = false;
+    private boolean stage85Done = false;
+
+    @Autowired
+    public TradeGeoWarService(WorldStateLock stateLock, World world, WorldMapper worldMapper,
+            @Autowired(required = false) PlayerService playerService) {
+        this.stateLock = stateLock;
+        this.world = world;
+        this.worldMapper = worldMapper;
+        this.playerService = playerService;
+    }
+
+    @Override
+    public void onTick(int year) {
+        tickTradeRoutes(year);
+        tickClimate(year);
+        tickBridges();
+        tickCampaigns(year);
+    }
+
+    @Override
+    public void onReset() {
+        stateLock.withWriteLock(() -> {
+            routes.clear();
+            projects.clear();
+            bridgedRegions.clear();
+            campaigns.clear();
+            globalWarmingIndex = 0.0;
+            nuclearWinterYears = 0;
+            stage60Done = false;
+            stage85Done = false;
+        });
+    }
+
+    // ==================== #11 丝绸之路商路 ====================
+
+    public RoutesState getRoutes(String sessionId) {
+        return stateLock.withReadLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            List<TradeRoute> list = routes.stream().filter(r -> r.active).map(r -> r.toView(world)).toList();
+            return new RoutesState(true, pid, list, strategicScarcityNote(pid));
+        });
+    }
+
+    public RouteActionResult createRoute(String sessionId, int fromRegionId, int toRegionId) {
+        return stateLock.withWriteLock(() -> {
+            if (fromRegionId == toRegionId) return new RouteActionResult(false, null, "起点与终点不能相同");
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization owner = world.findCivilization(pid);
+            if (owner == null || owner.getPopulation() <= 0) return new RouteActionResult(false, null, "找不到存活文明");
+            Region from = world.getRegionMap().get(fromRegionId);
+            Region to = world.getRegionMap().get(toRegionId);
+            if (from == null || to == null) return new RouteActionResult(false, null, "区域不存在");
+            if (from.getOwnerCivId() != pid) return new RouteActionResult(false, null, "起点必须是己方领土");
+            long activeCount = routes.stream().filter(r -> r.active && r.ownerCivId == pid).count();
+            if (activeCount >= MAX_ROUTES_PER_CIV) {
+                return new RouteActionResult(false, null, "活跃商路已达上限（" + MAX_ROUTES_PER_CIV + " 条）");
+            }
+            long partnerId = (to.getOwnerCivId() > 0 && to.getOwnerCivId() != pid) ? to.getOwnerCivId() : 0L;
+            String res = to.getStrategicResource() != null ? to.getStrategicResource()
+                    : (from.getStrategicResource() != null ? from.getStrategicResource() : "丝绸与粮秣");
+            int val = 3 + (from.getStrategicResource() != null ? 3 : 0) + (to.getStrategicResource() != null ? 3 : 0)
+                    + (partnerId > 0 ? 2 : 0)
+                    + ((bridgedRegions.contains(fromRegionId) || bridgedRegions.contains(toRegionId)) ? 2 : 0);
+            RouteState rs = new RouteState("TR-" + UUID.randomUUID().toString().substring(0, 6),
+                    pid, fromRegionId, toRegionId, partnerId, res, val);
+            routes.add(rs);
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_TRADE,
+                    owner.getName() + " 开辟商路：" + from.getName() + " → " + to.getName() + "（" + res + "，年价值 " + val + "）",
+                    fromRegionId);
+            return new RouteActionResult(true, rs.toView(world), "商路已开通，每年产生双向贸易收益");
+        });
+    }
+
+    public RouteActionResult deleteRoute(String sessionId, String routeId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            RouteState rs = routes.stream().filter(r -> r.id.equals(routeId) && r.active).findFirst().orElse(null);
+            if (rs == null) return new RouteActionResult(false, null, "商路不存在或已撤销");
+            if (rs.ownerCivId != pid) return new RouteActionResult(false, null, "只能撤销己方开辟的商路");
+            rs.active = false;
+            return new RouteActionResult(true, rs.toView(world), "已撤销商路 " + routeId);
+        });
+    }
+
+    public RouteActionResult raidRoute(String sessionId, String routeId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization raider = world.findCivilization(pid);
+            if (raider == null || raider.getPopulation() <= 0) return new RouteActionResult(false, null, "找不到存活文明");
+            RouteState rs = routes.stream().filter(r -> r.id.equals(routeId) && r.active).findFirst().orElse(null);
+            if (rs == null) return new RouteActionResult(false, null, "商路不存在或已中断");
+            if (rs.ownerCivId == pid) return new RouteActionResult(false, null, "不能劫掠自己的商路");
+            int loot = rs.valuePerYear * 2;
+            raider.addPoints(Civilization.POINT_PRODUCTION, loot);
+            raider.addPoints(Civilization.POINT_FOOD, Math.max(2, loot / 2));
+            Civilization victim = world.findCivilization(rs.ownerCivId);
+            if (victim != null && victim.getPopulation() > 0) {
+                victim.adjustRelation(pid, -15);
+                raider.adjustRelation(victim.getId(), -15);
+            }
+            rs.lastRaidedYear = world.getYear();
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_TRADE + 5,
+                    raider.getName() + " 劫掠商路 " + routeId + "，夺得资源 " + loot + " 点！", rs.toRegionId);
+            return new RouteActionResult(true, rs.toView(world), "劫掠成功！掠夺工业 " + loot + " 点，关系 -15");
+        });
+    }
+
+    public String strategicScarcityNote(long civId) {
+        Civilization civ = world.findCivilization(civId);
+        if (civ == null) return "";
+        Set<String> owned = new HashSet<>();
+        for (int rid : civ.getTerritory()) {
+            Region r = world.getRegionMap().get(rid);
+            if (r != null && r.getStrategicResource() != null) owned.add(r.getStrategicResource());
+        }
+        int era = civ.getEraIndex();
+        List<String> lacks = new ArrayList<>();
+        if (era >= 4 && !owned.contains("铁矿") && !owned.contains("煤炭")) lacks.add("铁矿/煤炭（影响重工）");
+        if (era >= 7 && !owned.contains("石油") && !owned.contains("天然气")) lacks.add("石油/天然气（制约现代动力）");
+        if (era >= 9 && !owned.contains("铀矿")) lacks.add("铀矿（缺乏核能战略资源）");
+        if (lacks.isEmpty()) return "关键战略资源供应均衡。";
+        return "稀缺预警：" + String.join("、", lacks) + "，建议通过商路或扩张获取。";
+    }
+
+    private void tickTradeRoutes(int year) {
+        for (RouteState r : routes) {
+            if (!r.active) continue;
+            Civilization owner = world.findCivilization(r.ownerCivId);
+            if (owner == null || owner.getPopulation() <= 0) {
+                r.active = false;
+                continue;
+            }
+            owner.accumulatePoints(Civilization.POINT_PRODUCTION, r.valuePerYear * 0.4);
+            owner.accumulatePoints(Civilization.POINT_CULTURE, r.valuePerYear * 0.25);
+            if ("黑土".equals(r.resource) || "香料".equals(r.resource)) {
+                owner.accumulatePoints(Civilization.POINT_FOOD, r.valuePerYear * 0.35);
+            }
+            if (r.partnerCivId > 0) {
+                Civilization partner = world.findCivilization(r.partnerCivId);
+                if (partner != null && partner.getPopulation() > 0) {
+                    partner.accumulatePoints(Civilization.POINT_PRODUCTION, r.valuePerYear * 0.2);
+                    partner.accumulatePoints(Civilization.POINT_CULTURE, r.valuePerYear * 0.15);
+                    if (year > 0 && year % 5 == 0) {
+                        owner.adjustRelation(partner.getId(), 1);
+                        partner.adjustRelation(owner.getId(), 1);
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== #12 全球变暖 / 核冬天 / 超级工程 ====================
+
+    public GeoState getGeoState() {
+        return stateLock.withReadLock(() -> {
+            int idx = (int) Math.round(globalWarmingIndex);
+            String note = nuclearWinterYears > 0
+                    ? ("核冬天持续中（剩余 " + nuclearWinterYears + " 年），全球农业严重减产！")
+                    : (idx >= 85 ? "极危：草原荒漠化风险爆发！" : (idx >= 60 ? "警示：冻土融化，气候剧变。" : "气候整体平稳。"));
+            return new GeoState(true, idx, nuclearWinterYears, List.copyOf(projects),
+                    List.copyOf(bridgedRegions), note);
+        });
+    }
+
+    public void triggerNuclearWinter(int years) {
+        if (years <= 0) return;
+        stateLock.withWriteLock(() -> {
+            nuclearWinterYears += years;
+            emitEvent(world.getYear(), EventType.DISASTER, 85,
+                    "核冬阴云笼罩行星！预计持续 " + nuclearWinterYears + " 年，各地粮食骤减。", null);
+        });
+    }
+
+    public ProjectResult buildProject(String sessionId, String projectType, int regionId, Integer targetRegionId) {
+        String type = projectType == null ? "" : projectType.trim().toUpperCase();
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization owner = world.findCivilization(pid);
+            if (owner == null || owner.getPopulation() <= 0) return new ProjectResult(false, null, "找不到存活文明");
+            Region r = world.getRegionMap().get(regionId);
+            if (r == null || r.getOwnerCivId() != pid) return new ProjectResult(false, null, "工程选址必须是己方领土");
+
+            return switch (type) {
+                case "CANAL" -> {
+                    if (targetRegionId == null || targetRegionId == regionId) {
+                        yield new ProjectResult(false, null, "运河工程需要有效的目标区域");
+                    }
+                    Region t = world.getRegionMap().get(targetRegionId);
+                    if (t == null) yield new ProjectResult(false, null, "目标区域不存在");
+                    if (owner.getPoints(Civilization.POINT_PRODUCTION) < 20) {
+                        yield new ProjectResult(false, null, "修筑运河需要 20 工业点");
+                    }
+                    boolean added = world.getRegionMap().addBidirectionalNeighbor(regionId, targetRegionId);
+                    if (!added) yield new ProjectResult(false, null, "两区域已直接相邻，无需修筑运河");
+                    owner.addPoints(Civilization.POINT_PRODUCTION, -20);
+                    GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                            "CANAL", regionId, r.getName(), targetRegionId, t.getName(), pid, world.getYear(),
+                            "运河贯通「" + r.getName() + "」↔「" + t.getName() + "」，永久建立双向邻接");
+                    projects.add(gp);
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
+                    yield new ProjectResult(true, gp, gp.summary());
+                }
+                case "GREENING" -> {
+                    if (!"desert".equalsIgnoreCase(r.getTerrain())) {
+                        yield new ProjectResult(false, null, "沙漠绿化工程只能建于沙漠地形区域");
+                    }
+                    if (owner.getPoints(Civilization.POINT_PRODUCTION) < 15) {
+                        yield new ProjectResult(false, null, "沙漠绿化需要 15 工业点");
+                    }
+                    owner.addPoints(Civilization.POINT_PRODUCTION, -15);
+                    r.setTerrain("plains");
+                    GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                            "GREENING", regionId, r.getName(), null, null, pid, world.getYear(),
+                            "「" + r.getName() + "」绿化成功，沙漠转为肥沃平原！");
+                    projects.add(gp);
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
+                    yield new ProjectResult(true, gp, gp.summary());
+                }
+                case "BRIDGE" -> {
+                    if (bridgedRegions.contains(regionId)) {
+                        yield new ProjectResult(false, null, "该区域已建有跨海大桥/铁路枢纽");
+                    }
+                    if (owner.getPoints(Civilization.POINT_PRODUCTION) < 15) {
+                        yield new ProjectResult(false, null, "跨海大桥/铁路需要 15 工业点");
+                    }
+                    owner.addPoints(Civilization.POINT_PRODUCTION, -15);
+                    bridgedRegions.add(regionId);
+                    GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                            "BRIDGE", regionId, r.getName(), null, null, pid, world.getYear(),
+                            "「" + r.getName() + "」跨海大桥/铁路竣工，行军消耗减半并提升年产");
+                    projects.add(gp);
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
+                    yield new ProjectResult(true, gp, gp.summary());
+                }
+                default -> new ProjectResult(false, null, "未知工程类型，可选 CANAL / GREENING / BRIDGE");
+            };
+        });
+    }
+
+    private void tickClimate(int year) {
+        if (nuclearWinterYears > 0) {
+            nuclearWinterYears--;
+            globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 2.0);
+            for (Civilization c : world.aliveCivilizations()) {
+                c.addPoints(Civilization.POINT_FOOD, -1);
+            }
+            if (year % 3 == 0 || nuclearWinterYears == 0) {
+                emitEvent(year, EventType.DISASTER, 70,
+                        nuclearWinterYears == 0 ? "核冬尘埃逐渐消散，阳光重返大地。"
+                                : "核冬天导致全球农作物减产（剩余 " + nuclearWinterYears + " 年）。", null);
+            }
+            return;
+        }
+        List<Civilization> alive = world.aliveCivilizations();
+        if (alive.isEmpty()) return;
+        double avgTech = alive.stream().mapToInt(Civilization::getTechLevel).average().orElse(0.0);
+        if (avgTech >= 2500) {
+            double delta = Math.min(1.0, (avgTech - 2400) / 3000.0);
+            globalWarmingIndex = Math.min(100.0, globalWarmingIndex + delta);
+        }
+        if (!stage60Done && globalWarmingIndex >= 60.0) {
+            stage60Done = true;
+            for (Region r : world.getRegionMap().all()) {
+                if ("tundra".equalsIgnoreCase(r.getTerrain())) {
+                    r.setTerrain("plains");
+                    emitEvent(year, EventType.DISASTER, RARITY_GEO,
+                            "全球变暖突破 60：「" + r.getName() + "」冻土融化演变为平原。", r.getId());
+                    break;
+                }
+            }
+        }
+        if (!stage85Done && globalWarmingIndex >= 85.0) {
+            stage85Done = true;
+            for (Region r : world.getRegionMap().all()) {
+                if ("plains".equalsIgnoreCase(r.getTerrain())) {
+                    r.setTerrain("desert");
+                    emitEvent(year, EventType.DISASTER, RARITY_GEO + 10,
+                            "全球变暖突破 85：「" + r.getName() + "」发生荒漠化，平原退化为沙漠！", r.getId());
+                    break;
+                }
+            }
+        }
+    }
+
+    private void tickBridges() {
+        for (int rid : bridgedRegions) {
+            Region r = world.getRegionMap().get(rid);
+            if (r == null || r.getOwnerCivId() <= 0) continue;
+            Civilization owner = world.findCivilization(r.getOwnerCivId());
+            if (owner != null && owner.getPopulation() > 0) {
+                owner.accumulatePoints(Civilization.POINT_PRODUCTION, 0.5);
+                owner.accumulatePoints(Civilization.POINT_FOOD, 0.3);
+            }
+        }
+    }
+
+    // ==================== #13 多回合行军补给与围城战 ====================
+
+    public CampaignsState getCampaigns(String sessionId) {
+        return stateLock.withReadLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            return new CampaignsState(true, pid, campaigns.stream().map(c -> c.toView(world)).toList());
+        });
+    }
+
+    public CampaignActionResult launchCampaign(String sessionId, int fromRegionId, int targetRegionId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization att = world.findCivilization(pid);
+            if (att == null || att.getPopulation() <= 0) return new CampaignActionResult(false, null, "找不到存活文明");
+            Region from = world.getRegionMap().get(fromRegionId);
+            Region target = world.getRegionMap().get(targetRegionId);
+            if (from == null || target == null) return new CampaignActionResult(false, null, "区域不存在");
+            if (from.getOwnerCivId() != pid) return new CampaignActionResult(false, null, "出征起点必须是己方领土");
+            if (target.getOwnerCivId() == pid) return new CampaignActionResult(false, null, "目标区域已属己方");
+            if (!from.getNeighbors().contains(targetRegionId)) {
+                return new CampaignActionResult(false, null, "两区域不接壤（可先修筑运河打通）");
+            }
+            CampaignState cs = new CampaignState("CMP-" + UUID.randomUUID().toString().substring(0, 6),
+                    pid, Math.max(0L, target.getOwnerCivId()), fromRegionId, targetRegionId, world.getYear());
+            campaigns.add(cs);
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_WAR,
+                    att.getName() + " 自「" + from.getName() + "」发起对「" + target.getName() + "」的围城战役！", targetRegionId);
+            return new CampaignActionResult(true, cs.toView(world), "围城战线已建立，补给与进度将按年推进");
+        });
+    }
+
+    public CampaignActionResult campaignAction(String sessionId, String campaignId, String rawAction) {
+        String action = rawAction == null ? "" : rawAction.trim().toUpperCase();
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            CampaignState cs = campaigns.stream().filter(c -> c.id.equals(campaignId)).findFirst().orElse(null);
+            if (cs == null) return new CampaignActionResult(false, null, "战役不存在");
+            if (!"ACTIVE".equals(cs.status)) return new CampaignActionResult(false, cs.toView(world), "该战役已结束：" + cs.status);
+            if (cs.attackerCivId != pid) return new CampaignActionResult(false, cs.toView(world), "只能指挥己方发起的战役");
+            Civilization att = world.findCivilization(cs.attackerCivId);
+            Civilization def = cs.defenderCivId > 0 ? world.findCivilization(cs.defenderCivId) : null;
+            if (att == null) return new CampaignActionResult(false, cs.toView(world), "攻击方已灭亡");
+
+            String msg;
+            switch (action) {
+                case "REINFORCE" -> {
+                    if (att.getPoints(Civilization.POINT_FOOD) >= 10) att.addPoints(Civilization.POINT_FOOD, -10);
+                    else if (att.getPoints(Civilization.POINT_PRODUCTION) >= 10) att.addPoints(Civilization.POINT_PRODUCTION, -10);
+                    else return new CampaignActionResult(false, cs.toView(world), "增援需要至少 10 农业或工业点");
+                    cs.supply = Math.min(100, cs.supply + 35);
+                    cs.siegeProgress = Math.min(100, cs.siegeProgress + 15);
+                    msg = "增援抵达前线：补给 +35，围城进度 +15%";
+                }
+                case "CUT_SUPPLY" -> {
+                    if (def != null && def.getPopulation() > 0) def.addPoints(Civilization.POINT_FOOD, -8);
+                    cs.siegeProgress = Math.min(100, cs.siegeProgress + 12);
+                    msg = "奇袭切断敌军补给线，围城进度 +12%";
+                }
+                case "SCORCHED_EARTH" -> {
+                    if (def != null && def.getPopulation() > 0) def.addPoints(Civilization.POINT_PRODUCTION, -10);
+                    att.addUnrest(3);
+                    cs.siegeProgress = Math.min(100, cs.siegeProgress + 25);
+                    msg = "采取焦土急攻：围城进度 +25%（本国民怨 +3）";
+                }
+                case "TRUCE" -> {
+                    cs.status = "TRUCE";
+                    if (def != null && def.getPopulation() > 0) {
+                        att.adjustRelation(def.getId(), 5);
+                        def.adjustRelation(att.getId(), 5);
+                    }
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_WAR,
+                            att.getName() + " 在「" + cs.toView(world).targetName() + "」前线达成停战撤军。", cs.targetRegionId);
+                    return new CampaignActionResult(true, cs.toView(world), "已达成停战协议，撤回前线军队");
+                }
+                default -> {
+                    return new CampaignActionResult(false, cs.toView(world), "未知行动，可选 REINFORCE/CUT_SUPPLY/SCORCHED_EARTH/TRUCE");
+                }
+            }
+            if (cs.siegeProgress >= 100) {
+                msg += "；" + completeSiege(cs, world.getYear());
+            }
+            return new CampaignActionResult(true, cs.toView(world), msg);
+        });
+    }
+
+    private void tickCampaigns(int year) {
+        for (CampaignState cs : campaigns) {
+            if (!"ACTIVE".equals(cs.status)) continue;
+            Civilization att = world.findCivilization(cs.attackerCivId);
+            Region target = world.getRegionMap().get(cs.targetRegionId);
+            if (att == null || att.getPopulation() <= 0 || target == null) {
+                cs.status = "RETREATED";
+                continue;
+            }
+            double moveCost = target.getMoveCost();
+            if (bridgedRegions.contains(cs.fromRegionId) || bridgedRegions.contains(cs.targetRegionId)) {
+                moveCost = Math.max(0.5, moveCost * 0.5);
+            }
+            if (cs.supply > 0) {
+                int gain = Math.max(4, (int) Math.round(18.0 / Math.max(0.6, moveCost) - target.getDefenseBonus() * 0.15));
+                cs.siegeProgress = Math.min(100, cs.siegeProgress + gain);
+                cs.supply = Math.max(0, cs.supply - Math.max(4, (int) Math.round(6.0 * moveCost)));
+            }
+            if (cs.siegeProgress >= 100) {
+                completeSiege(cs, year);
+            }
+        }
+    }
+
+    private String completeSiege(CampaignState cs, int year) {
+        cs.status = "WON";
+        Region target = world.getRegionMap().get(cs.targetRegionId);
+        Civilization att = world.findCivilization(cs.attackerCivId);
+        if (target == null || att == null) return "战役结束";
+        int oldOwnerId = target.getOwnerCivId();
+        if (oldOwnerId > 0 && oldOwnerId != att.getId()) {
+            Civilization def = world.findCivilization(oldOwnerId);
+            if (def != null) def.removeRegion(target.getId());
+        }
+        target.setOwnerCivId((int) att.getId());
+        att.addRegion(target.getId());
+        world.exploreAround(att);
+        String msg = att.getName() + " 围城破城，正式占领「" + target.getName() + "」！";
+        emitEvent(year, EventType.PLAYER_COMMAND, RARITY_WAR + 10, msg, target.getId());
+        return msg;
+    }
+
+    private long resolvePlayerCivId(String sessionId) {
+        if (playerService != null) return playerService.resolveCivId(sessionId);
+        List<Civilization> alive = world.aliveCivilizations();
+        return alive.isEmpty() ? 1L : alive.get(0).getId();
+    }
+
+    private void emitEvent(int year, EventType type, int rarity, String message, Integer regionId) {
+        worldMapper.insertEvent(new GameEvent(year, type, message, rarity));
+    }
+}

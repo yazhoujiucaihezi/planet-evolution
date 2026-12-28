@@ -241,7 +241,66 @@
   border-radius: 7px;
 }
 
+/* Wave 2：进度条、大臣卡、战役行动条、商路与战线叠加层 */
+.exp-meter-row {
+  display: grid;
+  grid-template-columns: 58px 1fr 64px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #e9e0cd;
+  font-variant-numeric: tabular-nums;
+}
+.exp-meter-track {
+  height: 9px;
+  background: rgba(4, 9, 18, 0.9);
+  border: 1px solid rgba(201, 162, 75, 0.36);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.exp-meter-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+.exp-meter-fill.loyalty { background: linear-gradient(90deg, #b8322c, #d99b32, #48ad68); }
+.exp-meter-fill.warm { background: linear-gradient(90deg, #48ad68, #e5c678, #d95d32, #b82525); }
+.exp-meter-fill.supply { background: linear-gradient(90deg, #b8322c, #e5c678, #4fd1ff); }
+.exp-meter-fill.siege { background: linear-gradient(90deg, #d99b32, #e0443e); }
+
+.exp-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.exp-card-actions button { padding: 4px 9px; font-size: 11.5px; }
+.exp-card-actions select { width: auto; min-width: 118px; padding: 3px 6px; font-size: 11.5px; }
+
+.trade-route-curve {
+  fill: none;
+  stroke: #e5c678;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.88;
+}
+.campaign-arrow-line {
+  fill: none;
+  stroke: #e0443e;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 6 3;
+}
+.campaign-badge-bg {
+  fill: rgba(74, 18, 22, 0.94);
+  stroke: #ff8e88;
+  stroke-width: 0.7;
+}
+.campaign-badge-txt {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 4.8px;
+  font-weight: 700;
+  fill: #fff2f0;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 900px) {
   .exp-grid-2 { grid-template-columns: 1fr; }
-  .expansion-dock { top: 136px; left: 16px; }
+  .expansion-dock { top: 136px; left: 16px; flex-wrap: wrap; max-width: calc(100vw - 32px); }
 }

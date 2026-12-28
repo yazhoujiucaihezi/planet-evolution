@@ -576,6 +576,663 @@
     await loadCreations();
   }
 
+  // ==================== Wave 2：#8 朝堂内阁 / #9 活人伟人 ====================
+
+  let _routesCache = [];
+  let _campaignsCache = [];
+
+  const REGIME_LABELS = {
+    AUTOCRACY: '君主专制',
+    THREE_DEPARTMENTS: '三省六部',
+    REPUBLIC: '议会共和',
+    THEOCRACY: '神权政治',
+  };
+  const ROLE_LABELS = {
+    GENERAL: '武将',
+    CHANCELLOR: '文官',
+    SCHOLAR: '学者',
+    MERCHANT: '商部',
+    SCIENTIST: '学者',
+    GOVERNOR: '总督',
+    ENVOY: '使节',
+  };
+
+  function makeMeterRow(label, value, max, cls, suffix) {
+    const pct = Math.max(0, Math.min(100, (Number(value) || 0) / (max || 100) * 100));
+    const row = document.createElement('div');
+    row.className = 'exp-meter-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = label;
+    const track = document.createElement('div');
+    track.className = 'exp-meter-track';
+    const fill = document.createElement('div');
+    fill.className = `exp-meter-fill ${cls}`;
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+    const val = document.createElement('span');
+    val.textContent = suffix || `${Math.round(Number(value) || 0)} / ${max || 100}`;
+    row.appendChild(lbl);
+    row.appendChild(track);
+    row.appendChild(val);
+    return row;
+  }
+
+  function regionNameById(id) {
+    const r = (B.getLastRegions() || []).find((x) => x && x.id === Number(id));
+    return r ? r.name : ('区域' + id);
+  }
+
+  function switchCourtTab(tabKey) {
+    document.querySelectorAll('[data-ctab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.ctab === tabKey);
+    });
+    $('courtPaneCabinet').hidden = tabKey !== 'cabinet';
+    $('courtPaneHeroes').hidden = tabKey !== 'heroes';
+  }
+
+  async function loadCourtData() {
+    try {
+      const data = await B.api(B.withSession('/api/court'), { cache: 'no-store' });
+      renderCourt(data);
+    } catch (err) {
+      B.showError('加载朝堂数据失败：' + err.message);
+    }
+  }
+
+  function renderCourt(data) {
+    const regSel = $('courtRegimeSelect');
+    if (regSel && data && data.regime) regSel.value = data.regime;
+    const hint = $('courtRegimeHint');
+    if (hint) {
+      const rName = REGIME_LABELS[data && data.regime] || (data && data.regime) || '-';
+      hint.textContent = `当前政体：${rName}${data && data.regimeNote ? ' · ' + data.regimeNote : ''}`;
+    }
+
+    const mGrid = $('courtMinistersGrid');
+    if (mGrid) {
+      mGrid.textContent = '';
+      const ministers = (data && Array.isArray(data.ministers)) ? data.ministers : [];
+      if (ministers.length === 0) setListEmpty(mGrid, '暂无大臣数据');
+      for (const m of ministers) {
+        const card = document.createElement('div');
+        card.className = 'exp-subcard';
+        const top = document.createElement('div');
+        top.className = 'exp-item-title';
+        const nm = document.createElement('span');
+        nm.textContent = `${m.name || '大臣'}（${ROLE_LABELS[m.role] || m.role}）`;
+        const st = document.createElement('span');
+        st.className = 'exp-item-meta';
+        st.textContent = m.stance || m.status || '';
+        top.appendChild(nm);
+        top.appendChild(st);
+        card.appendChild(top);
+        card.appendChild(makeMeterRow('忠诚度', m.loyalty ?? 50, 100, 'loyalty', `${m.loyalty ?? 50}%`));
+        mGrid.appendChild(card);
+      }
+    }
+
+    const pList = $('courtProposalsList');
+    if (pList) {
+      pList.textContent = '';
+      const proposals = (data && Array.isArray(data.proposals)) ? data.proposals : [];
+      if (proposals.length === 0) setListEmpty(pList, '当前暂无待议内阁提案（每 10 年朝会拟定）');
+      for (const p of proposals) {
+        const card = document.createElement('div');
+        card.className = 'exp-item-card';
+        const top = document.createElement('div');
+        top.className = 'exp-item-title';
+        const t = document.createElement('span');
+        t.textContent = `${p.title || '提案'} · ${p.ministerName || ROLE_LABELS[p.ministerRole] || ''}`;
+        const meta = document.createElement('span');
+        meta.className = 'exp-item-meta';
+        meta.textContent = p.rivalRole ? `反对方：${ROLE_LABELS[p.rivalRole] || p.rivalRole}` : '';
+        top.appendChild(t);
+        top.appendChild(meta);
+        card.appendChild(top);
+        const body = document.createElement('div');
+        body.textContent = p.summary || '';
+        card.appendChild(body);
+        const actions = document.createElement('div');
+        actions.className = 'exp-card-actions';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-primary-gold';
+        btn.textContent = '采纳提案';
+        btn.addEventListener('click', () => adoptCabinetProposal(p));
+        actions.appendChild(btn);
+        card.appendChild(actions);
+        pList.appendChild(card);
+      }
+    }
+  }
+
+  async function submitCourtRegime() {
+    const regime = $('courtRegimeSelect')?.value || 'AUTOCRACY';
+    try {
+      const res = await B.post('/api/court/regime', sessionBody({ regime }));
+      if (res && res.ok) {
+        B.showNotice(res.message || `已改制为${REGIME_LABELS[regime] || regime}`, 3000);
+        await Promise.all([loadCourtData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '改制失败');
+      }
+    } catch (err) {
+      B.showError('改制请求失败：' + err.message);
+    }
+  }
+
+  async function adoptCabinetProposal(p) {
+    try {
+      const res = await B.post('/api/court/proposal/adopt', sessionBody({ proposalId: p.id }));
+      if (res && res.ok) {
+        B.showNotice(res.message || `已采纳「${p.title}」`, 3500);
+        await Promise.all([loadCourtData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '采纳提案失败');
+      }
+    } catch (err) {
+      B.showError('采纳提案失败：' + err.message);
+    }
+  }
+
+  async function loadHeroesData() {
+    try {
+      const data = await B.api(B.withSession('/api/heroes'), { cache: 'no-store' });
+      renderHeroes(data);
+    } catch (err) {
+      B.showError('加载伟人名录失败：' + err.message);
+    }
+  }
+
+  function renderHeroes(data) {
+    const list = $('heroesList');
+    if (!list) return;
+    list.textContent = '';
+    const heroes = Array.isArray(data) ? data : ((data && Array.isArray(data.heroes)) ? data.heroes : []);
+    if (heroes.length === 0) {
+      setListEmpty(list, '暂无伟人记录，可点击上方礼聘伟人或等待时代孕育。');
+      return;
+    }
+
+    const myId = B.getPlayerCivId();
+    const myRegions = (B.getLastRegions() || []).filter((r) => r && r.ownerCivId === myId);
+    const otherCivs = aliveCivs(true);
+
+    for (const h of heroes) {
+      const card = document.createElement('div');
+      card.className = 'exp-item-card';
+      const top = document.createElement('div');
+      top.className = 'exp-item-title';
+      const nm = document.createElement('span');
+      nm.textContent = `${h.name || '伟人'} · ${ROLE_LABELS[h.role] || h.role}${h.alive === false ? '（已陨落）' : ''}`;
+      const meta = document.createElement('span');
+      meta.className = 'exp-item-meta';
+      const loc = h.assignedRegionId ? `驻地：${regionNameById(h.assignedRegionId)}` : (h.assignedCivId ? `出使：${civNameById(h.assignedCivId)}` : '待命');
+      meta.textContent = `生于 Y${h.birthYear ?? '?'} · ${loc}`;
+      top.appendChild(nm);
+      top.appendChild(meta);
+      card.appendChild(top);
+
+      const bio = document.createElement('div');
+      bio.textContent = `${h.traits ? '[' + h.traits + '] ' : ''}${h.biography || ''}`;
+      card.appendChild(bio);
+
+      if (h.alive !== false && (!myId || h.ownerCivId === myId)) {
+        const actions = document.createElement('div');
+        actions.className = 'exp-card-actions';
+        const sel = document.createElement('select');
+        if (h.role === 'ENVOY') {
+          fillSelect(sel, otherCivs, (c) => c.id, (c) => `出使 ${c.name}`, h.assignedCivId);
+        } else {
+          fillSelect(sel, myRegions, (r) => r.id, (r) => `驻守 ${r.name}`, h.assignedRegionId);
+        }
+        const assignBtn = document.createElement('button');
+        assignBtn.type = 'button';
+        assignBtn.textContent = '派驻';
+        assignBtn.addEventListener('click', () => {
+          const val = Number(sel.value || 0);
+          if (!val) return;
+          const body = h.role === 'ENVOY' ? { targetCivId: val } : { regionId: val };
+          assignHero(h.id, body);
+        });
+        actions.appendChild(sel);
+        actions.appendChild(assignBtn);
+        card.appendChild(actions);
+      }
+      list.appendChild(card);
+    }
+  }
+
+  async function recruitHero() {
+    const role = $('heroRecruitRole')?.value || 'GENERAL';
+    try {
+      const res = await B.post('/api/heroes/recruit', sessionBody({ role }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '伟人已应召入朝！', 3500);
+        await Promise.all([loadHeroesData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '礼聘伟人失败');
+      }
+    } catch (err) {
+      B.showError('礼聘伟人失败：' + err.message);
+    }
+  }
+
+  async function assignHero(heroId, targetBody) {
+    try {
+      const res = await B.post(`/api/heroes/${encodeURIComponent(heroId)}/assign`, sessionBody(targetBody));
+      if (res && res.ok) {
+        B.showNotice(res.message || '派驻成功', 2500);
+        await loadHeroesData();
+      } else {
+        B.showError((res && (res.message || res.error)) || '派驻失败');
+      }
+    } catch (err) {
+      B.showError('派驻失败：' + err.message);
+    }
+  }
+
+  async function openCourtModal(tabKey) {
+    const modal = $('courtModal');
+    if (!modal) return;
+    modal.hidden = false;
+    switchCourtTab(tabKey || 'cabinet');
+    await Promise.all([loadCourtData(), loadHeroesData()]);
+  }
+
+  // ==================== Wave 2：#11 丝绸之路商路 / #12 气候与超级工程 ====================
+
+  function switchTgTab(tabKey) {
+    document.querySelectorAll('[data-tgtab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tgtab === tabKey);
+    });
+    $('tgPaneTrade').hidden = tabKey !== 'trade';
+    $('tgPaneGeo').hidden = tabKey !== 'geo';
+  }
+
+  function populateTradeGeoSelectors() {
+    const myId = B.getPlayerCivId();
+    const allExplored = (B.getLastRegions() || []).filter((r) => r && r.explored !== false);
+    const myRegions = allExplored.filter((r) => r.ownerCivId === myId);
+    fillSelect($('tradeFromRegion'), myRegions, (r) => r.id, (r) => r.name);
+    fillSelect($('tradeToRegion'), allExplored, (r) => r.id, (r) => `${r.name}${r.ownerCivName ? ' · ' + r.ownerCivName : ''}`);
+    fillSelect($('geoRegionId'), allExplored, (r) => r.id, (r) => `${r.name}（${r.terrainLabel || r.terrain || ''}）`);
+    fillSelect($('geoTargetRegionId'), allExplored, (r) => r.id, (r) => `${r.name}（${r.terrainLabel || r.terrain || ''}）`);
+    syncGeoFields();
+  }
+
+  function syncGeoFields() {
+    const t = $('geoProjectType')?.value || 'CANAL';
+    const wrap = $('geoTargetWrap');
+    if (wrap) wrap.hidden = t === 'GREENING';
+  }
+
+  function renderTradeRoutesOnMap() {
+    const layer = $('tradeRouteLayer');
+    if (!layer) return;
+    layer.textContent = '';
+    if (!Array.isArray(_routesCache) || _routesCache.length === 0) return;
+
+    for (const r of _routesCache) {
+      if (!r || r.active === false) continue;
+      const from = B.getRegionCenter(Number(r.fromRegionId));
+      const to = B.getRegionCenter(Number(r.toRegionId));
+      if (!from || !to) continue;
+      const mx = (from.x + to.x) / 2;
+      const my = (from.y + to.y) / 2;
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const curve = Math.min(len * 0.22, 36);
+      const cx = mx + (-dy / len) * curve;
+      const cy = my + (dx / len) * curve;
+
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('class', 'trade-route-curve');
+      path.setAttribute('d', `M ${from.x} ${from.y} Q ${cx} ${cy} ${to.x} ${to.y}`);
+      layer.appendChild(path);
+    }
+  }
+
+  async function loadTradeData() {
+    try {
+      const data = await B.api(B.withSession('/api/trade/routes'), { cache: 'no-store' });
+      const routes = Array.isArray(data) ? data : ((data && Array.isArray(data.routes)) ? data.routes : []);
+      _routesCache = routes;
+      renderTradeRoutes(routes, data && data.scarcityNote);
+      renderTradeRoutesOnMap();
+    } catch (err) {
+      B.showError('加载商路数据失败：' + err.message);
+    }
+  }
+
+  function renderTradeRoutes(routes, scarcityNote) {
+    const scBox = $('tradeScarcityBox');
+    if (scBox) {
+      if (scarcityNote) {
+        scBox.textContent = String(scarcityNote);
+        scBox.hidden = false;
+      } else {
+        scBox.hidden = true;
+      }
+    }
+
+    const list = $('tradeRoutesList');
+    if (!list) return;
+    list.textContent = '';
+    if (!routes || routes.length === 0) {
+      setListEmpty(list, '暂无活跃商路');
+      return;
+    }
+
+    const myId = B.getPlayerCivId();
+    for (const r of routes) {
+      const card = document.createElement('div');
+      card.className = 'exp-item-card';
+      const top = document.createElement('div');
+      top.className = 'exp-item-title';
+      const t = document.createElement('span');
+      t.textContent = `${regionNameById(r.fromRegionId)} ⇄ ${regionNameById(r.toRegionId)}`;
+      const meta = document.createElement('span');
+      meta.className = 'exp-item-meta';
+      meta.textContent = `${r.active === false ? '已中断' : '年收益 +' + (r.valuePerYear ?? 0)}`;
+      top.appendChild(t);
+      top.appendChild(meta);
+      card.appendChild(top);
+      const b = document.createElement('div');
+      b.textContent = `经营方：${civNameById(r.ownerCivId)}${r.partnerCivId ? ' · 贸易伙伴：' + civNameById(r.partnerCivId) : ''}`;
+      card.appendChild(b);
+
+      const actions = document.createElement('div');
+      actions.className = 'exp-card-actions';
+      if (myId && r.ownerCivId === myId) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.textContent = '撤销商路';
+        delBtn.addEventListener('click', () => deleteTradeRoute(r.id));
+        actions.appendChild(delBtn);
+      } else if (r.active !== false) {
+        const raidBtn = document.createElement('button');
+        raidBtn.type = 'button';
+        raidBtn.className = 'btn-war-sm';
+        raidBtn.textContent = '劫掠商队';
+        raidBtn.addEventListener('click', () => raidTradeRoute(r.id));
+        actions.appendChild(raidBtn);
+      }
+      if (actions.children.length > 0) card.appendChild(actions);
+      list.appendChild(card);
+    }
+  }
+
+  async function createTradeRoute() {
+    const fromRegionId = Number($('tradeFromRegion')?.value || 0);
+    const toRegionId = Number($('tradeToRegion')?.value || 0);
+    if (!fromRegionId || !toRegionId || fromRegionId === toRegionId) {
+      B.showError('请选择不同的起点与终点区域');
+      return;
+    }
+    try {
+      const res = await B.post('/api/trade/route', sessionBody({ fromRegionId, toRegionId }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '商路已开辟！', 3000);
+        await Promise.all([loadTradeData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '开辟商路失败');
+      }
+    } catch (err) {
+      B.showError('开辟商路失败：' + err.message);
+    }
+  }
+
+  async function deleteTradeRoute(id) {
+    try {
+      const res = await B.api(B.withSession(`/api/trade/route/${encodeURIComponent(id)}`), { method: 'DELETE' });
+      if (res && res.ok) {
+        B.showNotice(res.message || '已撤销商路', 2500);
+        await loadTradeData();
+      } else {
+        B.showError((res && (res.message || res.error)) || '撤销商路失败');
+      }
+    } catch (err) {
+      B.showError('撤销商路失败：' + err.message);
+    }
+  }
+
+  async function raidTradeRoute(id) {
+    try {
+      const res = await B.post('/api/trade/raid', sessionBody({ routeId: id }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '商队劫掠成功！', 3000);
+        await Promise.all([loadTradeData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '劫掠失败');
+      }
+    } catch (err) {
+      B.showError('劫掠失败：' + err.message);
+    }
+  }
+
+  async function loadGeoData() {
+    try {
+      const data = await B.api(B.withSession('/api/geo/state'), { cache: 'no-store' });
+      const warming = Math.max(0, Math.min(100, Number(data && data.globalWarmingIndex) || 0));
+      const bar = $('geoWarmingBar');
+      const txt = $('geoWarmingText');
+      if (bar) bar.style.width = `${warming}%`;
+      if (txt) txt.textContent = `${warming} / 100`;
+      const wb = $('geoWinterBadge');
+      if (wb) {
+        const yrs = Number(data && data.nuclearWinterYears) || 0;
+        wb.textContent = yrs > 0 ? `☢ 核冬天持续中：剩余 ${yrs} 年（粮食减产）` : '当前无核冬天影响';
+      }
+      const list = $('geoProjectsList');
+      if (list) {
+        list.textContent = '';
+        const projects = (data && Array.isArray(data.projects)) ? data.projects : [];
+        if (projects.length === 0) setListEmpty(list, '尚无已竣工超级工程');
+        for (const p of projects) {
+          const desc = p.targetRegionId
+            ? `${regionNameById(p.regionId)} ⇄ ${regionNameById(p.targetRegionId)}`
+            : regionNameById(p.regionId);
+          appendCard(list, `${p.type || '工程'} · ${desc}`, p.builtYear ? `Y${p.builtYear}` : '', p.summary || '');
+        }
+      }
+    } catch (err) {
+      B.showError('加载气候工程数据失败：' + err.message);
+    }
+  }
+
+  async function buildGeoProject() {
+    const projectType = $('geoProjectType')?.value || 'CANAL';
+    const regionId = Number($('geoRegionId')?.value || 0);
+    const targetRegionId = projectType === 'GREENING' ? null : Number($('geoTargetRegionId')?.value || 0);
+    if (!regionId) { B.showError('请选择工程区域'); return; }
+    if (projectType !== 'GREENING' && (!targetRegionId || targetRegionId === regionId)) {
+      B.showError('运河/跨海大桥需要两个不同区域');
+      return;
+    }
+    try {
+      const res = await B.post('/api/geo/project', sessionBody({ projectType, regionId, targetRegionId }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '超级工程竣工！', 3500);
+        await Promise.all([loadGeoData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '工程立项失败');
+      }
+    } catch (err) {
+      B.showError('工程建造失败：' + err.message);
+    }
+  }
+
+  async function openTradeGeoModal(tabKey) {
+    const modal = $('tradeGeoModal');
+    if (!modal) return;
+    modal.hidden = false;
+    switchTgTab(tabKey || 'trade');
+    populateTradeGeoSelectors();
+    await Promise.all([loadTradeData(), loadGeoData()]);
+  }
+
+  // ==================== Wave 2：#13 战线司令部（多回合行军与围城） ====================
+
+  function renderCampaignsOnMap() {
+    const layer = $('campaignLayer');
+    if (!layer) return;
+    layer.textContent = '';
+    if (!Array.isArray(_campaignsCache) || _campaignsCache.length === 0) return;
+
+    for (const c of _campaignsCache) {
+      if (!c || c.status !== 'ACTIVE') continue;
+      const from = B.getRegionCenter(Number(c.fromRegionId));
+      const to = B.getRegionCenter(Number(c.targetRegionId));
+      if (!from || !to) continue;
+
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('class', 'campaign-arrow-line');
+      path.setAttribute('d', `M ${from.x} ${from.y} L ${to.x} ${to.y}`);
+      layer.appendChild(path);
+
+      const mx = (from.x + to.x) / 2;
+      const my = (from.y + to.y) / 2;
+      const bg = document.createElementNS(SVG_NS, 'rect');
+      bg.setAttribute('x', String(mx - 10));
+      bg.setAttribute('y', String(my - 4.6));
+      bg.setAttribute('width', '20');
+      bg.setAttribute('height', '9.2');
+      bg.setAttribute('rx', '4.6');
+      bg.setAttribute('class', 'campaign-badge-bg');
+      layer.appendChild(bg);
+
+      const txt = document.createElementNS(SVG_NS, 'text');
+      txt.setAttribute('x', String(mx));
+      txt.setAttribute('y', String(my + 1.8));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('class', 'campaign-badge-txt');
+      txt.textContent = `${Math.round(Number(c.siegeProgress) || 0)}%`;
+      layer.appendChild(txt);
+    }
+  }
+
+  function populateWarSelectors() {
+    const myId = B.getPlayerCivId();
+    const allExplored = (B.getLastRegions() || []).filter((r) => r && r.explored !== false);
+    const myRegions = allExplored.filter((r) => r.ownerCivId === myId);
+    fillSelect($('warFromRegion'), myRegions, (r) => r.id, (r) => r.name);
+    fillSelect($('warTargetRegion'), allExplored.filter((r) => r.ownerCivId !== myId), (r) => r.id, (r) => `${r.name}${r.ownerCivName ? ' · ' + r.ownerCivName : ' · 无主'}`);
+  }
+
+  async function loadWarData() {
+    populateWarSelectors();
+    try {
+      const data = await B.api(B.withSession('/api/war/campaigns'), { cache: 'no-store' });
+      const list = Array.isArray(data) ? data : ((data && Array.isArray(data.campaigns)) ? data.campaigns : []);
+      _campaignsCache = list;
+      renderWarCampaigns(list);
+      renderCampaignsOnMap();
+    } catch (err) {
+      B.showError('加载战线数据失败：' + err.message);
+    }
+  }
+
+  function renderWarCampaigns(campaigns) {
+    const list = $('warCampaignsList');
+    if (!list) return;
+    list.textContent = '';
+    if (!campaigns || campaigns.length === 0) {
+      setListEmpty(list, '当前暂无进行中或历史战线');
+      return;
+    }
+
+    for (const c of campaigns) {
+      const card = document.createElement('div');
+      card.className = 'exp-item-card';
+      const top = document.createElement('div');
+      top.className = 'exp-item-title';
+      const t = document.createElement('span');
+      t.textContent = `${regionNameById(c.fromRegionId)} → ${regionNameById(c.targetRegionId)}`;
+      const meta = document.createElement('span');
+      meta.className = 'exp-item-meta';
+      meta.textContent = `${c.status || 'ACTIVE'} · 始于 Y${c.startYear ?? '?'}`;
+      top.appendChild(t);
+      top.appendChild(meta);
+      card.appendChild(top);
+      card.appendChild(makeMeterRow('补给线', c.supply ?? 0, 100, 'supply', `${Math.round(Number(c.supply) || 0)}%`));
+      card.appendChild(makeMeterRow('围城度', c.siegeProgress ?? 0, 100, 'siege', `${Math.round(Number(c.siegeProgress) || 0)}%`));
+
+      if (c.status === 'ACTIVE') {
+        const actions = document.createElement('div');
+        actions.className = 'exp-card-actions';
+        const ops = [
+          { key: 'REINFORCE', label: '增援推进' },
+          { key: 'CUT_SUPPLY', label: '断敌补给' },
+          { key: 'SCORCHED_EARTH', label: '焦土强攻', cls: 'btn-war-sm' },
+          { key: 'TRUCE', label: '停战撤军' },
+        ];
+        for (const op of ops) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = op.label;
+          if (op.cls) btn.className = op.cls;
+          btn.addEventListener('click', () => runCampaignAction(c.id, op.key));
+          actions.appendChild(btn);
+        }
+        card.appendChild(actions);
+      }
+      list.appendChild(card);
+    }
+  }
+
+  async function launchCampaign() {
+    const fromRegionId = Number($('warFromRegion')?.value || 0);
+    const targetRegionId = Number($('warTargetRegion')?.value || 0);
+    if (!fromRegionId || !targetRegionId) { B.showError('请选择出击基地与围城目标'); return; }
+    try {
+      const res = await B.post('/api/war/campaign', sessionBody({ fromRegionId, targetRegionId }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '战役已发起！', 3500);
+        await Promise.all([loadWarData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '发起战役失败');
+      }
+    } catch (err) {
+      B.showError('发起战役失败：' + err.message);
+    }
+  }
+
+  async function runCampaignAction(campaignId, action) {
+    try {
+      const res = await B.post(`/api/war/campaign/${encodeURIComponent(campaignId)}/action`, sessionBody({ action }));
+      if (res && res.ok) {
+        B.showNotice(res.message || '战线指令已执行', 3000);
+        await Promise.all([loadWarData(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '战线操作失败');
+      }
+    } catch (err) {
+      B.showError('战线操作失败：' + err.message);
+    }
+  }
+
+  async function openWarModal() {
+    const modal = $('warModal');
+    if (!modal) return;
+    modal.hidden = false;
+    await loadWarData();
+  }
+
+  async function refreshWave2OverlaysSilent() {
+    try {
+      const [td, wd] = await Promise.all([
+        B.api(B.withSession('/api/trade/routes'), { cache: 'no-store' }).catch(() => null),
+        B.api(B.withSession('/api/war/campaigns'), { cache: 'no-store' }).catch(() => null),
+      ]);
+      if (td) _routesCache = Array.isArray(td) ? td : ((td.routes) || []);
+      if (wd) _campaignsCache = Array.isArray(wd) ? wd : ((wd.campaigns) || []);
+      renderTradeRoutesOnMap();
+      renderCampaignsOnMap();
+    } catch (e) { /* ignore */ }
+  }
+
   // ==================== 事件绑定与启动 ====================
 
   function bindExpansion() {
@@ -587,19 +1244,28 @@
     $('closeForgeModal')?.addEventListener('click', () => { $('forgeModal').hidden = true; });
     $('forgeModal')?.addEventListener('click', (e) => { if (e.target === $('forgeModal')) $('forgeModal').hidden = true; });
 
-    // 从领袖外交浮层一键直达谈判桌
+    $('openCourtModal')?.addEventListener('click', () => openCourtModal('cabinet'));
+    $('closeCourtModal')?.addEventListener('click', () => { $('courtModal').hidden = true; });
+    $('courtModal')?.addEventListener('click', (e) => { if (e.target === $('courtModal')) $('courtModal').hidden = true; });
+
+    $('openTradeGeoModal')?.addEventListener('click', () => openTradeGeoModal('trade'));
+    $('closeTradeGeoModal')?.addEventListener('click', () => { $('tradeGeoModal').hidden = true; });
+    $('tradeGeoModal')?.addEventListener('click', (e) => { if (e.target === $('tradeGeoModal')) $('tradeGeoModal').hidden = true; });
+
+    $('openWarModal')?.addEventListener('click', openWarModal);
+    $('closeWarModal')?.addEventListener('click', () => { $('warModal').hidden = true; });
+    $('warModal')?.addEventListener('click', (e) => { if (e.target === $('warModal')) $('warModal').hidden = true; });
+
     $('ldpNegotiate')?.addEventListener('click', () => {
       const target = B.getDipTargetCiv && B.getDipTargetCiv();
       if (B.closeLeaderDipPopover) B.closeLeaderDipPopover();
       openIntrigueModal('neg', target ? target.id : null);
     });
 
-    document.querySelectorAll('[data-itab]').forEach((btn) => {
-      btn.addEventListener('click', () => switchIntrigueTab(btn.dataset.itab));
-    });
-    document.querySelectorAll('[data-ftab]').forEach((btn) => {
-      btn.addEventListener('click', () => switchForgeTab(btn.dataset.ftab));
-    });
+    document.querySelectorAll('[data-itab]').forEach((btn) => btn.addEventListener('click', () => switchIntrigueTab(btn.dataset.itab)));
+    document.querySelectorAll('[data-ftab]').forEach((btn) => btn.addEventListener('click', () => switchForgeTab(btn.dataset.ftab)));
+    document.querySelectorAll('[data-ctab]').forEach((btn) => btn.addEventListener('click', () => switchCourtTab(btn.dataset.ctab)));
+    document.querySelectorAll('[data-tgtab]').forEach((btn) => btn.addEventListener('click', () => switchTgTab(btn.dataset.tgtab)));
 
     $('negTargetCiv')?.addEventListener('change', () => { renderOfferBox(null); loadIntrigueState(); });
     $('negSendBtn')?.addEventListener('click', sendNegotiation);
@@ -616,14 +1282,28 @@
     $('doctrineForgeBtn')?.addEventListener('click', submitDoctrine);
     $('unitForgeBtn')?.addEventListener('click', submitUnit);
 
+    $('courtRegimeBtn')?.addEventListener('click', submitCourtRegime);
+    $('heroRecruitBtn')?.addEventListener('click', recruitHero);
+
+    $('tradeCreateBtn')?.addEventListener('click', createTradeRoute);
+    $('geoProjectType')?.addEventListener('change', syncGeoFields);
+    $('geoBuildBtn')?.addEventListener('click', buildGeoProject);
+
+    $('warLaunchBtn')?.addEventListener('click', launchCampaign);
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      if ($('intrigueModal') && !$('intrigueModal').hidden) $('intrigueModal').hidden = true;
-      else if ($('forgeModal') && !$('forgeModal').hidden) $('forgeModal').hidden = true;
+      for (const id of ['warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
+        const el = $(id);
+        if (el && !el.hidden) { el.hidden = true; return; }
+      }
     });
 
     B.registerMapOverlay(renderWondersOnMap);
+    B.registerMapOverlay(renderTradeRoutesOnMap);
+    B.registerMapOverlay(renderCampaignsOnMap);
     refreshCreationsSilent();
+    refreshWave2OverlaysSilent();
   }
 
   if (document.readyState === 'loading') {
