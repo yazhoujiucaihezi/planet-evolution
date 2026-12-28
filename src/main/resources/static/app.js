@@ -1878,7 +1878,15 @@ function renderMainMap(regions) {
 
   rebuildRegionCenters();
   renderYieldOverlay(regions);
+  for (const fn of _mapOverlayCallbacks) {
+    try { fn(regions); } catch (e) { /* ignore overlay errors */ }
+  }
   updateMainMapView();
+}
+
+const _mapOverlayCallbacks = [];
+function registerMapOverlay(fn) {
+  if (typeof fn === 'function') _mapOverlayCallbacks.push(fn);
 }
 
 function rebuildRegionCenters() {
@@ -2210,6 +2218,7 @@ function initMapEvents() {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const tag = event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (event.target && event.target.isContentEditable)) return;
+    if (document.querySelector('.tech-overlay:not([hidden])')) return;
     if (event.key === 'y' || event.key === 'Y') toggleYieldOverlay();
   });
 
@@ -2228,6 +2237,7 @@ const PAN_KEY_MAP = {
 };
 
 function isAnyModalOpen() {
+  if (document.querySelector('.tech-overlay:not([hidden])')) return true;
   const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay'];
   for (const id of modalIds) {
     const el = $(id);
@@ -3726,6 +3736,26 @@ function showNoCivNotice(aliveCivCount) {
   });
   document.getElementById('joinWaitCiv')?.addEventListener('click', () => box.remove());
 }
+
+// 供 expansion.js 扩展模块安全接入（不污染核心逻辑）
+window.PlanetBridge = {
+  api,
+  post,
+  withSession,
+  getSessionId: () => sessionId,
+  getPlayerCivId: () => playerCivId,
+  getLastRegions: () => lastRegions,
+  getLastWorldState: () => lastWorldState,
+  getDipTargetCiv: () => _dipTargetCiv,
+  closeLeaderDipPopover,
+  getRegionCenter,
+  refresh,
+  showNotice,
+  showError,
+  escapeHtml,
+  openConfirmModal,
+  registerMapOverlay,
+};
 
 // 启动
 bind();

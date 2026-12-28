@@ -1,0 +1,247 @@
+/* Wave 1 扩展玩法样式（严格沿用皇家蓝 #0b1626 / 古铜金 #e5c678 / --civ-muted，禁止使用 --muted） */
+
+.ldp-negotiate-btn {
+  grid-column: 1 / -1;
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.28), rgba(127, 100, 44, 0.22));
+  border-color: #c9a24b;
+  color: #f6e4bc;
+  font-weight: 700;
+}
+
+/* 顶栏下方扩展浮坞（科技树徽章右侧） */
+.expansion-dock {
+  position: fixed;
+  top: 62px;
+  left: 94px;
+  z-index: 104;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, rgba(16, 32, 52, 0.94), rgba(11, 22, 38, 0.96));
+  border: 1px solid #c9a24b;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(229, 198, 120, 0.16), 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.dock-pill {
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f3ead7;
+  background: rgba(21, 40, 66, 0.85);
+  border: 1px solid rgba(201, 162, 75, 0.45);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dock-pill:hover {
+  border-color: #e5c678;
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.3), rgba(127, 100, 44, 0.28));
+  color: #fff5d9;
+}
+
+/* 奇观地图星标 */
+.wonder-marker-diamond {
+  fill: #e5c678;
+  stroke: #0b1626;
+  stroke-width: 0.9;
+}
+.wonder-marker-bg {
+  fill: rgba(11, 22, 38, 0.92);
+  stroke: #e5c678;
+  stroke-width: 0.65;
+}
+.wonder-marker-text {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 4.8px;
+  font-weight: 700;
+  fill: #f9e6b2;
+}
+
+/* 弹窗主体 */
+.exp-dialog {
+  width: min(860px, 95vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.exp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.exp-tab {
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  background: rgba(11, 22, 38, 0.72);
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  color: var(--civ-muted, #c6b99c);
+  cursor: pointer;
+}
+.exp-tab.active {
+  background: linear-gradient(180deg, #dcba65, #9a7628);
+  border-color: #f3dba0;
+  color: #0b1626;
+}
+.exp-body {
+  margin-top: 12px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-right: 4px;
+}
+.exp-pane { display: flex; flex-direction: column; gap: 10px; }
+.exp-pane[hidden] { display: none; }
+
+.exp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.exp-input-row input { flex: 1 1 auto; width: auto; padding: 8px 10px; font-size: 13px; }
+.exp-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.exp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--civ-muted, #c6b99c);
+}
+.exp-field[hidden] { display: none; }
+.exp-field input, .exp-field select { width: 100%; padding: 7px 9px; font-size: 12.5px; }
+
+.exp-subcard {
+  background: rgba(8, 17, 30, 0.8);
+  border: 1px solid rgba(201, 162, 75, 0.32);
+  border-radius: 9px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.exp-section-title {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e5c678;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.22);
+  padding-bottom: 4px;
+}
+.exp-hint { font-size: 11.5px; color: var(--civ-muted, #c6b99c); line-height: 1.4; }
+.exp-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(201, 162, 75, 0.16);
+  border: 1px solid rgba(201, 162, 75, 0.45);
+  color: #f6e4bc;
+  font-variant-numeric: tabular-nums;
+}
+
+.exp-chat-log {
+  min-height: 150px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  background: rgba(5, 11, 20, 0.78);
+  border: 1px solid rgba(201, 162, 75, 0.26);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.exp-msg {
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #f0eadc;
+  background: rgba(21, 40, 66, 0.72);
+  border-left: 3px solid #c9a24b;
+}
+.exp-msg.player {
+  align-self: flex-end;
+  max-width: 82%;
+  border-left: none;
+  border-right: 3px solid #4fd1ff;
+  background: rgba(20, 52, 82, 0.85);
+}
+.exp-msg.ai { align-self: flex-start; max-width: 86%; }
+.exp-msg-role { font-size: 10.5px; color: var(--civ-muted, #c6b99c); margin-bottom: 2px; }
+
+.exp-offer-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(64, 48, 16, 0.9), rgba(28, 22, 12, 0.92));
+  border: 1px solid #e5c678;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.exp-offer-box[hidden] { display: none; }
+.exp-offer-text { font-size: 12.5px; color: #fff0c8; font-weight: 600; flex: 1 1 auto; }
+
+.exp-result-box {
+  padding: 8px 11px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: rgba(15, 36, 54, 0.88);
+  border: 1px solid #4fd1ff;
+  color: #dff7ff;
+  line-height: 1.45;
+}
+.exp-result-box[hidden] { display: none; }
+.exp-result-box.err { border-color: #e0524c; background: rgba(62, 20, 22, 0.88); color: #ffd4d2; }
+
+.exp-card-list {
+  display: grid;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.exp-item-card {
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: rgba(12, 24, 40, 0.82);
+  border: 1px solid rgba(201, 162, 75, 0.28);
+  font-size: 12px;
+  line-height: 1.45;
+  color: #f0eadc;
+}
+.exp-item-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  color: #e5c678;
+  margin-bottom: 2px;
+}
+.exp-item-meta { font-size: 11px; color: var(--civ-muted, #c6b99c); font-variant-numeric: tabular-nums; }
+.exp-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--civ-muted, #c6b99c);
+  border: 1px dashed rgba(201, 162, 75, 0.24);
+  border-radius: 7px;
+}
+
+@media (max-width: 900px) {
+  .exp-grid-2 { grid-template-columns: 1fr; }
+  .expansion-dock { top: 136px; left: 16px; }
+}

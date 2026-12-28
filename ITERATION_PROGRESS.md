@@ -32,3 +32,4 @@
 | Sprint C | `ff0b1dd` | done | 18% | Multi-provider AI, Fast/Smart routing, timeouts/retries, dual pools, local fast-path, `#aiSettingsModal`, 33/33 JUnit 5 PASS (`@check` PASS) |
 | Sprint D | `65589ba` | done | 96% | SQLite multi-slot saves, `TerrainCalculator`, portable `run.ps1`/`start.bat`, multiplayer fast-path guard, `#saveSlotsModal`, 34/34 JUnit 5 PASS (`@check` PASS) |
 | Sprint E (Auto-Center + Backend Compress) | `c3c11bd` / `32fd3fa` / `9e249db` | done | 61% | Player territory camera auto-center + 29/30 SVG mapping + `no-cache` headers + `src/main/java` `-3,290` lines (`-28.4%`), 34/34 JUnit 5 PASS (`@check` PASS + live browser PASS) |
+| Wave 1 (#1 #2 #3 #4 #5 #6) | pending | done | 48% | Multi-round negotiation/treaties, secret pacts/diaries, 5 espionage missions, map wonders, doctrines/spread, era-gated custom units, `GameplayTickHook` (`ObjectProvider`), `expansion.js`/`expansion.css`, 39/39 JUnit 5 PASS (`@check` PASS) |

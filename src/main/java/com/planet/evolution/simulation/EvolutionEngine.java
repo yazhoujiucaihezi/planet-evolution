@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.ai.NarrativeExecutor;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.GameplayTickHook;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
@@ -103,6 +105,38 @@ public class EvolutionEngine {
     private ObjectMapper objectMapper;
     @Autowired(required = false)
     private PlayerService playerService;
+    private volatile List<GameplayTickHook> tickHooks = List.of();
+    private volatile ObjectProvider<GameplayTickHook> tickHookProvider;
+    private volatile boolean hooksResolved = false;
+    private final Object tickHooksLock = new Object();
+
+    /** 供纯单元测试直接注入钩子列表。 */
+    public void setTickHooks(List<GameplayTickHook> hooks) {
+        this.tickHooks = hooks == null ? List.of() : List.copyOf(hooks);
+        this.hooksResolved = true;
+    }
+
+    /** 供 Spring 通过 ObjectProvider 惰性解析钩子，彻底避免与 GameplayTickHook 实现类的循环依赖。 */
+    @Autowired(required = false)
+    public void setTickHookProvider(ObjectProvider<GameplayTickHook> provider) {
+        this.tickHookProvider = provider;
+        this.hooksResolved = false;
+    }
+
+    private List<GameplayTickHook> resolvedHooks() {
+        if (!hooksResolved) {
+            synchronized (tickHooksLock) {
+                if (!hooksResolved) {
+                    ObjectProvider<GameplayTickHook> p = this.tickHookProvider;
+                    if (p != null) {
+                        this.tickHooks = List.copyOf(p.orderedStream().toList());
+                    }
+                    this.hooksResolved = true;
+                }
+            }
+        }
+        return tickHooks;
+    }
 
     private final Queue<String> pendingAiReplies = new ConcurrentLinkedQueue<>();
 
@@ -229,6 +263,7 @@ public class EvolutionEngine {
         if (world.getYear() > 0 && world.getYear() % aiTickInterval() == 0) { aiTick(); }
         checkEraPromotion();
         checkDiplomacy(world.getYear());
+        for (GameplayTickHook hook : resolvedHooks()) { hook.onTick(world.getYear()); }
         checkPlayerExtinction(world.getYear());
     }
 
@@ -2012,6 +2047,7 @@ public class EvolutionEngine {
         playerPeaceYears = 0;
         coalitionMembers.clear();
         stateLock.withWriteLock(pendingDiplomacyQueues::clear);
+        for (GameplayTickHook hook : resolvedHooks()) { hook.onReset(); }
     }
 
     public record StartEra(String key, String label, int minCivs, int maxCivs, int points, int eraIndex) {

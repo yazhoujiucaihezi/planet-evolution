@@ -23,6 +23,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.CreationForgeService;
+import com.planet.evolution.gameplay.DiplomacyIntrigueService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.mapper.impl.WorldMapperImpl;
 import com.planet.evolution.model.Civilization;
@@ -101,10 +103,14 @@ public class ChatController {
     @Autowired(required = false) private ChatRoomService chatRoomService;
     @Autowired(required = false) private WorldBroadcaster broadcaster;
     @Autowired(required = false) private ClockService clockService;
+    @Autowired(required = false) private CreationForgeService creationForge;
+    @Autowired(required = false) private DiplomacyIntrigueService intrigueService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
     public void setClockService(ClockService c) { this.clockService = c; }
+    public void setCreationForge(CreationForgeService f) { this.creationForge = f; }
+    public void setIntrigueService(DiplomacyIntrigueService i) { this.intrigueService = i; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -363,14 +369,17 @@ public class ChatController {
         player.breakAlliance(def.getId());
         def.breakAlliance(player.getId());
 
-        int defBonus = region.getDefenseBonus();
+        int defBonus = region.getDefenseBonus()
+                + (creationForge == null ? 0 : creationForge.wonderDefenseBonus(region.getId()) + creationForge.customDefenseBonus(def.getId(), region));
+        double effectiveAtk = player.getPopulation() * (creationForge == null ? 1.0 : creationForge.customAttackMultiplier(player.getId(), region));
         double effectiveDef = def.getPopulation() * TerrainCalculator.defenseMultiplier(defBonus);
-        double ratio = effectiveDef <= 0 ? Double.MAX_VALUE : player.getPopulation() / effectiveDef;
+        double ratio = effectiveDef <= 0 ? Double.MAX_VALUE : effectiveAtk / effectiveDef;
         boolean crushed = ratio > 3.0;
         double defLossRate = crushed ? 1.0 : ratio > 1.5 ? 0.60 : ratio >= 0.7 ? 0.30 : 0.0;
         double plyLossRate = ratio > 1.5 ? 0.0 : ratio >= 0.7 ? 0.30 : 0.40;
         String balance = crushed ? "碾压" : ratio > 1.5 ? "占优" : ratio >= 0.7 ? "势均力敌" : "劣势";
-        plyLossRate = Math.min(0.90, plyLossRate + TerrainCalculator.moveAttrition(region.getMoveCost()));
+        boolean ignoreAttr = creationForge != null && creationForge.ignoresMoveAttrition(player.getId(), region);
+        if (!ignoreAttr) plyLossRate = Math.min(0.90, plyLossRate + TerrainCalculator.moveAttrition(region.getMoveCost()));
 
         long defLeft = Math.max(0, def.getPopulation() - Math.round(def.getPopulation() * defLossRate));
         long plyLeft = Math.max(0, player.getPopulation() - Math.round(player.getPopulation() * plyLossRate));
@@ -385,6 +394,8 @@ public class ChatController {
         }
         if (defDied) extinguish(def, year, "人口凋零，文明灭亡"); else def.setPopulation(defLeft);
         if (plyDied) extinguish(player, year, "人口凋零，文明灭亡"); else player.setPopulation(plyLeft);
+        String pactNote = (intrigueService != null && !defDied) ? intrigueService.onPlayerAttack(player.getId(), def.getId()) : null;
+        if (pactNote != null && def.getPopulation() < extLine) { defDied = true; extinguish(def, year, "人口凋零，文明灭亡"); }
         boolean annexed = defDied && !plyDied;
         if (annexed) annex(player, region);
 
@@ -400,7 +411,8 @@ public class ChatController {
                         + "（" + balance + "，双方损失 " + pp + "% / " + dp + "%）"
                         + (plyDied ? "，玩家文明灭亡" : annexed ? "，灭其国并吞并该地" : ""), RARITY_ATTACK);
         return "你进攻" + def.getName() + "的" + region.getName() + "（" + balance + terrainNote
-                + "）：你损失约" + pp + "%人口，对方损失约" + dp + "%人口" + suffix;
+                + "）：你损失约" + pp + "%人口，对方损失约" + dp + "%人口" + suffix
+                + (pactNote == null ? "" : "\n" + pactNote);
     }
 
     private String doNuke(Civilization player, List<Long> targetCivIds, List<CombatEvent> combats) {

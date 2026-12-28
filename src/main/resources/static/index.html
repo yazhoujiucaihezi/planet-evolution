@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/expansion.css?v=4">
 </head>
 <body>
   <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
@@ -126,6 +127,9 @@
     <g id="mapTintLayer" pointer-events="none"></g>
     <g id="mapBorderLayer" pointer-events="none"></g>
     <g id="yieldOverlayLayer" pointer-events="none"></g>
+    <g id="tradeRouteLayer" pointer-events="none"></g>
+    <g id="wonderLayer" pointer-events="none"></g>
+    <g id="campaignLayer" pointer-events="none"></g>
     <g id="fxLayer" pointer-events="none"></g>
   </svg>
 
@@ -217,8 +221,15 @@
       <button id="ldpWar" class="btn-war-sm" type="button">宣战</button>
       <button id="ldpChat" type="button">私聊</button>
       <button id="ldpLocate" type="button">定位首都</button>
+      <button id="ldpNegotiate" class="ldp-negotiate-btn" type="button">谈判桌</button>
     </div>
   </div>
+
+  <!-- 扩展功能浮坞（科技树圆章右侧，不遮挡侧栏/小地图/底栏/回合轮） -->
+  <nav id="expansionDock" class="expansion-dock" aria-label="扩展玩法">
+    <button id="openIntrigueModal" class="dock-pill" type="button" title="多轮谈判、密约日记与间谍暗战">谈判/谍战</button>
+    <button id="openForgeModal" class="dock-pill" type="button" title="AI 奇观地标、创教立法与自定义兵种">造物工坊</button>
+  </nav>
 
   <!-- 左上角：文明 VI 科技树圆形金边徽章（带青色进度弧） -->
   <button id="openTechTree" class="tech-medallion" type="button" title="打开科技树" aria-label="打开科技树">
@@ -624,6 +635,158 @@
     </div>
   </div>
 
-  <script src="/app.js?v=3"></script>
+  <!-- Wave 1：多轮谈判 / 暗箱密约与日记 / 间谍暗战 -->
+  <div id="intrigueModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>外交博弈 · 秘阁与谍影</h2>
+        <div class="exp-tabs" role="tablist">
+          <button id="tabIntrigueNeg" class="exp-tab active" type="button" data-itab="neg">多轮谈判桌</button>
+          <button id="tabIntrigueDiary" class="exp-tab" type="button" data-itab="diary">暗箱密约与日记</button>
+          <button id="tabIntrigueSpy" class="exp-tab" type="button" data-itab="spy">间谍暗战</button>
+        </div>
+        <button id="closeIntrigueModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div id="intriguePaneNeg" class="exp-pane">
+          <div class="exp-row">
+            <label class="exp-field">谈判对象
+              <select id="negTargetCiv"></select>
+            </label>
+            <span id="negMoodBadge" class="exp-badge">关系 -</span>
+          </div>
+          <div id="negHistory" class="exp-chat-log"></div>
+          <div id="negOfferBox" class="exp-offer-box" hidden></div>
+          <div class="exp-row exp-input-row">
+            <input id="negMessageInput" type="text" maxlength="200" placeholder="输入谈判条件（例如：割让边境换取十年停战 / 共同夹击他国 / 进贡求和）">
+            <button id="negSendBtn" class="btn-primary-gold" type="button">递交国书</button>
+          </div>
+          <div class="exp-section-title">生效中的正式条约</div>
+          <div id="negTreatiesList" class="exp-card-list"></div>
+        </div>
+
+        <div id="intriguePaneDiary" class="exp-pane" hidden>
+          <div class="exp-grid-2">
+            <section class="exp-subcard">
+              <div class="exp-section-title">缔结秘密背刺协定</div>
+              <label class="exp-field">密约盟友<select id="pactAllyCiv"></select></label>
+              <label class="exp-field">背刺目标<select id="pactVictimCiv"></select></label>
+              <button id="pactSubmitBtn" class="btn-primary-gold" type="button">签署密约</button>
+              <div class="exp-section-title">已签密约</div>
+              <div id="pactList" class="exp-card-list"></div>
+            </section>
+            <section class="exp-subcard">
+              <div class="exp-section-title">查阅敌国秘密日记（需情报 ≥ 30）</div>
+              <div class="exp-row">
+                <select id="diaryTargetCiv"></select>
+                <button id="diaryLoadBtn" type="button">窃阅日记</button>
+              </div>
+              <div id="diaryStatus" class="exp-hint">选择文明后点击窃阅。</div>
+              <div id="diaryEntries" class="exp-card-list"></div>
+            </section>
+          </div>
+        </div>
+
+        <div id="intriguePaneSpy" class="exp-pane" hidden>
+          <div class="exp-subcard">
+            <div class="exp-grid-2">
+              <label class="exp-field">目标文明<select id="spyTargetCiv"></select></label>
+              <label class="exp-field">行动类型
+                <select id="spyMissionType">
+                  <option value="GATHER_INTEL">搜集情报（低耗 +25 情报）</option>
+                  <option value="STEAL_TECH">窃取科技（15 点）</option>
+                  <option value="INCITE_REVOLT">煽动叛乱（15 点）</option>
+                  <option value="ASSASSINATE">刺杀要员（15 点）</option>
+                  <option value="SOW_DISCORD">挑拨离间（15 点）</option>
+                  <option value="SABOTAGE_RESOURCE">破坏资源（15 点）</option>
+                </select>
+              </label>
+              <label class="exp-field" id="spyRegionWrap">目标区域（可选）<select id="spyRegionId"></select></label>
+              <label class="exp-field" id="spyThirdCivWrap" hidden>第三国（离间用）<select id="spyThirdCiv"></select></label>
+            </div>
+            <div class="exp-row">
+              <span id="spyIntelInfo" class="exp-hint">当前情报值：-</span>
+              <button id="spyRunBtn" class="btn-primary-gold" type="button">派遣间谍</button>
+            </div>
+            <div id="spyResultBox" class="exp-result-box" hidden></div>
+          </div>
+          <div class="exp-section-title">各国情报掌握度</div>
+          <div id="spyIntelList" class="exp-card-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wave 1：造物工坊（AI 奇观 / 创教与立法 / 自定义兵种） -->
+  <div id="forgeModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>帝国造物工坊</h2>
+        <div class="exp-tabs" role="tablist">
+          <button id="tabForgeWonder" class="exp-tab active" type="button" data-ftab="wonder">AI 奇观地标</button>
+          <button id="tabForgeDoctrine" class="exp-tab" type="button" data-ftab="doctrine">创教与立法</button>
+          <button id="tabForgeUnit" class="exp-tab" type="button" data-ftab="unit">自定义兵种</button>
+        </div>
+        <button id="closeForgeModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div id="forgePaneWonder" class="exp-pane">
+          <div class="exp-subcard">
+            <div class="exp-grid-2">
+              <label class="exp-field">建造区域（己方领土）<select id="wonderRegionId"></select></label>
+              <label class="exp-field">奇观名称<input id="wonderName" type="text" maxlength="40" placeholder="例如：万里长城 / 亚历山大灯塔"></label>
+            </div>
+            <label class="exp-field">奇观构想<input id="wonderDesc" type="text" maxlength="160" placeholder="描述奇观用途，如：依山筑城，御敌千里兼兴商旅"></label>
+            <div class="exp-row">
+              <span class="exp-hint">最低消耗：15 工业点或 20 总资源点</span>
+              <button id="wonderForgeBtn" class="btn-primary-gold" type="button">动工建造</button>
+            </div>
+          </div>
+          <div class="exp-section-title">世界奇观名录</div>
+          <div id="wonderList" class="exp-card-list"></div>
+        </div>
+
+        <div id="forgePaneDoctrine" class="exp-pane" hidden>
+          <div class="exp-subcard">
+            <div class="exp-grid-2">
+              <label class="exp-field">体系类型
+                <select id="doctrineKind">
+                  <option value="RELIGION">宗教</option>
+                  <option value="IDEOLOGY">意识形态</option>
+                  <option value="LAW">根本法典</option>
+                </select>
+              </label>
+              <label class="exp-field">名称<input id="doctrineName" type="text" maxlength="40" placeholder="例如：星辰拜火教 / 大同宪章"></label>
+            </div>
+            <label class="exp-field">核心教义/条文<input id="doctrineTenet" type="text" maxlength="180" placeholder="例如：尚武重商，鼓励格物致知但严惩叛徒"></label>
+            <div class="exp-row">
+              <span class="exp-hint">双刃剑加成，每 5 年沿疆界向邻国传播</span>
+              <button id="doctrineForgeBtn" class="btn-primary-gold" type="button">颁行天下</button>
+            </div>
+          </div>
+          <div class="exp-section-title">已创立教派与法典</div>
+          <div id="doctrineList" class="exp-card-list"></div>
+        </div>
+
+        <div id="forgePaneUnit" class="exp-pane" hidden>
+          <div class="exp-subcard">
+            <div class="exp-grid-2">
+              <label class="exp-field">兵种/黑科技名称<input id="unitName" type="text" maxlength="40" placeholder="例如：玄甲铁骑 / 山地重弩"></label>
+              <label class="exp-field">设计概念<input id="unitConcept" type="text" maxlength="180" placeholder="例如：适应山地作战的重装步骑（低时代禁核/激光/机甲等）"></label>
+            </div>
+            <div class="exp-row">
+              <span class="exp-hint">受当前时代严格审定，超越时代的概念会被驳回</span>
+              <button id="unitForgeBtn" class="btn-primary-gold" type="button">立项研发</button>
+            </div>
+          </div>
+          <div class="exp-section-title">已整编自定义兵种</div>
+          <div id="unitList" class="exp-card-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=4"></script>
+  <script src="/expansion.js?v=4"></script>
 </body>
 </html>
