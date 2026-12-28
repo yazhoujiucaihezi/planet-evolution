@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=6">
-  <link rel="stylesheet" href="/expansion.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
+  <link rel="stylesheet" href="/expansion.css?v=7">
 </head>
 <body>
   <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
@@ -234,7 +234,22 @@
     <button id="openWarModal" class="dock-pill" type="button" title="多回合行军、补给线与围城战役">战线司令部</button>
     <button id="toggleGodMode" class="dock-pill" type="button" title="开启/关闭天道造物主神迹工具条">天道神迹</button>
     <button id="openCrisisVictoryModal" class="dock-pill" type="button" title="史诗终局天灾与四维胜利进度">危机与胜利</button>
+    <button id="openTimelapseBar" class="dock-pill" type="button" title="时光机历史疆域延时回放">时光机</button>
+    <button id="openGazetteModal" class="dock-pill" type="button" title="AI 帝国公报与一键导出通史">帝国公报</button>
+    <button id="openCouncilModal" class="dock-pill" type="button" title="世界议会全局法案与拉票">世界议会</button>
+    <button id="openArenaModal" class="dock-pill" type="button" title="LLM 多模型观战竞技场">AI 竞技场</button>
   </nav>
+
+  <!-- Wave 4：时光机历史回放控制条 -->
+  <div id="timelapseBar" class="timelapse-bar" hidden>
+    <span class="tl-tag">⏳ 时光机</span>
+    <span id="tlYearLabel" class="tl-year">Y0</span>
+    <input id="tlSlider" class="tl-slider" type="range" min="0" max="0" value="0" aria-label="历史年份帧">
+    <button id="tlPlayBtn" type="button">播放</button>
+    <button id="tlSpeedBtn" type="button">1x</button>
+    <span id="tlMetaLabel" class="exp-hint"></span>
+    <button id="tlCloseBtn" class="legend-close" type="button" title="退出回放并恢复实时版图">×</button>
+  </div>
 
   <!-- Wave 3：活跃终局危机绯红预警横幅 -->
   <div id="crisisBanner" class="crisis-banner" hidden>
@@ -1003,7 +1018,94 @@
     </div>
   </div>
 
-  <script src="/app.js?v=6"></script>
-  <script src="/expansion.js?v=6"></script>
+  <!-- Wave 4：《帝国公报》与一键导出通史 -->
+  <div id="gazetteModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>《帝国公报》 · 史馆编年</h2>
+        <button id="closeGazetteModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div class="exp-row">
+          <button id="gazetteGenBtn" class="btn-primary-gold" type="button">生成新一期公报</button>
+          <div class="exp-card-actions" style="margin-top:0">
+            <button id="gazetteExportMdBtn" type="button">导出 Markdown (.md)</button>
+            <button id="gazetteExportHtmlBtn" type="button">导出独立网页 (.html)</button>
+          </div>
+        </div>
+        <article id="gazettePaper" class="gazette-paper">
+          <div class="gazette-masthead">
+            <div class="gazette-brand">THE IMPERIAL GAZETTE · 帝国公报</div>
+            <div id="gazetteMeta" class="gazette-meta">第 - 期 · Y-</div>
+          </div>
+          <h3 id="gazetteHeadline" class="gazette-headline">正在排版印刷……</h3>
+          <p id="gazetteLead" class="gazette-lead"></p>
+          <blockquote id="gazetteQuote" class="gazette-quote"></blockquote>
+          <p id="gazetteSatire" class="gazette-satire"></p>
+          <div class="gazette-rank-title">本期列强综合排行</div>
+          <div id="gazetteRanks" class="gazette-ranks"></div>
+        </article>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wave 4：世界议会 -->
+  <div id="councilModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>世界议会 · 全局法案</h2>
+        <button id="closeCouncilModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div class="exp-subcard">
+          <div class="exp-section-title">发起全球法案（通过可获 +25 外交胜利点）</div>
+          <div class="exp-grid-2">
+            <label class="exp-field">法案类型
+              <select id="councilCodeSelect">
+                <option value="NUCLEAR_NON_PROLIFERATION">核不扩散条约</option>
+                <option value="FREE_TRADE">全球自由贸易</option>
+                <option value="SANCTION_HEGEMON">联合制裁霸权国</option>
+                <option value="CLIMATE_ACCORD">星球气候协定</option>
+              </select>
+            </label>
+            <label class="exp-field" id="councilTargetWrap" hidden>制裁对象
+              <select id="councilTargetCiv"></select>
+            </label>
+          </div>
+          <div class="exp-row">
+            <span class="exp-hint">赞成票占优则法案生效；可花费 10 资源点游说 AI 转票</span>
+            <button id="councilProposeBtn" class="btn-primary-gold" type="button">提交议案</button>
+          </div>
+        </div>
+        <div class="exp-section-title">当前生效法案</div>
+        <div id="councilPoliciesList" class="exp-card-list"></div>
+        <div class="exp-section-title">表决中的议案</div>
+        <div id="councilResolutionsList" class="exp-card-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wave 4：LLM 观战竞技场 -->
+  <div id="arenaModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog">
+      <div class="tech-head">
+        <h2>LLM 观战竞技场 · 群星弈局</h2>
+        <button id="closeArenaModal" class="tech-close" type="button">关闭</button>
+      </div>
+      <div class="exp-body">
+        <div class="exp-subcard">
+          <div class="exp-row">
+            <span id="arenaSpectateHint" class="exp-hint">为不同文明绑定不同大模型，观看 AI 诸王争霸！</span>
+            <button id="arenaSpectateBtn" type="button">开启纯观战模式</button>
+          </div>
+        </div>
+        <div class="exp-section-title">模型绑定与综合排行榜</div>
+        <div id="arenaBoardList" class="exp-card-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=7"></script>
+  <script src="/expansion.js?v=7"></script>
 </body>
 </html>

@@ -1542,12 +1542,455 @@
       if (sel) sel.value = String(target.dataset.regionId);
     });
 
+  // ==================== Wave 4：#17 时光机 / #18 帝国公报 / #19 世界议会 / #20 AI 竞技场 ====================
+
+  let _tlFrames = [];
+  let _tlTimer = null;
+  let _tlSpeed = 1;
+  let _arenaSpectate = false;
+
+  const COUNCIL_CODE_LABELS = {
+    NUCLEAR_NON_PROLIFERATION: '核不扩散条约',
+    FREE_TRADE: '全球自由贸易',
+    SANCTION_HEGEMON: '联合制裁霸权国',
+    CLIMATE_ACCORD: '星球气候协定',
+  };
+
+  function tlColorForCiv(civId) {
+    if (!civId || civId <= 0) return null;
+    if (civId === B.getPlayerCivId()) return '#c43b35';
+    const palette = ['#3d7ec4', '#5869cc', '#2c93b5', '#8a5fc4', '#4b86a8', '#7a63b8'];
+    return palette[Math.abs(Number(civId)) % palette.length];
+  }
+
+  function applyTimelapseFrame(index) {
+    const frame = _tlFrames[index];
+    if (!frame) return;
+    const yr = $('tlYearLabel');
+    const meta = $('tlMetaLabel');
+    const slider = $('tlSlider');
+    if (yr) yr.textContent = `Y${frame.year ?? 0}`;
+    if (slider) slider.value = String(index);
+    if (meta) meta.textContent = `${frame.era || ''} · ${frame.aliveCivs ?? 0} 国 · 人口 ${Number(frame.totalPop || 0).toLocaleString('zh-CN')}`;
+
+    const terrainLayer = $('mapTerrainLayer');
+    const tintLayer = $('mapTintLayer');
+    if (!terrainLayer || !tintLayer) return;
+    tintLayer.textContent = '';
+
+    const owners = frame.regionOwners || {};
+    for (const el of terrainLayer.querySelectorAll('[data-region-id]')) {
+      const rid = Number(el.dataset.regionId);
+      const oid = Number(owners[rid] ?? owners[String(rid)] ?? 0);
+      const color = tlColorForCiv(oid);
+      if (!color) continue;
+      const paths = el.tagName.toLowerCase() === 'path' ? [el] : Array.from(el.querySelectorAll('path'));
+      for (const p of paths) {
+        const d = p.getAttribute('d');
+        if (!d) continue;
+        const tp = document.createElementNS(SVG_NS, 'path');
+        tp.setAttribute('d', d);
+        tp.setAttribute('fill', color);
+        tp.setAttribute('fill-opacity', '0.62');
+        tintLayer.appendChild(tp);
+      }
+    }
+  }
+
+  function stopTimelapsePlay() {
+    if (_tlTimer !== null) {
+      clearInterval(_tlTimer);
+      _tlTimer = null;
+    }
+    const btn = $('tlPlayBtn');
+    if (btn) btn.textContent = '播放';
+  }
+
+  function toggleTimelapsePlay() {
+    if (_tlFrames.length === 0) return;
+    if (_tlTimer !== null) { stopTimelapsePlay(); return; }
+    const slider = $('tlSlider');
+    const btn = $('tlPlayBtn');
+    if (btn) btn.textContent = '暂停';
+    const intervalMs = Math.max(160, Math.round(720 / _tlSpeed));
+    _tlTimer = setInterval(() => {
+      let cur = Number(slider?.value || 0);
+      cur = (cur + 1) >= _tlFrames.length ? 0 : cur + 1;
+      applyTimelapseFrame(cur);
+    }, intervalMs);
+  }
+
+  function cycleTimelapseSpeed() {
+    _tlSpeed = _tlSpeed === 1 ? 2 : (_tlSpeed === 2 ? 4 : 1);
+    const btn = $('tlSpeedBtn');
+    if (btn) btn.textContent = `${_tlSpeed}x`;
+    if (_tlTimer !== null) { stopTimelapsePlay(); toggleTimelapsePlay(); }
+  }
+
+  async function openTimelapseBar() {
+    const bar = $('timelapseBar');
+    if (!bar) return;
+    bar.hidden = false;
+    try {
+      const data = await B.api('/api/history/timeline', { cache: 'no-store' });
+      _tlFrames = (data && Array.isArray(data.frames)) ? data.frames : [];
+      const slider = $('tlSlider');
+      if (slider) {
+        slider.min = '0';
+        slider.max = String(Math.max(0, _tlFrames.length - 1));
+        slider.value = String(Math.max(0, _tlFrames.length - 1));
+      }
+      if (_tlFrames.length > 0) applyTimelapseFrame(_tlFrames.length - 1);
+      else if ($('tlMetaLabel')) $('tlMetaLabel').textContent = '暂无历史快照帧';
+    } catch (err) {
+      B.showError('加载时光机失败：' + err.message);
+    }
+  }
+
+  function closeTimelapseBar() {
+    stopTimelapsePlay();
+    const bar = $('timelapseBar');
+    if (bar) bar.hidden = true;
+    B.refresh().catch(() => {});
+  }
+
+  function renderNewspaper(paper) {
+    if (!paper) return;
+    const p = paper.newspaper || paper;
+    $('gazetteMeta').textContent = `第 ${p.issueNo ?? 1} 期 · Y${p.year ?? 0} · ${p.era || ''}`;
+    $('gazetteHeadline').textContent = p.headline || '帝国晨报';
+    $('gazetteLead').textContent = p.leadStory || '';
+    $('gazetteQuote').textContent = p.quote ? `“${p.quote}”` : '';
+    $('gazetteSatire').textContent = p.satire ? `【编者按】${p.satire}` : '';
+
+    const ranksEl = $('gazetteRanks');
+    ranksEl.textContent = '';
+    const ranks = Array.isArray(p.topCivs) ? p.topCivs : [];
+    ranks.forEach((c, i) => {
+      const row = document.createElement('div');
+      row.className = 'gazette-rank-row';
+      const cells = [
+        `#${i + 1}`,
+        c.name || ('文明-' + c.id),
+        `人口 ${Number(c.population || 0).toLocaleString('zh-CN')}`,
+        `科技 ${c.techLevel ?? 0}`,
+        `领土 ${c.regions ?? 0}`,
+      ];
+      for (const txt of cells) {
+        const sp = document.createElement('span');
+        sp.textContent = txt;
+        row.appendChild(sp);
+      }
+      ranksEl.appendChild(row);
+    });
+  }
+
+  async function openGazetteModal() {
+    $('gazetteModal').hidden = false;
+    try {
+      const data = await B.api('/api/chronicle/newspaper', { cache: 'no-store' });
+      renderNewspaper(data);
+    } catch (err) {
+      B.showError('加载帝国公报失败：' + err.message);
+    }
+  }
+
+  async function generateNewNewspaper() {
+    const btn = $('gazetteGenBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '排版印刷中…'; }
+    try {
+      const data = await B.post('/api/chronicle/newspaper/generate', {});
+      renderNewspaper(data);
+      B.showNotice('新一期《帝国公报》已刊发！', 2800);
+    } catch (err) {
+      B.showError('生成公报失败：' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '生成新一期公报'; }
+    }
+  }
+
+  function exportChronicle(format) {
+    const fmt = format === 'html' ? 'html' : 'md';
+    window.open(`/api/chronicle/export?format=${encodeURIComponent(fmt)}`, '_blank', 'noopener');
+  }
+
+  function syncCouncilFields() {
+    const code = $('councilCodeSelect')?.value || '';
+    const wrap = $('councilTargetWrap');
+    if (wrap) wrap.hidden = code !== 'SANCTION_HEGEMON';
+  }
+
+  function renderCouncil(data) {
+    const polEl = $('councilPoliciesList');
+    if (polEl) {
+      polEl.textContent = '';
+      const policies = (data && Array.isArray(data.activePolicies)) ? data.activePolicies : [];
+      if (policies.length === 0) setListEmpty(polEl, '尚无已通过的全球法案');
+      for (const p of policies) {
+        const title = typeof p === 'string' ? (COUNCIL_CODE_LABELS[p] || p) : (COUNCIL_CODE_LABELS[p.code] || p.title || p.code);
+        const body = typeof p === 'string' ? '' : (p.summary || p.description || '');
+        appendCard(polEl, `✓ ${title}`, (p && p.passedYear) ? `Y${p.passedYear}` : '生效中', body);
+      }
+    }
+
+    const resEl = $('councilResolutionsList');
+    if (resEl) {
+      resEl.textContent = '';
+      const items = (data && Array.isArray(data.resolutions)) ? data.resolutions : [];
+      if (items.length === 0) setListEmpty(resEl, '当前无表决中的议案');
+      const otherCivs = aliveCivs(true);
+      for (const r of items) {
+        const card = document.createElement('div');
+        card.className = 'exp-item-card';
+        const top = document.createElement('div');
+        top.className = 'exp-item-title';
+        const nm = document.createElement('span');
+        nm.textContent = COUNCIL_CODE_LABELS[r.code] || r.title || r.code;
+        const meta = document.createElement('span');
+        meta.className = 'exp-item-meta';
+        meta.textContent = `${r.status || 'OPEN'} · 赞成 ${r.yesVotes ?? 0} / 反对 ${r.noVotes ?? 0}`;
+        top.appendChild(nm);
+        top.appendChild(meta);
+        card.appendChild(top);
+        const resDesc = r.description || r.summary;
+        if (resDesc) {
+          const b = document.createElement('div');
+          b.textContent = resDesc;
+          card.appendChild(b);
+        }
+
+        if (!r.status || r.status === 'ACTIVE' || r.status === 'OPEN' || r.status === 'VOTING') {
+          const actions = document.createElement('div');
+          actions.className = 'exp-card-actions';
+
+          const yesBtn = document.createElement('button');
+          yesBtn.type = 'button';
+          yesBtn.className = 'btn-primary-gold';
+          yesBtn.textContent = '投赞成';
+          yesBtn.addEventListener('click', () => voteCouncil(r.id, true));
+
+          const noBtn = document.createElement('button');
+          noBtn.type = 'button';
+          noBtn.className = 'btn-war-sm';
+          noBtn.textContent = '投反对';
+          noBtn.addEventListener('click', () => voteCouncil(r.id, false));
+
+          actions.appendChild(yesBtn);
+          actions.appendChild(noBtn);
+
+          if (otherCivs.length > 0) {
+            const sel = document.createElement('select');
+            fillSelect(sel, otherCivs, (c) => c.id, (c) => `游说 ${c.name}`);
+            const lobbyBtn = document.createElement('button');
+            lobbyBtn.type = 'button';
+            lobbyBtn.textContent = '拉票(10点)';
+            lobbyBtn.addEventListener('click', () => lobbyCouncil(r.id, Number(sel.value)));
+            actions.appendChild(sel);
+            actions.appendChild(lobbyBtn);
+          }
+          card.appendChild(actions);
+        }
+        resEl.appendChild(card);
+      }
+    }
+  }
+
+  async function loadCouncil() {
+    fillSelect($('councilTargetCiv'), aliveCivs(true), (c) => c.id, (c) => c.name);
+    syncCouncilFields();
+    try {
+      const data = await B.api(B.withSession('/api/council'), { cache: 'no-store' });
+      renderCouncil(data);
+    } catch (err) {
+      B.showError('加载世界议会失败：' + err.message);
+    }
+  }
+
+  async function proposeCouncil() {
+    const code = $('councilCodeSelect')?.value || 'FREE_TRADE';
+    const targetCivId = code === 'SANCTION_HEGEMON' ? (Number($('councilTargetCiv')?.value || 0) || null) : null;
+    try {
+      const res = await B.post('/api/council/propose', sessionBody({ code, targetCivId }));
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '议案已提交世界议会！', 3000);
+        await loadCouncil();
+      } else {
+        B.showError((res && (res.message || res.error)) || '提交议案失败');
+      }
+    } catch (err) {
+      B.showError('提交议案失败：' + err.message);
+    }
+  }
+
+  async function voteCouncil(resolutionId, support) {
+    try {
+      const res = await B.post('/api/council/vote', sessionBody({ resolutionId, support }));
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '投票已计入！', 3500);
+        await Promise.all([loadCouncil(), refreshCrisisAndVictorySilent(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '投票失败');
+      }
+    } catch (err) {
+      B.showError('投票失败：' + err.message);
+    }
+  }
+
+  async function lobbyCouncil(resolutionId, targetCivId) {
+    try {
+      const res = await B.post('/api/council/lobby', sessionBody({ resolutionId, targetCivId }));
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '拉票成功！', 3000);
+        await Promise.all([loadCouncil(), B.refresh()]);
+      } else {
+        B.showError((res && (res.message || res.error)) || '拉票失败');
+      }
+    } catch (err) {
+      B.showError('拉票失败：' + err.message);
+    }
+  }
+
+  function renderArena(data) {
+    _arenaSpectate = Boolean(data && data.spectateMode);
+    const sBtn = $('arenaSpectateBtn');
+    const sHint = $('arenaSpectateHint');
+    if (sBtn) {
+      sBtn.textContent = _arenaSpectate ? '退出纯观战模式' : '开启纯观战模式';
+      sBtn.classList.toggle('btn-primary-gold', _arenaSpectate);
+    }
+    if (sHint) {
+      sHint.textContent = _arenaSpectate ? '当前处于 LLM 纯观战竞技场模式（诸王自由博弈）' : '为不同文明绑定不同大模型，观看 AI 诸王争霸！';
+    }
+
+    const list = $('arenaBoardList');
+    if (!list) return;
+    list.textContent = '';
+
+    const presets = (data && Array.isArray(data.presets)) ? data.presets : [
+      { id: 'deepseek', label: 'DeepSeek', defaultFastModel: 'deepseek-chat' },
+      { id: 'minimax', label: 'MiniMax', defaultFastModel: 'MiniMax-M2.5' },
+      { id: 'siliconflow', label: 'SiliconFlow', defaultFastModel: 'Qwen/Qwen2.5-7B-Instruct' },
+      { id: 'openai', label: 'OpenAI', defaultFastModel: 'gpt-4o-mini' },
+      { id: 'ollama', label: 'Ollama', defaultFastModel: 'qwen2.5:7b' },
+    ];
+    const board = (data && Array.isArray(data.leaderboard)) ? data.leaderboard : [];
+    if (board.length === 0) {
+      setListEmpty(list, '暂无存活文明进入竞技场');
+      return;
+    }
+
+    board.forEach((row, idx) => {
+      const card = document.createElement('div');
+      card.className = 'exp-item-card';
+      const top = document.createElement('div');
+      top.className = 'exp-item-title';
+      const nm = document.createElement('span');
+      nm.textContent = `#${idx + 1} ${row.civName || ('文明-' + row.civId)}`;
+      const meta = document.createElement('span');
+      meta.className = 'exp-item-meta';
+      meta.textContent = `综合分 ${row.score ?? 0} · 人口 ${Number(row.population || 0).toLocaleString('zh-CN')} · 科技 ${row.techLevel ?? 0} · 领土 ${row.regions ?? 0}`;
+      top.appendChild(nm);
+      top.appendChild(meta);
+      card.appendChild(top);
+
+      const curBind = document.createElement('div');
+      curBind.className = 'exp-hint';
+      curBind.textContent = `当前模型：${row.provider || '默认'} / ${row.model || '系统默认'}`;
+      card.appendChild(curBind);
+
+      const ctrl = document.createElement('div');
+      ctrl.className = 'arena-row-controls';
+      const pSel = document.createElement('select');
+      fillSelect(pSel, presets, (p) => p.id, (p) => p.label || p.id, row.provider);
+      const mInput = document.createElement('input');
+      mInput.type = 'text';
+      mInput.placeholder = '模型名（可留空用预设）';
+      mInput.value = row.model || '';
+      pSel.addEventListener('change', () => {
+        const pr = presets.find((x) => x.id === pSel.value);
+        if (pr && pr.defaultFastModel) mInput.value = pr.defaultFastModel;
+      });
+      const bBtn = document.createElement('button');
+      bBtn.type = 'button';
+      bBtn.className = 'btn-primary-gold';
+      bBtn.textContent = '绑定模型';
+      bBtn.addEventListener('click', () => bindArenaModel(row.civId, pSel.value, mInput.value.trim()));
+      ctrl.appendChild(pSel);
+      ctrl.appendChild(mInput);
+      ctrl.appendChild(bBtn);
+      card.appendChild(ctrl);
+      list.appendChild(card);
+    });
+  }
+
+  async function loadArena() {
+    try {
+      const data = await B.api('/api/arena', { cache: 'no-store' });
+      renderArena(data);
+    } catch (err) {
+      B.showError('加载 AI 竞技场失败：' + err.message);
+    }
+  }
+
+  async function bindArenaModel(civId, providerId, model) {
+    try {
+      const res = await B.post('/api/arena/bind', { civId, providerId, model });
+      if (res && res.ok !== false) {
+        B.showNotice(res.message || '模型绑定已更新！', 2800);
+        await loadArena();
+      } else {
+        B.showError((res && (res.message || res.error)) || '绑定失败');
+      }
+    } catch (err) {
+      B.showError('绑定模型失败：' + err.message);
+    }
+  }
+
+  async function toggleArenaSpectate() {
+    try {
+      const res = await B.post('/api/arena/spectate', { enabled: !_arenaSpectate });
+      if (res && res.ok !== false) {
+        await loadArena();
+        const isSpectate = res.arena ? res.arena.spectateMode : res.spectateMode;
+        B.showNotice(isSpectate ? '已开启纯观战模式' : '已退出纯观战模式', 2600);
+      }
+    } catch (err) {
+      B.showError('切换观战模式失败：' + err.message);
+    }
+  }
+
+    // Wave 4 绑定
+    $('openTimelapseBar')?.addEventListener('click', openTimelapseBar);
+    $('tlCloseBtn')?.addEventListener('click', closeTimelapseBar);
+    $('tlPlayBtn')?.addEventListener('click', toggleTimelapsePlay);
+    $('tlSpeedBtn')?.addEventListener('click', cycleTimelapseSpeed);
+    $('tlSlider')?.addEventListener('input', (e) => { stopTimelapsePlay(); applyTimelapseFrame(Number(e.target.value)); });
+
+    $('openGazetteModal')?.addEventListener('click', openGazetteModal);
+    $('closeGazetteModal')?.addEventListener('click', () => { $('gazetteModal').hidden = true; });
+    $('gazetteModal')?.addEventListener('click', (e) => { if (e.target === $('gazetteModal')) $('gazetteModal').hidden = true; });
+    $('gazetteGenBtn')?.addEventListener('click', generateNewNewspaper);
+    $('gazetteExportMdBtn')?.addEventListener('click', () => exportChronicle('md'));
+    $('gazetteExportHtmlBtn')?.addEventListener('click', () => exportChronicle('html'));
+
+    $('openCouncilModal')?.addEventListener('click', () => { $('councilModal').hidden = false; loadCouncil(); });
+    $('closeCouncilModal')?.addEventListener('click', () => { $('councilModal').hidden = true; });
+    $('councilModal')?.addEventListener('click', (e) => { if (e.target === $('councilModal')) $('councilModal').hidden = true; });
+    $('councilCodeSelect')?.addEventListener('change', syncCouncilFields);
+    $('councilProposeBtn')?.addEventListener('click', proposeCouncil);
+
+    $('openArenaModal')?.addEventListener('click', () => { $('arenaModal').hidden = false; loadArena(); });
+    $('closeArenaModal')?.addEventListener('click', () => { $('arenaModal').hidden = true; });
+    $('arenaModal')?.addEventListener('click', (e) => { if (e.target === $('arenaModal')) $('arenaModal').hidden = true; });
+    $('arenaSpectateBtn')?.addEventListener('click', toggleArenaSpectate);
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      for (const id of ['crisisVictoryModal', 'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
+      for (const id of ['arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal', 'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
         const el = $(id);
         if (el && !el.hidden) { el.hidden = true; return; }
       }
+      if ($('timelapseBar') && !$('timelapseBar').hidden) closeTimelapseBar();
     });
 
     B.registerMapOverlay(renderWondersOnMap);

@@ -365,6 +365,80 @@
 .exp-meter-fill.victory { background: linear-gradient(90deg, #9b782e, #e5c678, #fff1c2); }
 .exp-meter-fill.crisis { background: linear-gradient(90deg, #7f1c1a, #d93b34, #ff8f59); }
 
+/* Wave 4：时光机条、复古羊皮纸《帝国公报》、世界议会、AI 竞技场 */
+.timelapse-bar {
+  position: fixed;
+  left: 290px;
+  right: 230px;
+  bottom: 94px;
+  z-index: 108;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(16, 32, 52, 0.96), rgba(9, 18, 30, 0.98));
+  border: 1.5px solid #e5c678;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.6);
+}
+.timelapse-bar[hidden] { display: none; }
+.tl-tag { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 12.5px; font-weight: 700; color: #e5c678; white-space: nowrap; }
+.tl-year { font-size: 13px; font-weight: 700; color: #fff0c8; min-width: 44px; font-variant-numeric: tabular-nums; }
+.tl-slider { flex: 1 1 auto; min-width: 100px; accent-color: #e5c678; padding: 0; border: none; background: transparent; }
+.timelapse-bar button { padding: 4px 9px; font-size: 12px; white-space: nowrap; }
+
+.gazette-paper {
+  background: linear-gradient(180deg, #f3e8cf 0%, #e6d4b0 100%);
+  color: #2b1f12;
+  border: 2px solid #8a6d30;
+  box-shadow: inset 0 0 0 3px rgba(138, 109, 48, 0.25), 0 8px 28px rgba(0, 0, 0, 0.5);
+  border-radius: 6px;
+  padding: 18px 22px;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+}
+.gazette-masthead {
+  text-align: center;
+  border-top: 2px solid #4a351c;
+  border-bottom: 2px solid #4a351c;
+  padding: 6px 0;
+  margin-bottom: 12px;
+}
+.gazette-brand { font-size: 18px; font-weight: 900; letter-spacing: 2px; color: #2b1f12; }
+.gazette-meta { font-size: 11.5px; color: #5a4628; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.gazette-headline { font-size: 21px; font-weight: 900; margin: 4px 0 8px; color: #1e150b; text-align: center; }
+.gazette-lead { font-size: 13.5px; line-height: 1.7; margin: 0 0 10px; color: #2d2113; }
+.gazette-quote {
+  margin: 0 0 10px;
+  padding: 7px 12px;
+  border-left: 3px solid #8a6d30;
+  background: rgba(90, 70, 40, 0.08);
+  font-style: italic;
+  font-size: 12.5px;
+  color: #3e2d18;
+}
+.gazette-satire { font-size: 12px; color: #5e3824; margin: 0 0 12px; padding-top: 6px; border-top: 1px dashed #8a6d30; }
+.gazette-rank-title { font-size: 12.5px; font-weight: 700; color: #3d2c16; margin-bottom: 6px; }
+.gazette-ranks { display: grid; gap: 4px; font-family: "Microsoft YaHei", sans-serif; font-size: 12px; font-variant-numeric: tabular-nums; }
+.gazette-rank-row {
+  display: grid;
+  grid-template-columns: 28px 1fr repeat(3, auto);
+  gap: 8px;
+  padding: 4px 8px;
+  background: rgba(90, 70, 40, 0.09);
+  border-radius: 4px;
+  color: #2b1f12;
+}
+
+.arena-row-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+.arena-row-controls select, .arena-row-controls input { width: auto; min-width: 118px; padding: 4px 6px; font-size: 11.5px; }
+.arena-row-controls button { padding: 4px 10px; font-size: 11.5px; }
+
 @media (max-width: 900px) {
   .exp-grid-2 { grid-template-columns: 1fr; }
   .expansion-dock { top: 62px; left: 90px; max-width: calc(100vw - 102px); }
