@@ -30,6 +30,65 @@ let lastWorldState = null;
 let lastDiplomacy = null;
 let lastRegions = [];
 
+// 画质与性能模式：smooth（默认，轻薄本推荐）/ refined（精致全特效）
+const GFX_MODE_STORAGE_KEY = 'planet_graphics_mode';
+let graphicsMode = (localStorage.getItem(GFX_MODE_STORAGE_KEY) === 'refined') ? 'refined' : 'smooth';
+let _mainMapDomInitialized = false;
+let _mainMapRegionEls = [];
+let _regionCentersReady = false;
+let _lastMainMapSig = '';
+let _miniMapDomInitialized = false;
+let _miniMapRegionEls = [];
+let _miniViewportRect = null;
+let _lastMiniMapSig = '';
+let _isMapDragging = false;
+let _viewRafPending = false;
+let _panIdleTimer = null;
+let _lastSyncCallMs = 0;
+
+function isSmoothMode() {
+  return graphicsMode === 'smooth';
+}
+
+function invalidateMapCache() {
+  _lastMainMapSig = '';
+  _lastMiniMapSig = '';
+}
+
+function updateGraphicsModeUi() {
+  const smoothBtn = $('gfxModeSmooth');
+  const refinedBtn = $('gfxModeRefined');
+  const desc = $('gfxModeDesc');
+  const smooth = isSmoothMode();
+  if (smoothBtn) smoothBtn.classList.toggle('active', smooth);
+  if (refinedBtn) refinedBtn.classList.toggle('active', !smooth);
+  if (desc) {
+    desc.textContent = smooth
+      ? '当前：流畅模式（轻薄本/核显推荐）。纯矢量地形色块、关闭 SVG 滤镜与装饰纹理、单层描边、精简动画，拖动与缩放最省资源。'
+      : '当前：精致模式。保留手绘地形纹理、羊皮纸迷雾、经纬网与罗盘、双层疆界及全特效（拖动/缩放时自动暂停阴影以保流畅）。';
+  }
+}
+
+function applyGraphicsMode(mode, persist = true) {
+  graphicsMode = mode === 'refined' ? 'refined' : 'smooth';
+  if (persist) {
+    try { localStorage.setItem(GFX_MODE_STORAGE_KEY, graphicsMode); } catch (e) { /* ignore */ }
+  }
+  document.body.classList.toggle('gfx-smooth', graphicsMode === 'smooth');
+  document.body.classList.toggle('gfx-refined', graphicsMode === 'refined');
+  updateGraphicsModeUi();
+  invalidateMapCache();
+
+  const oceanRect = $('mapOceanRect');
+  if (oceanRect) {
+    oceanRect.setAttribute('fill', graphicsMode === 'smooth' ? '#142c42' : 'url(#oceanGrad)');
+  }
+  if (Array.isArray(lastRegions) && lastRegions.length > 0 && mapSvgSource) {
+    renderMiniMap(lastRegions, true);
+    renderMainMap(lastRegions, true);
+  }
+}
+
 const $ = (id) => document.getElementById(id);
 
 /** HTML 转义：所有动态文本进入 innerHTML 前必须经过此函数。 */
@@ -477,6 +536,7 @@ function applyAiSettingsToForm(settings) {
 }
 
 async function openAiSettingsModal() {
+  updateGraphicsModeUi();
   $('aiSettingsModal').hidden = false;
   setAiStatusText('正在加载服务端 AI 配置…', '');
   try {
@@ -514,6 +574,21 @@ function bindAiSettingsModal() {
   $('aiSettingsModal').addEventListener('click', (e) => {
     if (e.target === $('aiSettingsModal')) closeAiSettingsModal();
   });
+
+  const smoothBtn = $('gfxModeSmooth');
+  const refinedBtn = $('gfxModeRefined');
+  if (smoothBtn) {
+    smoothBtn.addEventListener('click', () => {
+      applyGraphicsMode('smooth', true);
+      showNotice('已切换为「流畅」模式（轻薄本推荐）', 2000);
+    });
+  }
+  if (refinedBtn) {
+    refinedBtn.addEventListener('click', () => {
+      applyGraphicsMode('refined', true);
+      showNotice('已切换为「精致」模式', 2000);
+    });
+  }
 
   $('aiProvider').addEventListener('change', (e) => {
     const preset = aiProvidersCatalog.find((p) => p.id === e.target.value);
@@ -1636,14 +1711,16 @@ function ensureMainMapDecor() {
 
   const pad = 600;
   const oceanRect = document.createElementNS(SVG_NS, 'rect');
+  oceanRect.setAttribute('id', 'mapOceanRect');
   oceanRect.setAttribute('x', baseView.x - pad);
   oceanRect.setAttribute('y', baseView.y - pad);
   oceanRect.setAttribute('width', baseView.w + pad * 2);
   oceanRect.setAttribute('height', baseView.h + pad * 2);
-  oceanRect.setAttribute('fill', 'url(#oceanGrad)');
+  oceanRect.setAttribute('fill', isSmoothMode() ? '#142c42' : 'url(#oceanGrad)');
   oceanLayer.appendChild(oceanRect);
 
   const gridRect = document.createElementNS(SVG_NS, 'rect');
+  gridRect.setAttribute('id', 'mapGraticuleRect');
   gridRect.setAttribute('x', baseView.x - pad);
   gridRect.setAttribute('y', baseView.y - pad);
   gridRect.setAttribute('width', baseView.w + pad * 2);
@@ -1775,48 +1852,86 @@ function collectPathStrings(element) {
   return list;
 }
 
-function renderMainMap(regions) {
+function computeMapSignature(regions) {
+  let sig = `${graphicsMode}|${currentLens}|${playerCivId || 0}`;
+  if (Array.isArray(regions)) {
+    for (let i = 0; i < regions.length; i++) {
+      const r = regions[i];
+      if (!r) continue;
+      sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}`;
+    }
+  }
+  return sig;
+}
+
+function renderMainMap(regions, force = false) {
   const terrainLayer = $('mapTerrainLayer');
   const tintLayer = $('mapTintLayer');
   const borderLayer = $('mapBorderLayer');
   if (!terrainLayer || !tintLayer || !borderLayer || !mapSvgSource) return;
 
   ensureMainMapDecor();
-  terrainLayer.innerHTML = mapSvgSource.innerHTML;
-  tintLayer.textContent = '';
-  borderLayer.textContent = '';
 
-  const byId = new Map((Array.isArray(regions) ? regions : []).filter(Boolean).map((r) => [r.id, r]));
-
-  for (const element of terrainLayer.querySelectorAll('[id]')) {
-    const regionId = COUNTRY_REGION.get(element.id);
-    if (regionId === undefined) {
-      element.setAttribute('fill', UNMAPPED_FILL);
-      element.setAttribute('fill-opacity', '1');
-      continue;
+  if (!_mainMapDomInitialized) {
+    terrainLayer.innerHTML = mapSvgSource.innerHTML;
+    _mainMapRegionEls = [];
+    for (const element of terrainLayer.querySelectorAll('[id]')) {
+      const regionId = COUNTRY_REGION.get(element.id);
+      if (regionId === undefined) {
+        element.setAttribute('fill', UNMAPPED_FILL);
+        element.setAttribute('fill-opacity', '1');
+        continue;
+      }
+      element.classList.add('clickable');
+      element.dataset.regionId = regionId;
+      _mainMapRegionEls.push({
+        el: element,
+        regionId,
+        paths: collectPathStrings(element),
+        titleEl: ensureTitle(element),
+      });
     }
+    _mainMapDomInitialized = true;
+    _regionCentersReady = false;
+  }
+
+  const sig = computeMapSignature(regions);
+  if (!force && sig === _lastMainMapSig) {
+    return;
+  }
+  _lastMainMapSig = sig;
+
+  const smooth = isSmoothMode();
+  const byId = new Map((Array.isArray(regions) ? regions : []).filter(Boolean).map((r) => [r.id, r]));
+  const tintFrag = document.createDocumentFragment();
+  const borderFrag = document.createDocumentFragment();
+
+  for (let i = 0; i < _mainMapRegionEls.length; i++) {
+    const entry = _mainMapRegionEls[i];
+    const element = entry.el;
+    const regionId = entry.regionId;
     const region = byId.get(regionId);
     const isFog = region && region.explored === false;
-    element.classList.add('clickable');
-    element.dataset.regionId = regionId;
 
     if (isFog) {
       element.classList.add('region-fog');
-      element.setAttribute('fill', 'url(#parchmentFog)');
+      element.classList.remove('region-explored');
+      element.setAttribute('fill', smooth ? FOG_COLOR : 'url(#parchmentFog)');
       element.setAttribute('fill-opacity', '1');
-      ensureTitle(element).textContent = '未探索（战争迷雾）';
+      entry.titleEl.textContent = '未探索（战争迷雾）';
       continue;
     }
 
     const rt = resolveRegionTerrain(region);
+    element.classList.remove('region-fog');
     element.classList.add('region-explored');
-    element.setAttribute('fill', `url(#terrain-${rt.id})`);
+    element.setAttribute('fill', smooth ? (TERRAIN_FALLBACK_COLORS[rt.id] || UNOWNED_FILL) : `url(#terrain-${rt.id})`);
     element.setAttribute('fill-opacity', '1');
-    ensureTitle(element).textContent = regionHoverText(region, regionId);
+    entry.titleEl.textContent = regionHoverText(region, regionId);
 
     const ownerId = region ? (region.ownerCivId || 0) : 0;
     const isPlayer = playerCivId != null && ownerId === playerCivId;
-    const paths = collectPathStrings(element);
+    const paths = entry.paths;
 
     let tintFill = null;
     let tintOpacity = 0;
@@ -1832,53 +1947,77 @@ function renderMainMap(regions) {
     }
 
     if (tintFill && tintOpacity > 0) {
-      for (const d of paths) {
+      for (let j = 0; j < paths.length; j++) {
         const tp = document.createElementNS(SVG_NS, 'path');
-        tp.setAttribute('d', d);
+        tp.setAttribute('d', paths[j]);
         tp.setAttribute('fill', tintFill);
         tp.setAttribute('fill-opacity', String(tintOpacity));
-        tintLayer.appendChild(tp);
+        tintFrag.appendChild(tp);
       }
     }
 
     if (isPlayer) {
-      for (const d of paths) {
-        const outer = document.createElementNS(SVG_NS, 'path');
-        outer.setAttribute('d', d);
-        outer.setAttribute('stroke', '#b82525');
-        outer.setAttribute('stroke-width', '2.8');
-        outer.style.vectorEffect = 'non-scaling-stroke';
-        borderLayer.appendChild(outer);
+      for (let j = 0; j < paths.length; j++) {
+        if (smooth) {
+          const single = document.createElementNS(SVG_NS, 'path');
+          single.setAttribute('d', paths[j]);
+          single.setAttribute('stroke', '#e5c678');
+          single.setAttribute('stroke-width', '2.1');
+          borderFrag.appendChild(single);
+        } else {
+          const outer = document.createElementNS(SVG_NS, 'path');
+          outer.setAttribute('d', paths[j]);
+          outer.setAttribute('stroke', '#b82525');
+          outer.setAttribute('stroke-width', '2.8');
+          outer.style.vectorEffect = 'non-scaling-stroke';
+          borderFrag.appendChild(outer);
 
-        const inner = document.createElementNS(SVG_NS, 'path');
-        inner.setAttribute('d', d);
-        inner.setAttribute('stroke', '#e5c678');
-        inner.setAttribute('stroke-width', '1.15');
-        inner.setAttribute('stroke-opacity', '0.92');
-        inner.style.vectorEffect = 'non-scaling-stroke';
-        borderLayer.appendChild(inner);
+          const inner = document.createElementNS(SVG_NS, 'path');
+          inner.setAttribute('d', paths[j]);
+          inner.setAttribute('stroke', '#e5c678');
+          inner.setAttribute('stroke-width', '1.15');
+          inner.setAttribute('stroke-opacity', '0.92');
+          inner.style.vectorEffect = 'non-scaling-stroke';
+          borderFrag.appendChild(inner);
+        }
       }
     } else if (ownerId && region && hasForeignNeighbor(region, byId)) {
-      for (const d of paths) {
-        const outer = document.createElementNS(SVG_NS, 'path');
-        outer.setAttribute('d', d);
-        outer.setAttribute('stroke', '#08111c');
-        outer.setAttribute('stroke-width', '2.2');
-        outer.style.vectorEffect = 'non-scaling-stroke';
-        borderLayer.appendChild(outer);
+      for (let j = 0; j < paths.length; j++) {
+        if (smooth) {
+          const single = document.createElementNS(SVG_NS, 'path');
+          single.setAttribute('d', paths[j]);
+          single.setAttribute('stroke', colorForCiv(ownerId));
+          single.setAttribute('stroke-width', '1.5');
+          borderFrag.appendChild(single);
+        } else {
+          const outer = document.createElementNS(SVG_NS, 'path');
+          outer.setAttribute('d', paths[j]);
+          outer.setAttribute('stroke', '#08111c');
+          outer.setAttribute('stroke-width', '2.2');
+          outer.style.vectorEffect = 'non-scaling-stroke';
+          borderFrag.appendChild(outer);
 
-        const inner = document.createElementNS(SVG_NS, 'path');
-        inner.setAttribute('d', d);
-        inner.setAttribute('stroke', colorForCiv(ownerId));
-        inner.setAttribute('stroke-width', '0.95');
-        inner.setAttribute('stroke-opacity', '0.85');
-        inner.style.vectorEffect = 'non-scaling-stroke';
-        borderLayer.appendChild(inner);
+          const inner = document.createElementNS(SVG_NS, 'path');
+          inner.setAttribute('d', paths[j]);
+          inner.setAttribute('stroke', colorForCiv(ownerId));
+          inner.setAttribute('stroke-width', '0.95');
+          inner.setAttribute('stroke-opacity', '0.85');
+          inner.style.vectorEffect = 'non-scaling-stroke';
+          borderFrag.appendChild(inner);
+        }
       }
     }
   }
 
-  rebuildRegionCenters();
+  tintLayer.textContent = '';
+  tintLayer.appendChild(tintFrag);
+  borderLayer.textContent = '';
+  borderLayer.appendChild(borderFrag);
+
+  if (!_regionCentersReady) {
+    rebuildRegionCenters();
+    _regionCentersReady = true;
+  }
   renderYieldOverlay(regions);
   for (const fn of _mapOverlayCallbacks) {
     try { fn(regions); } catch (e) { /* ignore overlay errors */ }
@@ -1928,9 +2067,12 @@ function rebuildRegionCenters() {
 function renderYieldOverlay(regions) {
   const layer = $('yieldOverlayLayer');
   if (!layer) return;
-  layer.textContent = '';
   layer.classList.toggle('hidden', !showYieldOverlay);
+  if (!showYieldOverlay) return;
+  layer.textContent = '';
 
+  const smooth = isSmoothMode();
+  const frag = document.createDocumentFragment();
   const placed = [];
   for (const region of Array.isArray(regions) ? regions : []) {
     if (!region || region.explored === false) continue;
@@ -1958,7 +2100,7 @@ function renderYieldOverlay(regions) {
 
     const g = document.createElementNS(SVG_NS, 'g');
     g.setAttribute('transform', `translate(${cx}, ${cy})`);
-    g.setAttribute('filter', 'url(#yieldShadow)');
+    if (!smooth) g.setAttribute('filter', 'url(#yieldShadow)');
 
     const bg = document.createElementNS(SVG_NS, 'rect');
     bg.setAttribute('x', String(-pillW / 2));
@@ -2033,8 +2175,9 @@ function renderYieldOverlay(regions) {
       resG.appendChild(rTxt);
       g.appendChild(resG);
     }
-    layer.appendChild(g);
+    frag.appendChild(g);
   }
+  layer.appendChild(frag);
 }
 
 function setMapLens(lens) {
@@ -2045,8 +2188,8 @@ function setMapLens(lens) {
   const scale = $('defenseScaleNote');
   if (scale) scale.hidden = lens !== 'defense';
   if (lastRegions.length > 0 && mapSvgSource) {
-    renderMiniMap(lastRegions);
-    renderMainMap(lastRegions);
+    renderMiniMap(lastRegions, true);
+    renderMainMap(lastRegions, true);
   }
 }
 
@@ -2056,6 +2199,7 @@ function toggleYieldOverlay() {
   if (layer) layer.classList.toggle('hidden', !showYieldOverlay);
   const btn = $('toggleYields');
   if (btn) btn.classList.toggle('active', showYieldOverlay);
+  if (showYieldOverlay && lastRegions.length > 0) renderYieldOverlay(lastRegions);
 }
 
 function hasForeignNeighbor(region, byId) {
@@ -2069,18 +2213,75 @@ function hasForeignNeighbor(region, byId) {
   return false;
 }
 
-function renderMiniMap(regions) {
+function renderMiniMap(regions, force = false) {
   const miniMap = $('miniMap');
-  renderMapToSvg(miniMap, regions);
-  const rect = document.createElementNS(SVG_NS, 'rect');
-  rect.setAttribute('id', 'miniViewport');
-  rect.setAttribute('class', 'mini-viewport');
-  miniMap.appendChild(rect);
+  if (!miniMap || !mapSvgSource) return;
+
+  if (!_miniMapDomInitialized) {
+    miniMap.setAttribute('viewBox', `${baseView.x} ${baseView.y} ${baseView.w} ${baseView.h}`);
+    miniMap.removeAttribute('width');
+    miniMap.removeAttribute('height');
+    miniMap.innerHTML = mapSvgSource.innerHTML;
+    _miniMapRegionEls = [];
+    for (const element of miniMap.querySelectorAll('[id]')) {
+      const regionId = COUNTRY_REGION.get(element.id);
+      if (regionId === undefined) {
+        element.setAttribute('fill', UNMAPPED_FILL);
+        element.setAttribute('fill-opacity', '1');
+        continue;
+      }
+      _miniMapRegionEls.push({
+        el: element,
+        regionId,
+        titleEl: ensureTitle(element),
+      });
+    }
+    _miniViewportRect = document.createElementNS(SVG_NS, 'rect');
+    _miniViewportRect.setAttribute('id', 'miniViewport');
+    _miniViewportRect.setAttribute('class', 'mini-viewport');
+    miniMap.appendChild(_miniViewportRect);
+    _miniMapDomInitialized = true;
+  }
+
+  const sig = computeMapSignature(regions);
+  if (force || sig !== _lastMiniMapSig) {
+    _lastMiniMapSig = sig;
+    const byId = new Map((Array.isArray(regions) ? regions : []).filter(Boolean).map((r) => [r.id, r]));
+    for (let i = 0; i < _miniMapRegionEls.length; i++) {
+      const entry = _miniMapRegionEls[i];
+      const region = byId.get(entry.regionId);
+      entry.el.setAttribute('fill', miniRegionFill(region));
+      entry.el.setAttribute('fill-opacity', '1');
+      entry.titleEl.textContent = regionHoverText(region, entry.regionId);
+    }
+  }
   updateMainMapView();
+}
+
+function markMapPanning() {
+  const mainMap = $('mainMap');
+  if (!mainMap) return;
+  mainMap.classList.add('is-panning');
+  if (_panIdleTimer !== null) clearTimeout(_panIdleTimer);
+  _panIdleTimer = setTimeout(() => {
+    mainMap.classList.remove('is-panning');
+    _panIdleTimer = null;
+  }, 140);
+}
+
+function scheduleMainMapViewUpdate() {
+  markMapPanning();
+  if (_viewRafPending) return;
+  _viewRafPending = true;
+  requestAnimationFrame(() => {
+    _viewRafPending = false;
+    updateMainMapView();
+  });
 }
 
 function updateMainMapView() {
   const mainMap = $('mainMap');
+  if (!mainMap) return;
   const w = baseView.w / mainView.scale;
   const h = baseView.h / mainView.scale;
   const vx = mainView.cx - w / 2;
@@ -2092,7 +2293,7 @@ function updateMainMapView() {
 }
 
 function updateMiniViewport(vx, vy, w, h) {
-  const rect = document.getElementById('miniViewport');
+  const rect = _miniViewportRect || document.getElementById('miniViewport');
   if (!rect) return;
   rect.setAttribute('x', vx);
   rect.setAttribute('y', vy);
@@ -2150,12 +2351,23 @@ function initMapEvents() {
   let dragMoved = false;
   let lastX = 0;
   let lastY = 0;
+  let cachedRect = null;
+
+  const refreshMapRect = () => {
+    cachedRect = mainMap.getBoundingClientRect();
+    return cachedRect;
+  };
+  window.addEventListener('resize', () => { cachedRect = null; });
 
   mainMap.addEventListener('mousedown', (event) => {
     dragging = true;
+    _isMapDragging = true;
     dragMoved = false;
     lastX = event.clientX;
     lastY = event.clientY;
+    refreshMapRect();
+    const tip = $('mapTooltip');
+    if (tip) tip.hidden = true;
     event.preventDefault();
   });
 
@@ -2164,7 +2376,8 @@ function initMapEvents() {
     const dx = event.clientX - lastX;
     const dy = event.clientY - lastY;
     if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
-    const rect = mainMap.getBoundingClientRect();
+    const rect = cachedRect || refreshMapRect();
+    if (!rect.width || !rect.height) return;
     const w = baseView.w / mainView.scale;
     const h = baseView.h / mainView.scale;
     const c = clampCenter(mainView.cx - (dx / rect.width) * w, mainView.cy - (dy / rect.height) * h);
@@ -2172,10 +2385,19 @@ function initMapEvents() {
     mainView.cy = c.cy;
     lastX = event.clientX;
     lastY = event.clientY;
-    updateMainMapView();
+    scheduleMainMapViewUpdate();
   });
 
-  window.addEventListener('mouseup', () => { dragging = false; });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    _isMapDragging = false;
+    mainMap.classList.remove('is-panning');
+    if (_panIdleTimer !== null) {
+      clearTimeout(_panIdleTimer);
+      _panIdleTimer = null;
+    }
+  });
 
   mainMap.addEventListener('click', (event) => {
     if (dragMoved) return;
@@ -2190,7 +2412,8 @@ function initMapEvents() {
 
   mainMap.addEventListener('wheel', (event) => {
     event.preventDefault();
-    const rect = mainMap.getBoundingClientRect();
+    const rect = cachedRect || refreshMapRect();
+    if (!rect.width || !rect.height) return;
     const ratioX = (event.clientX - rect.left) / rect.width;
     const ratioY = (event.clientY - rect.top) / rect.height;
 
@@ -2208,7 +2431,7 @@ function initMapEvents() {
     mainView.scale = newScale;
     mainView.cx = c.cx;
     mainView.cy = c.cy;
-    updateMainMapView();
+    scheduleMainMapViewUpdate();
   }, { passive: false });
 
   $('miniMap').addEventListener('click', onMiniMapClick);
@@ -2308,6 +2531,7 @@ function initKeyboardMapPan() {
       const worldSpeed = viewW * 0.58;
       const dx = (vx / mag) * worldSpeed * dt;
       const dy = (vy / mag) * worldSpeed * dt;
+      markMapPanning();
       centerMainAt(mainView.cx + dx, mainView.cy + dy);
     }
 
@@ -2903,7 +3127,15 @@ function initMapTooltip() {
   const mainMap = $('mainMap');
   if (!tooltip || !mainMap) return;
 
+  let lastKey = '';
+  let tipW = 0;
+  let tipH = 0;
+
   mainMap.addEventListener('mousemove', (event) => {
+    if (_isMapDragging) {
+      tooltip.hidden = true;
+      return;
+    }
     const target = event.target.closest('[data-region-id]');
     if (!target) {
       tooltip.hidden = true;
@@ -2911,47 +3143,56 @@ function initMapTooltip() {
     }
     const regionId = Number(target.dataset.regionId);
     const region = (lastRegions || []).find((r) => r && r.id === regionId);
+    const key = (!region || region.explored === false)
+      ? `fog:${regionId}`
+      : `${regionId}:${region.ownerCivId || 0}:${region.terrain || ''}:${region.strategicResource || ''}:${region.name || ''}`;
 
-    if (!region || region.explored === false) {
-      tooltip.innerHTML = '<div class="tooltip-name">未探索（战争迷雾）</div>';
-    } else {
-      const rt = resolveRegionTerrain(region);
-      const ownerName = region.ownerCivName || '无主';
-      const moveStr = Number(rt.moveCost || 1).toFixed(1);
-      const habStr = Number(rt.habitability || 1).toFixed(2);
-      const metaParts = [rt.label];
-      if (rt.elevation !== null) metaParts.push(`海拔 ${rt.elevation}`);
-      if (rt.fertility !== null) metaParts.push(`肥沃 ${rt.fertility}`);
-      const resNote = rt.strategicResource ? (RESOURCE_BONUS_NOTES[rt.strategicResource] || '') : '';
-      tooltip.innerHTML =
-        `<div class="tooltip-name"><span>${escapeHtml(region.name || ('区域 ' + regionId))}</span></div>` +
-        `<div class="tooltip-owner">归属：${escapeHtml(ownerName)}</div>` +
-        `<div class="tooltip-terrain-badge">${escapeHtml(metaParts.join(' · '))}</div>` +
-        `<div class="tooltip-yields">` +
-          `<span class="y-food">粮 ${escapeHtml(rt.foodYield)}</span>` +
-          `<span class="y-prod">产 ${escapeHtml(rt.productionYield)}</span>` +
-          `<span class="y-sci">科 ${escapeHtml(rt.scienceYield)}</span>` +
-          `<span class="y-def">防 +${escapeHtml(rt.defenseBonus)}%</span>` +
-          `<span>行军 ${escapeHtml(moveStr)}</span>` +
-          `<span>宜居 ${escapeHtml(habStr)}</span>` +
-        `</div>` +
-        (rt.strategicResource
-          ? `<div class="tooltip-resource">◆ ${escapeHtml(rt.strategicResource)}${resNote ? '（' + escapeHtml(resNote) + '）' : ''}</div>`
-          : '');
+    if (key !== lastKey || tooltip.hidden) {
+      lastKey = key;
+      if (!region || region.explored === false) {
+        tooltip.innerHTML = '<div class="tooltip-name">未探索（战争迷雾）</div>';
+      } else {
+        const rt = resolveRegionTerrain(region);
+        const ownerName = region.ownerCivName || '无主';
+        const moveStr = Number(rt.moveCost || 1).toFixed(1);
+        const habStr = Number(rt.habitability || 1).toFixed(2);
+        const metaParts = [rt.label];
+        if (rt.elevation !== null) metaParts.push(`海拔 ${rt.elevation}`);
+        if (rt.fertility !== null) metaParts.push(`肥沃 ${rt.fertility}`);
+        const resNote = rt.strategicResource ? (RESOURCE_BONUS_NOTES[rt.strategicResource] || '') : '';
+        tooltip.innerHTML =
+          `<div class="tooltip-name"><span>${escapeHtml(region.name || ('区域 ' + regionId))}</span></div>` +
+          `<div class="tooltip-owner">归属：${escapeHtml(ownerName)}</div>` +
+          `<div class="tooltip-terrain-badge">${escapeHtml(metaParts.join(' · '))}</div>` +
+          `<div class="tooltip-yields">` +
+            `<span class="y-food">粮 ${escapeHtml(rt.foodYield)}</span>` +
+            `<span class="y-prod">产 ${escapeHtml(rt.productionYield)}</span>` +
+            `<span class="y-sci">科 ${escapeHtml(rt.scienceYield)}</span>` +
+            `<span class="y-def">防 +${escapeHtml(rt.defenseBonus)}%</span>` +
+            `<span>行军 ${escapeHtml(moveStr)}</span>` +
+            `<span>宜居 ${escapeHtml(habStr)}</span>` +
+          `</div>` +
+          (rt.strategicResource
+            ? `<div class="tooltip-resource">◆ ${escapeHtml(rt.strategicResource)}${resNote ? '（' + escapeHtml(resNote) + '）' : ''}</div>`
+            : '');
+      }
+      tooltip.hidden = false;
+      tipW = tooltip.offsetWidth;
+      tipH = tooltip.offsetHeight;
     }
 
-    tooltip.hidden = false;
     const pad = 14;
-    const rect = tooltip.getBoundingClientRect();
     let x = event.clientX + pad;
     let y = event.clientY + pad;
-    if (x + rect.width > window.innerWidth) x = event.clientX - rect.width - pad;
-    if (y + rect.height > window.innerHeight) y = event.clientY - rect.height - pad;
-    tooltip.style.left = x + 'px';
-    tooltip.style.top = y + 'px';
+    if (x + tipW > window.innerWidth) x = event.clientX - tipW - pad;
+    if (y + tipH > window.innerHeight) y = event.clientY - tipH - pad;
+    tooltip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
   });
 
-  mainMap.addEventListener('mouseleave', () => { tooltip.hidden = true; });
+  mainMap.addEventListener('mouseleave', () => {
+    tooltip.hidden = true;
+    lastKey = '';
+  });
 }
 
 let autoRefreshTimer = null;
@@ -3413,6 +3654,11 @@ function animateValue(elementId, newValue) {
   const el = $(elementId);
   if (!el) return;
   const target = Number(newValue) || 0;
+  if (isSmoothMode()) {
+    el.textContent = num(target);
+    el.classList.remove('rolling');
+    return;
+  }
   const prev = Number(el.textContent.replace(/,/g, '')) || 0;
   if (prev === target) return;
 
@@ -3626,6 +3872,10 @@ async function ensureLoggedIn() {
 
 async function syncWorld() {
   if (!sessionId) return;
+  const now = Date.now();
+  // WebSocket 实时在线时降低冗余同步请求频率（5s 校准一次），断开时保持 1s 快速兜底
+  if (wsConnected && now - _lastSyncCallMs < 5000) return;
+  _lastSyncCallMs = now;
   try {
     const result = await api(withSession('/api/world/sync'));
     if (!result) return;
@@ -3767,6 +4017,8 @@ window.PlanetBridge = {
   getDipTargetCiv: () => _dipTargetCiv,
   closeLeaderDipPopover,
   getRegionCenter,
+  getGraphicsMode: () => graphicsMode,
+  invalidateMapCache,
   refresh,
   showNotice,
   showError,
@@ -3778,6 +4030,7 @@ window.PlanetBridge = {
 };
 
 // 启动
+applyGraphicsMode(graphicsMode, false);
 bind();
 startAutoRefresh();
 loadAiLevel();

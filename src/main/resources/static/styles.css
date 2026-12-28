@@ -63,21 +63,21 @@ body {
   stroke: rgba(16, 26, 38, 0.42);
   stroke-width: 0.55;
   stroke-linejoin: round;
-  transition: opacity 0.25s ease, fill 0.4s ease;
 }
 #mapTerrainLayer .region-fog {
   fill: url(#parchmentFog) !important;
   stroke: rgba(90, 70, 40, 0.58) !important;
   stroke-width: 0.72;
 }
-#mapTerrainLayer .region-explored {
+/* 精致模式将海岸投影合并为整个图层一次合成，拖动/缩放时自动暂停，避免逐路径高斯模糊掉帧 */
+body.gfx-refined #mainMap:not(.is-panning) #mapTerrainLayer {
   filter: url(#landShadow);
 }
+#mainMap.is-panning [data-region-id]:hover { opacity: 1; }
 #mapTintLayer path,
 #mapTintLayer g > path {
   stroke: none;
   pointer-events: none;
-  transition: fill 0.35s ease, fill-opacity 0.3s ease;
 }
 #mapBorderLayer path,
 #mapBorderLayer g > path {
@@ -1681,6 +1681,92 @@ li.event .empty { color: var(--civ-muted); }
 .ai-key-hint { font-size: 11.5px; color: var(--civ-muted); font-variant-numeric: tabular-nums; }
 .ai-status-ok { color: #7be399 !important; }
 .ai-status-err { color: #ff9c96 !important; }
+.settings-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  letter-spacing: 0.6px;
+}
+.settings-divider {
+  border: none;
+  border-top: 1px solid rgba(201, 162, 75, 0.24);
+  margin: 4px 0 2px;
+}
+.gfx-mode-row { align-items: stretch; }
+.gfx-mode-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.gfx-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  text-align: left;
+  border-radius: 7px;
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  background: rgba(11, 22, 36, 0.85);
+  color: var(--text);
+  cursor: pointer;
+}
+.gfx-mode-btn strong { font-size: 13px; color: #f6e6c3; }
+.gfx-mode-btn small { font-size: 11px; line-height: 1.3; color: var(--civ-muted); font-weight: 400; }
+.gfx-mode-btn:hover { border-color: rgba(229, 198, 120, 0.72); }
+.gfx-mode-btn.active {
+  border-color: var(--gold-bright);
+  background: linear-gradient(180deg, rgba(168, 128, 44, 0.28), rgba(66, 50, 18, 0.42));
+}
+.gfx-mode-btn.active strong { color: var(--gold-bright); }
+.gfx-mode-desc { margin: -2px 0 2px; font-size: 11.5px; color: var(--civ-muted); }
+
+/* ==================== 流畅模式（轻薄本 / 核显高性能预设） ==================== */
+body.gfx-smooth #mapDecorLayer,
+body.gfx-smooth #mapGraticuleRect {
+  display: none !important;
+}
+body.gfx-smooth #mainMap {
+  background: #142c42;
+  shape-rendering: optimizeSpeed;
+}
+body.gfx-smooth #mapTerrainLayer,
+body.gfx-smooth #mapTerrainLayer .region-explored,
+body.gfx-smooth #yieldOverlayLayer g,
+body.gfx-smooth .brand-crest,
+body.gfx-smooth .tech-ring-fg {
+  filter: none !important;
+}
+body.gfx-smooth #mapTerrainLayer .region-fog {
+  fill: #cfc09f !important;
+}
+body.gfx-smooth .topbar,
+body.gfx-smooth .sidebar,
+body.gfx-smooth .region-detail,
+body.gfx-smooth .events-drawer,
+body.gfx-smooth .bottom-dock,
+body.gfx-smooth .command-bar,
+body.gfx-smooth .minimap-card,
+body.gfx-smooth .leader-ribbon-chip,
+body.gfx-smooth .tech-dialog,
+body.gfx-smooth .era-picker,
+body.gfx-smooth .time-popover,
+body.gfx-smooth .map-tooltip,
+body.gfx-smooth .expansion-dock,
+body.gfx-smooth .god-toolbar,
+body.gfx-smooth .crisis-banner,
+body.gfx-smooth .timelapse-bar {
+  box-shadow: none !important;
+}
+body.gfx-smooth .chaos-fill {
+  animation: none !important;
+}
+body.gfx-smooth .event-toast,
+body.gfx-smooth .region-detail,
+body.gfx-smooth .miracle-ring-anim,
+body.gfx-smooth .miracle-core-anim {
+  animation-duration: 0.01ms !important;
+}
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .era-picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
 .gameover-title { font-family: var(--font-display); font-size: 26px; color: var(--gold-bright); margin: 0 0 12px; }
@@ -1805,6 +1891,8 @@ li.event .empty { color: var(--civ-muted); }
 /* ==================== 地图悬停提示 ==================== */
 .map-tooltip {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 300;
   padding: 9px 13px;
   background: linear-gradient(180deg, rgba(16, 32, 52, 0.97), rgba(9, 18, 30, 0.98));
@@ -1816,6 +1904,7 @@ li.event .empty { color: var(--civ-muted); }
   box-shadow: var(--trim-shadow);
   max-width: 310px;
   white-space: normal;
+  will-change: transform;
 }
 .map-tooltip .tooltip-name { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 700; font-size: 13px; color: var(--gold-bright); }
 .map-tooltip .tooltip-owner { color: var(--text); font-size: 11.5px; margin-top: 2px; }

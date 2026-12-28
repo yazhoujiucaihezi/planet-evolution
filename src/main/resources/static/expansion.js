@@ -1652,6 +1652,7 @@
     stopTimelapsePlay();
     const bar = $('timelapseBar');
     if (bar) bar.hidden = true;
+    if (B.invalidateMapCache) B.invalidateMapCache();
     B.refresh().catch(() => {});
   }
 
@@ -2012,6 +2013,21 @@
       const center = B.getRegionCenter(Number(regionId));
       if (!fxLayer || !center) return;
       const color = MIRACLE_FX_COLORS[miracleType] || '#e5c678';
+      const isSmooth = B.getGraphicsMode && B.getGraphicsMode() === 'smooth';
+
+      if (isSmooth) {
+        const ring = document.createElementNS(SVG_NS, 'circle');
+        ring.setAttribute('cx', String(center.x));
+        ring.setAttribute('cy', String(center.y));
+        ring.setAttribute('r', '10');
+        ring.setAttribute('fill', 'none');
+        ring.setAttribute('stroke', color);
+        ring.setAttribute('stroke-width', '2.4');
+        ring.setAttribute('opacity', '0.9');
+        fxLayer.appendChild(ring);
+        setTimeout(() => { ring.remove(); }, 450);
+        return;
+      }
 
       const core = document.createElementNS(SVG_NS, 'circle');
       core.setAttribute('cx', String(center.x));

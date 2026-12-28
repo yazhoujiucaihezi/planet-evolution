@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=8">
-  <link rel="stylesheet" href="/expansion.css?v=8">
+  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
   <!-- 主地图：六种手绘风地形纹理 + 羊皮纸战争迷雾 + 文化疆界 + 实时产出层 -->
@@ -198,7 +198,7 @@
         <span class="player-civ">控制：<span id="playerCiv">-</span></span>
       </div>
       <button id="openSaveSlots" class="icon-btn save-top-btn" type="button" title="多槽位存档管理" aria-label="多槽位存档管理">💾</button>
-      <button id="openAiSettings" class="icon-btn ai-gear-btn" type="button" title="AI 模型设置" aria-label="AI 模型设置">⚙</button>
+      <button id="openAiSettings" class="icon-btn ai-gear-btn" type="button" title="系统与 AI 设置" aria-label="系统与 AI 设置">⚙</button>
     </div>
   </header>
 
@@ -553,14 +553,31 @@
     </div>
   </div>
 
-  <!-- AI 模型设置模态框（Phase 2 预留壳） -->
+  <!-- 系统与 AI 设置模态框 -->
   <div id="aiSettingsModal" class="tech-overlay" hidden>
     <div class="tech-dialog modal-compact">
       <div class="tech-head">
-        <h2>AI 模型与叙事设置</h2>
+        <h2>系统与 AI 设置</h2>
         <button id="closeAiSettings" class="tech-close" type="button">关闭</button>
       </div>
       <div class="modal-form">
+        <div class="settings-section-title">画面与性能模式</div>
+        <div class="form-row gfx-mode-row">
+          <span>画质档位</span>
+          <div class="gfx-mode-group" role="radiogroup" aria-label="画面与性能模式">
+            <button id="gfxModeSmooth" type="button" class="gfx-mode-btn" data-gfx-mode="smooth">
+              <strong>流畅</strong>
+              <small>轻薄本推荐 · 关闭滤镜与纹理平铺</small>
+            </button>
+            <button id="gfxModeRefined" type="button" class="gfx-mode-btn" data-gfx-mode="refined">
+              <strong>精致</strong>
+              <small>手绘地形纹理 · 浮雕投影与全特效</small>
+            </button>
+          </div>
+        </div>
+        <p id="gfxModeDesc" class="note gfx-mode-desc"></p>
+        <hr class="settings-divider">
+        <div class="settings-section-title">AI 模型与叙事配置</div>
         <label class="form-row">
           <span>模型服务商</span>
           <select id="aiProvider">
@@ -1106,7 +1123,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=8"></script>
-  <script src="/expansion.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
+  <script src="/expansion.js?v=9"></script>
 </body>
 </html>
