@@ -278,6 +278,11 @@ $csFile = Join-Path $DesktopDir 'PlanetEvolutionDesktop.cs'
     "$csFile"
 if ($LASTEXITCODE -ne 0) { throw '编译 PlanetEvolution.exe 失败。' }
 
+$guideSrc = Join-Path $DesktopDir '操作指南.txt'
+if (Test-Path $guideSrc) {
+    Copy-Item -LiteralPath $guideSrc -Destination (Join-Path $DistDir '操作指南.txt') -Force
+}
+
 $totalBytes = (Get-ChildItem -LiteralPath $DistDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
 $totalMb = [Math]::Round($totalBytes / 1MB, 1)
 $exeKb = [Math]::Round((Get-Item -LiteralPath $outExe).Length / 1KB, 1)
