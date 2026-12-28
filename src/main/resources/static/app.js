@@ -1564,6 +1564,7 @@ function centerOnPlayerTerritory(regions, preferredScale = 2.15) {
   for (const p of pts) { sumX += p.x; sumY += p.y; }
   mainView.scale = Math.max(mainView.scale, preferredScale);
   centerMainAt(sumX / pts.length, sumY / pts.length);
+  $('mainMap')?.setAttribute('data-auto-centered', String(playerCivId));
   return true;
 }
 
