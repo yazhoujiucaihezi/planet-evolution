@@ -121,6 +121,46 @@ public class CreationForgeService implements GameplayTickHook {
         });
     }
 
+    public record CreationsSnapshot(List<Wonder> wonders, List<Doctrine> doctrines, List<CustomUnit> units) {}
+
+    @Override
+    public String stateKey() { return "creations"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> {
+            List<Doctrine> docCopies = new ArrayList<>();
+            for (Doctrine d : doctrines) {
+                docCopies.add(new Doctrine(d.id(), d.ownerCivId(), d.ownerName(), d.kind(), d.name(), d.tenet(),
+                        d.foodMod(), d.prodMod(), d.scienceMod(), d.cultureMod(), d.militaryMod(),
+                        d.unrestPerYear(), d.diplomacyPenalty(), d.summary(), new LinkedHashMap<>(d.followers())));
+            }
+            return new CreationsSnapshot(new ArrayList<>(wonders), docCopies, new ArrayList<>(units));
+        });
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        CreationsSnapshot snap;
+        try { snap = om.treeToValue(node, CreationsSnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复造物工坊存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            if (snap.wonders() != null) wonders.addAll(snap.wonders());
+            if (snap.doctrines() != null) {
+                for (Doctrine d : snap.doctrines()) {
+                    if (d == null) continue;
+                    Map<Long, Integer> followers = new LinkedHashMap<>();
+                    if (d.followers() != null) followers.putAll(d.followers());
+                    doctrines.add(new Doctrine(d.id(), d.ownerCivId(), d.ownerName(), d.kind(), d.name(), d.tenet(),
+                            d.foodMod(), d.prodMod(), d.scienceMod(), d.cultureMod(), d.militaryMod(),
+                            d.unrestPerYear(), d.diplomacyPenalty(), d.summary(), followers));
+                }
+            }
+            if (snap.units() != null) units.addAll(snap.units());
+        });
+    }
+
     // ==================== 战斗联动 Hooks ====================
 
     public int wonderDefenseBonus(int regionId) {

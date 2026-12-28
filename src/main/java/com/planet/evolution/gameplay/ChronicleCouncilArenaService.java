@@ -157,6 +157,68 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
         });
     }
 
+    /** 供商路、气候与核打击系统查询某全球法案是否已通过生效。 */
+    public boolean hasActivePolicy(String code) {
+        if (code == null || code.isBlank()) return false;
+        return stateLock.withReadLock(() -> activePolicies.stream()
+                .anyMatch(p -> code.equalsIgnoreCase(p.code())));
+    }
+
+    // ==================== 存档持久化 ====================
+
+    public record ResolutionSnap(String id, String code, String title, String description,
+            long proposerCivId, Long targetCivId, String targetName, int proposedYear,
+            Map<Long, Boolean> aiVotes, String status) {}
+    public record ChronicleCouncilArenaSnapshot(List<TimelineFrame> timeline, List<Newspaper> newspapers,
+            int nextIssueNo, List<ResolutionSnap> resolutions, List<ActivePolicy> activePolicies,
+            Map<Long, ArenaBinding> arenaBindings, boolean spectateMode) {}
+
+    @Override
+    public String stateKey() { return "chronicle_council_arena"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> new ChronicleCouncilArenaSnapshot(
+                new ArrayList<>(timeline),
+                new ArrayList<>(newspapers),
+                nextIssueNo,
+                resolutions.stream().map(r -> new ResolutionSnap(r.id, r.code, r.title, r.description,
+                        r.proposerCivId, r.targetCivId, r.targetName, r.proposedYear,
+                        new LinkedHashMap<>(r.aiVotes), r.status)).toList(),
+                new ArrayList<>(activePolicies),
+                new LinkedHashMap<>(bindings),
+                spectateMode));
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        ChronicleCouncilArenaSnapshot snap;
+        try { snap = om.treeToValue(node, ChronicleCouncilArenaSnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复编年议会竞技场存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            if (snap.timeline() != null && !snap.timeline().isEmpty()) {
+                timeline.clear();
+                timeline.addAll(snap.timeline());
+            }
+            if (snap.newspapers() != null) newspapers.addAll(snap.newspapers());
+            nextIssueNo = Math.max(1, snap.nextIssueNo());
+            if (snap.resolutions() != null) {
+                for (ResolutionSnap r : snap.resolutions()) {
+                    if (r == null) continue;
+                    ResolutionState rs = new ResolutionState(r.id(), r.code(), r.title(), r.description(),
+                            r.proposerCivId(), r.targetCivId(), r.targetName(), r.proposedYear());
+                    if (r.aiVotes() != null) rs.aiVotes.putAll(r.aiVotes());
+                    rs.status = r.status() == null ? "ACTIVE" : r.status();
+                    resolutions.add(rs);
+                }
+            }
+            if (snap.activePolicies() != null) activePolicies.addAll(snap.activePolicies());
+            if (snap.arenaBindings() != null) bindings.putAll(snap.arenaBindings());
+            spectateMode = snap.spectateMode();
+        });
+    }
+
     // ==================== #17 时光机接口 ====================
 
     public TimelineState getTimeline() {

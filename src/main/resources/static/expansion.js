@@ -1349,7 +1349,8 @@
       const res = await B.post('/api/god/miracle', sessionBody({ miracleType, regionId, targetCivId }));
       if (res && res.ok) {
         B.showNotice(res.message || '神迹已降临！', 4000);
-        await Promise.all([B.refresh(), refreshCrisisAndVictorySilent()]);
+        if (regionId) playMiracleFx(regionId, miracleType);
+        await Promise.all([B.refresh(), refreshCreationsSilent(), refreshWave2OverlaysSilent(), refreshCrisisAndVictorySilent()]);
       } else {
         B.showError((res && (res.message || res.error)) || '神迹施放失败');
       }
@@ -1993,13 +1994,118 @@
       if ($('timelapseBar') && !$('timelapseBar').hidden) closeTimelapseBar();
     });
 
+    // 自我迭代：地区详情扩展徽章卡 + 读档/新局全状态同步 + 天道神迹扩散特效
+    let _heroesCache = [];
+
+    const MIRACLE_FX_COLORS = {
+      METEOR: '#ff6a33',
+      PLAGUE: '#63d95f',
+      VOLCANO: '#e0352b',
+      AURA_BLESSING: '#5ce1e6',
+      CHOSEN_HERO: '#f2ca62',
+      DREAM_TECH: '#4fd1ff',
+      TERRAFORM: '#48c97a',
+    };
+
+    function playMiracleFx(regionId, miracleType) {
+      const fxLayer = $('fxLayer');
+      const center = B.getRegionCenter(Number(regionId));
+      if (!fxLayer || !center) return;
+      const color = MIRACLE_FX_COLORS[miracleType] || '#e5c678';
+
+      const core = document.createElementNS(SVG_NS, 'circle');
+      core.setAttribute('cx', String(center.x));
+      core.setAttribute('cy', String(center.y));
+      core.setAttribute('r', '4');
+      core.setAttribute('fill', color);
+      core.setAttribute('class', 'miracle-core-anim');
+      fxLayer.appendChild(core);
+
+      const ring1 = document.createElementNS(SVG_NS, 'circle');
+      ring1.setAttribute('cx', String(center.x));
+      ring1.setAttribute('cy', String(center.y));
+      ring1.setAttribute('r', '2');
+      ring1.setAttribute('stroke', color);
+      ring1.setAttribute('class', 'miracle-ring-anim');
+      fxLayer.appendChild(ring1);
+
+      const ring2 = document.createElementNS(SVG_NS, 'circle');
+      ring2.setAttribute('cx', String(center.x));
+      ring2.setAttribute('cy', String(center.y));
+      ring2.setAttribute('r', '2');
+      ring2.setAttribute('stroke', '#fff4d4');
+      ring2.setAttribute('class', 'miracle-ring-anim');
+      ring2.style.animationDelay = '0.18s';
+      fxLayer.appendChild(ring2);
+
+      setTimeout(() => { core.remove(); ring1.remove(); ring2.remove(); }, 1500);
+    }
+
+    async function refreshHeroesCacheSilent() {
+      try {
+        const hd = await B.api(B.withSession('/api/heroes'), { cache: 'no-store' });
+        _heroesCache = Array.isArray(hd) ? hd : ((hd && Array.isArray(hd.heroes)) ? hd.heroes : []);
+      } catch (e) { /* ignore */ }
+    }
+
+    function renderRegionExpansionBadges(detail) {
+      const box = $('regionExpansionInfo');
+      if (!box || !detail) return;
+      const rid = Number(detail.id);
+      box.textContent = '';
+
+      const addBadge = (cls, text) => {
+        const div = document.createElement('div');
+        div.className = `region-exp-badge ${cls}`;
+        div.textContent = text;
+        box.appendChild(div);
+      };
+
+      for (const w of _wondersCache || []) {
+        if (w && Number(w.regionId) === rid) {
+          addBadge('wonder', `★ 奇观：${w.name}（防+${w.defenseBonus || 0}%）`);
+        }
+      }
+      for (const h of _heroesCache || []) {
+        if (h && h.alive !== false && Number(h.assignedRegionId) === rid) {
+          addBadge('hero', `◆ 驻守${ROLE_LABELS[h.role] || h.role}：${h.name}`);
+        }
+      }
+      for (const r of _routesCache || []) {
+        if (r && r.active !== false && (Number(r.fromRegionId) === rid || Number(r.toRegionId) === rid)) {
+          const otherId = Number(r.fromRegionId) === rid ? r.toRegionId : r.fromRegionId;
+          addBadge('trade', `⇄ 商路：连通 ${regionNameById(otherId)}（年产+${r.valuePerYear ?? 0}）`);
+        }
+      }
+      for (const c of _campaignsCache || []) {
+        if (c && c.status === 'ACTIVE' && (Number(c.fromRegionId) === rid || Number(c.targetRegionId) === rid)) {
+          const role = Number(c.targetRegionId) === rid ? '被围城' : '出击基地';
+          addBadge('siege', `⚔ ${role}：围城 ${Math.round(Number(c.siegeProgress) || 0)}% · 补给 ${Math.round(Number(c.supply) || 0)}%`);
+        }
+      }
+      const sabotaged = (_creationsState && _creationsState.sabotagedRegions) || {};
+      const sabVal = sabotaged[rid] ?? sabotaged[String(rid)];
+      if (sabVal) {
+        addBadge('sabotage', `⚠ 资源受损（至 Y${sabVal}）`);
+      }
+
+      box.hidden = box.children.length === 0;
+    }
+
+    function syncAllExpansionStates() {
+      refreshCreationsSilent();
+      refreshWave2OverlaysSilent();
+      refreshHeroesCacheSilent();
+      syncGodState();
+      refreshCrisisAndVictorySilent();
+    }
+
     B.registerMapOverlay(renderWondersOnMap);
     B.registerMapOverlay(renderTradeRoutesOnMap);
     B.registerMapOverlay(renderCampaignsOnMap);
-    refreshCreationsSilent();
-    refreshWave2OverlaysSilent();
-    syncGodState();
-    refreshCrisisAndVictorySilent();
+    if (B.registerRegionDetailHook) B.registerRegionDetailHook(renderRegionExpansionBadges);
+    if (B.registerWorldResetHook) B.registerWorldResetHook(syncAllExpansionStates);
+    syncAllExpansionStates();
   }
 
   if (document.readyState === 'loading') {

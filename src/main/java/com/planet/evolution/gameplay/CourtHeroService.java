@@ -236,6 +236,99 @@ public class CourtHeroService implements GameplayTickHook {
         });
     }
 
+    // ==================== 战斗联动 Hooks ====================
+
+    /** 有存活名将返回 1.15；名将已指派至区域返回 1.20；否则 1.0。 */
+    public double generalAttackMultiplier(long civId) {
+        return stateLock.withReadLock(() -> {
+            double mult = 1.0;
+            for (HeroState h : heroes) {
+                if (!h.alive || h.ownerCivId != civId || !"GENERAL".equals(h.role)) continue;
+                mult = Math.max(mult, h.assignedRegionId != null ? 1.20 : 1.15);
+            }
+            return mult;
+        });
+    }
+
+    /** 有存活总督指派到指定区域时提供 +15 防御加成。 */
+    public int governorDefenseBonus(int regionId) {
+        return stateLock.withReadLock(() -> {
+            for (HeroState h : heroes) {
+                if (h.alive && "GOVERNOR".equals(h.role) && Integer.valueOf(regionId).equals(h.assignedRegionId)) {
+                    return 15;
+                }
+            }
+            return 0;
+        });
+    }
+
+    // ==================== 存档持久化 ====================
+
+    public record MinisterSnap(String role, String name, String stance, int loyalty, String status) {}
+    public record HeroSnap(String id, long ownerCivId, String name, String role, String traits,
+            int birthYear, int lifespan, boolean alive, int loyalty,
+            Integer assignedRegionId, Long assignedCivId, String biography) {}
+    public record CourtHeroesSnapshot(Map<Long, String> regimes, Map<Long, List<MinisterSnap>> ministers,
+            Map<Long, List<CabinetProposal>> proposals, List<String> coupLog,
+            List<HeroSnap> heroes, int heroSeq) {}
+
+    @Override
+    public String stateKey() { return "court_heroes"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> {
+            Map<Long, List<MinisterSnap>> ms = new LinkedHashMap<>();
+            ministersByCiv.forEach((cid, list) -> ms.put(cid, list.stream()
+                    .map(m -> new MinisterSnap(m.role, m.name, m.stance, m.loyalty, m.status)).toList()));
+            Map<Long, List<CabinetProposal>> ps = new LinkedHashMap<>();
+            proposalsByCiv.forEach((cid, list) -> ps.put(cid, new ArrayList<>(list)));
+            List<HeroSnap> hs = heroes.stream()
+                    .map(h -> new HeroSnap(h.id, h.ownerCivId, h.name, h.role, h.traits,
+                            h.birthYear, h.lifespan, h.alive, h.loyalty,
+                            h.assignedRegionId, h.assignedCivId, h.biography))
+                    .toList();
+            return new CourtHeroesSnapshot(new LinkedHashMap<>(regimes), ms, ps,
+                    new ArrayList<>(coupLog), hs, heroSeq);
+        });
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        CourtHeroesSnapshot snap;
+        try { snap = om.treeToValue(node, CourtHeroesSnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复朝堂伟人存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            if (snap.regimes() != null) regimes.putAll(snap.regimes());
+            if (snap.ministers() != null) snap.ministers().forEach((cid, list) -> {
+                if (cid == null || list == null) return;
+                List<MinisterState> restored = new ArrayList<>();
+                for (MinisterSnap m : list) {
+                    if (m != null) restored.add(new MinisterState(m.role(), m.name(), m.stance(), m.loyalty(), m.status()));
+                }
+                ministersByCiv.put(cid, restored);
+            });
+            if (snap.proposals() != null) snap.proposals().forEach((cid, list) -> {
+                if (cid != null && list != null) proposalsByCiv.put(cid, new ArrayList<>(list));
+            });
+            if (snap.coupLog() != null) coupLog.addAll(snap.coupLog());
+            if (snap.heroes() != null) {
+                for (HeroSnap h : snap.heroes()) {
+                    if (h == null) continue;
+                    HeroState hs = new HeroState(h.id(), h.ownerCivId(), h.name(), h.role(),
+                            h.traits(), h.birthYear(), h.lifespan(), h.biography());
+                    hs.alive = h.alive();
+                    hs.loyalty = h.loyalty();
+                    hs.assignedRegionId = h.assignedRegionId();
+                    hs.assignedCivId = h.assignedCivId();
+                    heroes.add(hs);
+                }
+            }
+            heroSeq = Math.max(1, snap.heroSeq());
+        });
+    }
+
     // ==================== #8 朝堂内阁接口 ====================
 
     public CourtState getCourt(String sessionId) {

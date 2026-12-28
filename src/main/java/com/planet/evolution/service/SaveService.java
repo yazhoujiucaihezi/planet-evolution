@@ -16,10 +16,15 @@ import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.GameplayTickHook;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
@@ -47,12 +52,27 @@ public class SaveService {
     public record SaveInfo(boolean exists, String savedAt, long savedAtEpochMillis, int year,
             int civilizationCount, long fileSize) {}
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record WorldSave(int year, String planetName, double temperature, double habitability,
             double food, double resources, int currentEraIndex,
             List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
             String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
             Map<Integer, String> regionTerrains, Integer chaosLevel,
-            Map<Integer, Set<Integer>> civExploredRegions) {}
+            Map<Integer, Set<Integer>> civExploredRegions,
+            Map<String, JsonNode> gameplayStates) {
+
+        /** 兼容旧 17 参构造。 */
+        public WorldSave(int year, String planetName, double temperature, double habitability,
+                double food, double resources, int currentEraIndex,
+                List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
+                String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
+                Map<Integer, String> regionTerrains, Integer chaosLevel,
+                Map<Integer, Set<Integer>> civExploredRegions) {
+            this(year, planetName, temperature, habitability, food, resources, currentEraIndex,
+                    civilizations, events, exploredRegionIds, researchMode, seeds, gameOver, gameOverReason,
+                    regionTerrains, chaosLevel, civExploredRegions, null);
+        }
+    }
 
     public record CivilizationSave(long id, String name, int foundedYear, long population, int techLevel,
             List<Integer> territory, Integer science, Integer welfare, Integer resource, Integer military,
@@ -66,6 +86,26 @@ public class SaveService {
     private final WorldMapper worldMapper;
     private final ObjectMapper objectMapper;
     private final WorldStateLock stateLock;
+    private volatile List<GameplayTickHook> directHooks = List.of();
+    private volatile ObjectProvider<GameplayTickHook> hookProvider;
+
+    @Autowired(required = false)
+    public void setGameplayHookProvider(ObjectProvider<GameplayTickHook> hookProvider) {
+        this.hookProvider = hookProvider;
+    }
+
+    /** 供单元测试直接注入玩法存档钩子。 */
+    public void setGameplayHooks(List<GameplayTickHook> hooks) {
+        this.directHooks = hooks == null ? List.of() : List.copyOf(hooks);
+    }
+
+    private List<GameplayTickHook> resolvedHooks() {
+        ObjectProvider<GameplayTickHook> provider = this.hookProvider;
+        if (provider != null) {
+            return provider.orderedStream().toList();
+        }
+        return directHooks;
+    }
 
     public SaveService(World world, EvolutionEngine engine, WorldMapper worldMapper,
             ObjectMapper objectMapper, WorldStateLock stateLock) {
@@ -189,10 +229,18 @@ public class SaveService {
             for (GameEvent e : worldMapper.selectEvents()) if (e != null) events.add(e);
             Map<Integer, String> terrains = new LinkedHashMap<>();
             for (Region r : world.getRegionMap().all()) terrains.put(r.getId(), r.getTerrain());
+            Map<String, JsonNode> gameplayStates = new LinkedHashMap<>();
+            for (GameplayTickHook hook : resolvedHooks()) {
+                String key = hook.stateKey();
+                if (key == null || key.isBlank()) continue;
+                Object state = hook.exportState();
+                if (state != null) gameplayStates.put(key, objectMapper.valueToTree(state));
+            }
             return new WorldSave(world.getYear(), p.getName(), p.getTemperature(), p.getHabitability(),
                     engine.getFood(), engine.getResources(), engine.currentEraIndex(), civs, events,
                     world.exploredRegionIds(), engine.getResearchMode(), engine.getSeeds(),
-                    engine.isGameOver(), engine.getGameOverReason(), terrains, engine.getChaosLevel(), civExplored);
+                    engine.isGameOver(), engine.getGameOverReason(), terrains, engine.getChaosLevel(),
+                    civExplored, gameplayStates);
         });
     }
 
@@ -250,6 +298,25 @@ public class SaveService {
             engine.replaceSeeds(save.seeds());
             engine.restoreGameOver(save.gameOver(), save.gameOverReason());
             engine.setChaosLevel(save.chaosLevel() == null ? 0 : save.chaosLevel());
+            List<GameplayTickHook> hooks = resolvedHooks();
+            for (GameplayTickHook hook : hooks) {
+                hook.onReset();
+            }
+            Map<String, JsonNode> gStates = save.gameplayStates();
+            if (gStates != null && !gStates.isEmpty()) {
+                for (GameplayTickHook hook : hooks) {
+                    String key = hook.stateKey();
+                    if (key == null || key.isBlank()) continue;
+                    JsonNode node = gStates.get(key);
+                    if (node != null && !node.isNull()) {
+                        try {
+                            hook.importState(node, objectMapper);
+                        } catch (Exception e) {
+                            log.warn("恢复玩法模块 {} 存档失败，已跳过：{}", key, e.getMessage());
+                        }
+                    }
+                }
+            }
         });
     }
 

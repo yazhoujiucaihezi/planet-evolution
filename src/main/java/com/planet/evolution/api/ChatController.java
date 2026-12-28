@@ -23,8 +23,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.ChronicleCouncilArenaService;
+import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
 import com.planet.evolution.gameplay.DiplomacyIntrigueService;
+import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.mapper.impl.WorldMapperImpl;
 import com.planet.evolution.model.Civilization;
@@ -105,12 +108,18 @@ public class ChatController {
     @Autowired(required = false) private ClockService clockService;
     @Autowired(required = false) private CreationForgeService creationForge;
     @Autowired(required = false) private DiplomacyIntrigueService intrigueService;
+    @Autowired(required = false) private TradeGeoWarService tradeGeoWar;
+    @Autowired(required = false) private ChronicleCouncilArenaService councilService;
+    @Autowired(required = false) private CourtHeroService courtHeroService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
     public void setClockService(ClockService c) { this.clockService = c; }
     public void setCreationForge(CreationForgeService f) { this.creationForge = f; }
     public void setIntrigueService(DiplomacyIntrigueService i) { this.intrigueService = i; }
+    public void setTradeGeoWar(TradeGeoWarService t) { this.tradeGeoWar = t; }
+    public void setCouncilService(ChronicleCouncilArenaService c) { this.councilService = c; }
+    public void setCourtHeroService(CourtHeroService h) { this.courtHeroService = h; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -370,8 +379,11 @@ public class ChatController {
         def.breakAlliance(player.getId());
 
         int defBonus = region.getDefenseBonus()
-                + (creationForge == null ? 0 : creationForge.wonderDefenseBonus(region.getId()) + creationForge.customDefenseBonus(def.getId(), region));
-        double effectiveAtk = player.getPopulation() * (creationForge == null ? 1.0 : creationForge.customAttackMultiplier(player.getId(), region));
+                + (creationForge == null ? 0 : creationForge.wonderDefenseBonus(region.getId()) + creationForge.customDefenseBonus(def.getId(), region))
+                + (courtHeroService == null ? 0 : courtHeroService.governorDefenseBonus(region.getId()));
+        double effectiveAtk = player.getPopulation()
+                * (creationForge == null ? 1.0 : creationForge.customAttackMultiplier(player.getId(), region))
+                * (courtHeroService == null ? 1.0 : courtHeroService.generalAttackMultiplier(player.getId()));
         double effectiveDef = def.getPopulation() * TerrainCalculator.defenseMultiplier(defBonus);
         double ratio = effectiveDef <= 0 ? Double.MAX_VALUE : effectiveAtk / effectiveDef;
         boolean crushed = ratio > 3.0;
@@ -438,9 +450,26 @@ public class ChatController {
         }
         if (engine != null && !hit.isEmpty()) engine.addChaos(15 * hit.size(), "核打击");
         if (hit.isEmpty()) return "没有可以核平的目标：" + String.join("、", skipped) + "。";
+        String extraNote = "";
+        if (tradeGeoWar != null) {
+            tradeGeoWar.triggerNuclearWinter(30);
+            extraNote += " 核冬尘埃笼罩星球 30 年。";
+        }
+        if (councilService != null && councilService.hasActivePolicy("NUCLEAR_NON_PROLIFERATION")) {
+            if (engine != null) engine.addChaos(30, "违反核不扩散条约");
+            for (Civilization other : world.aliveCivilizations()) {
+                if (other.getId() != player.getId()) {
+                    other.adjustRelation(player.getId(), -35);
+                    player.adjustRelation(other.getId(), -35);
+                }
+            }
+            record(year, EventType.WAR,
+                    "【违反核不扩散条约】" + player.getName() + " 悍然动用核武器，世界混乱度 +30，诸国关系 -35！", 90);
+            extraNote += " 已违反《核不扩散条约》，混乱度 +30、与诸国关系 -35！";
+        }
         String names = String.join("、", hit);
         record(year, EventType.PLAYER_COMMAND, "【" + player.getName() + "】（" + player.personalityLabel() + "）对【" + names + "】发动核打击。", RARITY_NUKE);
-        return "你向" + names + "投下核弹，" + names + "从地图上消失了。" + (skipped.isEmpty() ? "" : "（跳过：" + String.join("、", skipped) + "）");
+        return "你向" + names + "投下核弹，" + names + "从地图上消失了。" + extraNote + (skipped.isEmpty() ? "" : "（跳过：" + String.join("、", skipped) + "）");
     }
 
     // ==================== 科技 / 扩张 / 自由行动 ====================

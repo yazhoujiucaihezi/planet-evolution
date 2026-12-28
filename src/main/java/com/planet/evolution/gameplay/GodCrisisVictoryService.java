@@ -7,6 +7,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
@@ -140,6 +143,54 @@ public class GodCrisisVictoryService implements GameplayTickHook {
             winnerName = "";
             victoryType = "";
             victoryTitle = "";
+        });
+    }
+
+    // ==================== 存档持久化 ====================
+
+    public record GodCrisisVictorySnapshot(boolean godEnabled, int miracleCount, String lastMiracle,
+            boolean crisisEverTriggered, boolean crisisActive, String crisisType, String crisisTitle,
+            String crisisDesc, int threat, int repelProgress, int crisisRemainingYears,
+            boolean betrayedHumanity, Map<Long, Integer> diplomacyPoints, boolean colonyShipLaunched,
+            Long winnerCivId, String winnerName, String victoryType, String victoryTitle) {}
+
+    @Override
+    public String stateKey() { return "god_crisis_victory"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> new GodCrisisVictorySnapshot(
+                godEnabled, miracleCount, lastMiracle, crisisEverTriggered, crisisActive, crisisType,
+                crisisTitle, crisisDesc, threat, repelProgress, crisisRemainingYears, betrayedHumanity,
+                new java.util.LinkedHashMap<>(diplomacyPoints), colonyShipLaunched,
+                winnerCivId, winnerName, victoryType, victoryTitle));
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        GodCrisisVictorySnapshot snap;
+        try { snap = om.treeToValue(node, GodCrisisVictorySnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复天道危机胜利存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            godEnabled = snap.godEnabled();
+            miracleCount = Math.max(0, snap.miracleCount());
+            lastMiracle = snap.lastMiracle() == null ? "" : snap.lastMiracle();
+            crisisEverTriggered = snap.crisisEverTriggered();
+            crisisActive = snap.crisisActive();
+            crisisType = snap.crisisType() == null ? "" : snap.crisisType();
+            crisisTitle = snap.crisisTitle() == null ? "" : snap.crisisTitle();
+            crisisDesc = snap.crisisDesc() == null ? "" : snap.crisisDesc();
+            threat = clamp(snap.threat(), 0, 100);
+            repelProgress = clamp(snap.repelProgress(), 0, 100);
+            crisisRemainingYears = Math.max(0, snap.crisisRemainingYears());
+            betrayedHumanity = snap.betrayedHumanity();
+            if (snap.diplomacyPoints() != null) diplomacyPoints.putAll(snap.diplomacyPoints());
+            colonyShipLaunched = snap.colonyShipLaunched();
+            winnerCivId = snap.winnerCivId();
+            winnerName = snap.winnerName() == null ? "" : snap.winnerName();
+            victoryType = snap.victoryType() == null ? "" : snap.victoryType();
+            victoryTitle = snap.victoryTitle() == null ? "" : snap.victoryTitle();
         });
     }
 

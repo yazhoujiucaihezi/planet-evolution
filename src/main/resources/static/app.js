@@ -241,6 +241,7 @@ async function loadSaveSlot(slot) {
       showNotice(res.message || `已读取存档「${label}」`, 3500);
       await Promise.all([refresh(), refreshTechRingSilently()]);
       if (!$('techPanel').hidden) await loadTechTree();
+      notifyWorldReset();
     } else {
       const msg = (res && (res.message || res.error)) || '读取失败';
       setSaveStatusText('✗ ' + msg, 'err');
@@ -891,6 +892,7 @@ async function startNewGame(key) {
       return;
     }
     showNotice(result && result.result ? result.result : '已重开一局。', 5000);
+    notifyWorldReset();
   });
   if (!$('techPanel').hidden) await loadTechTree();
 }
@@ -1885,8 +1887,21 @@ function renderMainMap(regions) {
 }
 
 const _mapOverlayCallbacks = [];
+const _regionDetailHooks = [];
+const _worldResetHooks = [];
 function registerMapOverlay(fn) {
   if (typeof fn === 'function') _mapOverlayCallbacks.push(fn);
+}
+function registerRegionDetailHook(fn) {
+  if (typeof fn === 'function') _regionDetailHooks.push(fn);
+}
+function registerWorldResetHook(fn) {
+  if (typeof fn === 'function') _worldResetHooks.push(fn);
+}
+function notifyWorldReset() {
+  for (const fn of _worldResetHooks) {
+    try { fn(); } catch (e) { /* ignore hook errors */ }
+  }
 }
 
 function rebuildRegionCenters() {
@@ -2352,6 +2367,9 @@ async function onRegionClick(regionId) {
   try {
     const detail = await api(withSession(`/api/world/regions/${regionId}/detail`));
     showRegionDetail(detail);
+    for (const fn of _regionDetailHooks) {
+      try { fn(detail); } catch (e) { /* ignore hook errors */ }
+    }
   } catch (error) {
     showError('获取区域详情失败：' + error.message);
   }
@@ -3755,6 +3773,8 @@ window.PlanetBridge = {
   escapeHtml,
   openConfirmModal,
   registerMapOverlay,
+  registerRegionDetailHook,
+  registerWorldResetHook,
 };
 
 // 启动

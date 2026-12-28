@@ -116,6 +116,50 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         return stateLock.withReadLock(() -> sabotagedRegions.getOrDefault(regionId, -1) > world.getYear());
     }
 
+    // ==================== 存档持久化 ====================
+
+    public record IntrigueSnapshot(Map<String, List<ChatTurn>> histories,
+            Map<String, TreatyOffer> pendingOffers, List<ActiveTreaty> activeTreaties,
+            Map<Long, List<DiaryEntry>> diaries, Map<String, Integer> intelMap,
+            List<SecretPact> secretPacts, Map<Integer, Integer> sabotagedRegions) {}
+
+    @Override
+    public String stateKey() { return "intrigue"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> {
+            Map<String, List<ChatTurn>> hist = new LinkedHashMap<>();
+            histories.forEach((k, v) -> hist.put(k, new ArrayList<>(v)));
+            Map<Long, List<DiaryEntry>> diar = new LinkedHashMap<>();
+            diaries.forEach((k, v) -> diar.put(k, new ArrayList<>(v)));
+            return new IntrigueSnapshot(hist, new LinkedHashMap<>(pendingOffers),
+                    new ArrayList<>(activeTreaties), diar, new LinkedHashMap<>(intelMap),
+                    new ArrayList<>(secretPacts), new LinkedHashMap<>(sabotagedRegions));
+        });
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        IntrigueSnapshot snap;
+        try { snap = om.treeToValue(node, IntrigueSnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复外交阴谋存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            if (snap.histories() != null) snap.histories().forEach((k, v) -> {
+                if (k != null && v != null) histories.put(k, new ArrayDeque<>(v));
+            });
+            if (snap.pendingOffers() != null) pendingOffers.putAll(snap.pendingOffers());
+            if (snap.activeTreaties() != null) activeTreaties.addAll(snap.activeTreaties());
+            if (snap.diaries() != null) snap.diaries().forEach((k, v) -> {
+                if (k != null && v != null) diaries.put(k, new ArrayDeque<>(v));
+            });
+            if (snap.intelMap() != null) intelMap.putAll(snap.intelMap());
+            if (snap.secretPacts() != null) secretPacts.addAll(snap.secretPacts());
+            if (snap.sabotagedRegions() != null) sabotagedRegions.putAll(snap.sabotagedRegions());
+        });
+    }
+
     private long resolvePlayerCivId(String sessionId) {
         int cid = playerService != null ? playerService.resolveCivId(sessionId) : 1;
         return Math.max(0, cid);

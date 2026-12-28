@@ -6,8 +6,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
@@ -97,6 +101,26 @@ public class TradeGeoWarService implements GameplayTickHook {
     private final World world;
     private final WorldMapper worldMapper;
     private final PlayerService playerService;
+    private volatile ObjectProvider<ChronicleCouncilArenaService> councilProvider;
+    private volatile ChronicleCouncilArenaService directCouncil;
+
+    @Autowired(required = false)
+    public void setCouncilProvider(ObjectProvider<ChronicleCouncilArenaService> provider) {
+        this.councilProvider = provider;
+    }
+
+    /** 供单元测试直接注入世界议会服务。 */
+    public void setCouncilService(ChronicleCouncilArenaService council) {
+        this.directCouncil = council;
+    }
+
+    private boolean hasPolicy(String code) {
+        ChronicleCouncilArenaService svc = directCouncil;
+        if (svc == null && councilProvider != null) {
+            svc = councilProvider.getIfAvailable();
+        }
+        return svc != null && svc.hasActivePolicy(code);
+    }
 
     private final List<RouteState> routes = new ArrayList<>();
     private final List<GeoProject> projects = new ArrayList<>();
@@ -135,6 +159,81 @@ public class TradeGeoWarService implements GameplayTickHook {
             nuclearWinterYears = 0;
             stage60Done = false;
             stage85Done = false;
+        });
+    }
+
+    // ==================== 存档持久化 ====================
+
+    public record RouteSnap(String id, long ownerCivId, int fromRegionId, int toRegionId, long partnerCivId,
+            String resource, int valuePerYear, boolean active, int lastRaidedYear) {}
+    public record CampaignSnap(String id, long attackerCivId, long defenderCivId, int fromRegionId,
+            int targetRegionId, int startYear, int supply, int siegeProgress, String status) {}
+    public record TradeGeoWarSnapshot(List<RouteSnap> routes, List<GeoProject> projects,
+            List<Integer> bridgedRegions, List<CampaignSnap> campaigns,
+            double globalWarmingIndex, int nuclearWinterYears, boolean stage60Done, boolean stage85Done) {}
+
+    @Override
+    public String stateKey() { return "trade_geo_war"; }
+
+    @Override
+    public Object exportState() {
+        return stateLock.withReadLock(() -> new TradeGeoWarSnapshot(
+                routes.stream().map(r -> new RouteSnap(r.id, r.ownerCivId, r.fromRegionId, r.toRegionId,
+                        r.partnerCivId, r.resource, r.valuePerYear, r.active, r.lastRaidedYear)).toList(),
+                new ArrayList<>(projects),
+                new ArrayList<>(bridgedRegions),
+                campaigns.stream().map(c -> new CampaignSnap(c.id, c.attackerCivId, c.defenderCivId,
+                        c.fromRegionId, c.targetRegionId, c.startYear, c.supply, c.siegeProgress, c.status)).toList(),
+                globalWarmingIndex, nuclearWinterYears, stage60Done, stage85Done));
+    }
+
+    @Override
+    public void importState(JsonNode node, ObjectMapper om) {
+        TradeGeoWarSnapshot snap;
+        try { snap = om.treeToValue(node, TradeGeoWarSnapshot.class); }
+        catch (Exception e) { throw new IllegalStateException("恢复商路工程战役存档失败", e); }
+        if (snap == null) return;
+        stateLock.withWriteLock(() -> {
+            if (snap.routes() != null) {
+                for (RouteSnap r : snap.routes()) {
+                    if (r == null) continue;
+                    RouteState rs = new RouteState(r.id(), r.ownerCivId(), r.fromRegionId(), r.toRegionId(),
+                            r.partnerCivId(), r.resource(), r.valuePerYear());
+                    rs.active = r.active();
+                    rs.lastRaidedYear = r.lastRaidedYear();
+                    routes.add(rs);
+                }
+            }
+            if (snap.projects() != null) {
+                for (GeoProject gp : snap.projects()) {
+                    if (gp == null) continue;
+                    projects.add(gp);
+                    if ("CANAL".equals(gp.type()) && gp.targetRegionId() != null) {
+                        world.getRegionMap().addBidirectionalNeighbor(gp.regionId(), gp.targetRegionId());
+                    } else if ("GREENING".equals(gp.type())) {
+                        Region r = world.getRegionMap().get(gp.regionId());
+                        if (r != null) r.setTerrain("plains");
+                    } else if ("BRIDGE".equals(gp.type())) {
+                        bridgedRegions.add(gp.regionId());
+                    }
+                }
+            }
+            if (snap.bridgedRegions() != null) bridgedRegions.addAll(snap.bridgedRegions());
+            if (snap.campaigns() != null) {
+                for (CampaignSnap c : snap.campaigns()) {
+                    if (c == null) continue;
+                    CampaignState cs = new CampaignState(c.id(), c.attackerCivId(), c.defenderCivId(),
+                            c.fromRegionId(), c.targetRegionId(), c.startYear());
+                    cs.supply = c.supply();
+                    cs.siegeProgress = c.siegeProgress();
+                    cs.status = c.status() == null ? "ACTIVE" : c.status();
+                    campaigns.add(cs);
+                }
+            }
+            globalWarmingIndex = Math.max(0.0, Math.min(100.0, snap.globalWarmingIndex()));
+            nuclearWinterYears = Math.max(0, snap.nuclearWinterYears());
+            stage60Done = snap.stage60Done();
+            stage85Done = snap.stage85Done();
         });
     }
 
@@ -230,6 +329,7 @@ public class TradeGeoWarService implements GameplayTickHook {
     }
 
     private void tickTradeRoutes(int year) {
+        double policyMult = hasPolicy("FREE_TRADE") ? 1.5 : 1.0;
         for (RouteState r : routes) {
             if (!r.active) continue;
             Civilization owner = world.findCivilization(r.ownerCivId);
@@ -237,16 +337,17 @@ public class TradeGeoWarService implements GameplayTickHook {
                 r.active = false;
                 continue;
             }
-            owner.accumulatePoints(Civilization.POINT_PRODUCTION, r.valuePerYear * 0.4);
-            owner.accumulatePoints(Civilization.POINT_CULTURE, r.valuePerYear * 0.25);
+            double val = r.valuePerYear * policyMult;
+            owner.accumulatePoints(Civilization.POINT_PRODUCTION, val * 0.4);
+            owner.accumulatePoints(Civilization.POINT_CULTURE, val * 0.25);
             if ("黑土".equals(r.resource) || "香料".equals(r.resource)) {
-                owner.accumulatePoints(Civilization.POINT_FOOD, r.valuePerYear * 0.35);
+                owner.accumulatePoints(Civilization.POINT_FOOD, val * 0.35);
             }
             if (r.partnerCivId > 0) {
                 Civilization partner = world.findCivilization(r.partnerCivId);
                 if (partner != null && partner.getPopulation() > 0) {
-                    partner.accumulatePoints(Civilization.POINT_PRODUCTION, r.valuePerYear * 0.2);
-                    partner.accumulatePoints(Civilization.POINT_CULTURE, r.valuePerYear * 0.15);
+                    partner.accumulatePoints(Civilization.POINT_PRODUCTION, val * 0.2);
+                    partner.accumulatePoints(Civilization.POINT_CULTURE, val * 0.15);
                     if (year > 0 && year % 5 == 0) {
                         owner.adjustRelation(partner.getId(), 1);
                         partner.adjustRelation(owner.getId(), 1);
@@ -363,6 +464,7 @@ public class TradeGeoWarService implements GameplayTickHook {
         double avgTech = alive.stream().mapToInt(Civilization::getTechLevel).average().orElse(0.0);
         if (avgTech >= 2500) {
             double delta = Math.min(1.0, (avgTech - 2400) / 3000.0);
+            if (hasPolicy("CLIMATE_ACCORD")) delta *= 0.5;
             globalWarmingIndex = Math.min(100.0, globalWarmingIndex + delta);
         }
         if (!stage60Done && globalWarmingIndex >= 60.0) {

@@ -439,6 +439,59 @@
 .arena-row-controls select, .arena-row-controls input { width: auto; min-width: 118px; padding: 4px 6px; font-size: 11.5px; }
 .arena-row-controls button { padding: 4px 10px; font-size: 11.5px; }
 
+/* 自我迭代：地区详情扩展徽章卡 & 天道神迹扩散冲击波 */
+.region-exp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(12, 24, 42, 0.88);
+  border: 1px solid rgba(201, 162, 75, 0.42);
+}
+.region-exp-info[hidden] { display: none; }
+.region-exp-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(6, 13, 24, 0.65);
+  border-left: 3px solid #c9a24b;
+  color: #f2e8d2;
+}
+.region-exp-badge.wonder { border-left-color: #e5c678; }
+.region-exp-badge.hero { border-left-color: #4fd1ff; }
+.region-exp-badge.trade { border-left-color: #69df89; }
+.region-exp-badge.siege { border-left-color: #e0443e; }
+.region-exp-badge.sabotage { border-left-color: #f08c3a; color: #ffd9b8; }
+
+.miracle-ring-anim {
+  fill: none;
+  stroke-linecap: round;
+  pointer-events: none;
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: miracle-pulse 1.3s ease-out forwards;
+}
+.miracle-core-anim {
+  pointer-events: none;
+  animation: miracle-core-fade 1.3s ease-out forwards;
+}
+@keyframes miracle-pulse {
+  0%   { r: 2px; opacity: 0.95; stroke-width: 3.5; }
+  45%  { r: 22px; opacity: 0.72; stroke-width: 2.2; }
+  100% { r: 46px; opacity: 0; stroke-width: 0.5; }
+}
+@keyframes miracle-core-fade {
+  0%   { r: 4px; opacity: 0.9; }
+  30%  { r: 12px; opacity: 0.55; }
+  100% { r: 18px; opacity: 0; }
+}
+
 @media (max-width: 900px) {
   .exp-grid-2 { grid-template-columns: 1fr; }
   .expansion-dock { top: 62px; left: 90px; max-width: calc(100vw - 102px); }
