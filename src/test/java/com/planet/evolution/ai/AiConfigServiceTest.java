@@ -34,7 +34,7 @@ class AiConfigServiceTest {
         assertTrue(saved.hasApiKey());
         assertEquals("sk-***7890", saved.apiKeyMasked());
         assertEquals(30, saved.timeoutSeconds());
-        assertEquals(5, saved.providers().size());
+        assertEquals(6, saved.providers().size());
 
         // Reload from disk -> key persisted intact
         AiConfigService reloaded = new AiConfigService(cfgFile, k -> null, mapper);
@@ -73,5 +73,18 @@ class AiConfigServiceTest {
         assertEquals("custom-model", service.getRuntimeConfig().fastModel());
         assertEquals("custom-model", service.getRuntimeConfig().smartModel());
         assertEquals("sk-***9999", service.getSettingsView().apiKeyMasked());
+    }
+
+    @Test
+    void geminiEnvFallbackWorksWhenNoLocalFileExists() {
+        Path missing = tempDir.resolve("does-not-exist-gemini.json");
+        Map<String, String> env = Map.of("GEMINI_API_KEY", "AIzaTestKey1234");
+        AiConfigService service = new AiConfigService(missing, env::get, new ObjectMapper());
+
+        assertEquals("gemini", service.getRuntimeConfig().provider());
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", service.getRuntimeConfig().baseUrl());
+        assertEquals("gemini-3.5-flash-lite", service.getRuntimeConfig().fastModel());
+        assertEquals("gemini-3.5-flash", service.getRuntimeConfig().smartModel());
+        assertEquals("AIzaTestKey1234", service.getRuntimeConfig().apiKey());
     }
 }

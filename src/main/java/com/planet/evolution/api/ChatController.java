@@ -26,6 +26,7 @@ import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.gameplay.ChronicleCouncilArenaService;
 import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
+import com.planet.evolution.gameplay.DiplomacyEvaluator;
 import com.planet.evolution.gameplay.DiplomacyIntrigueService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
@@ -55,6 +56,8 @@ public class ChatController {
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
     private static final Pattern SPEED_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:(?:速度|倍速|调速)\\s*(\\d{1,3})\\s*(?:x|X|倍|倍速)?|(\\d{1,3})\\s*(?:x|X|倍|倍速))$");
+    private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
     private static final long PLAYER_CIV_ID = 1L;
     private static final long LOCK_WAIT_MS = 500L, LOCK_RETRY_MS = 50L;
@@ -68,7 +71,7 @@ public class ChatController {
     private static final String BUSY_MSG = "世界正忙，请重试", INTERRUPTED_MSG = "操作被中断，请重试";
     private static final String NO_CIV_MSG = "找不到你控制的文明（可能还没分配、尚未诞生或已灭亡）";
     private static final Set<String> KNOWN_ACTIONS = Set.of(
-            "ask", "attack", "nuke", "expand", "develop_tech", "research", "list_research", "diplomacy", "free");
+            "ask", "attack", "nuke", "expand", "develop_tech", "research", "list_research", "diplomacy", "propose_diplomacy", "free");
 
     private record CapabilityGate(String requiredNodeId, String label, List<String> keywords) {}
     private static final List<CapabilityGate> CAPABILITY_GATES = List.of(
@@ -85,15 +88,16 @@ public class ChatController {
 
     private static final String COMMAND_SYSTEM_PROMPT = """
             你是星球演化模拟器的指令翻译器。把玩家一句话翻译成单个 JSON 对象，只输出 JSON，不要解释或代码块。
-            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
+            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|propose_diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","diplomacyAction":"alliance|trade|peace|war","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
             规则：
-            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(世界科技>=7000)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/free(其他一切默认动作，绝不输出unknown)。
+            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(核打击)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/propose_diplomacy(主动发起结盟/通商/媾和/宣战，绝不能归为free)/free(其他一切默认动作，绝不输出unknown)。
             2. scope: ALL/STRONGEST/WEAKEST/NEIGHBOR/SELF/ONE/UNKNOWN；禁止输出文明id列表；仅 scope=ONE 时填 target。
             3. research 必须带具体中文科技名（优先使用「可研究」列表），只说「研究」没带名字归为 list_research。
-            4. diplomacy 的 stance 仅填 agree/reject/war。
-            5. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
-            6. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
-            7. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
+            4. diplomacy 的 stance 仅填 agree/reject/war；propose_diplomacy 的 diplomacyAction 仅填 alliance/trade/peace/war，target 填对方文明名。
+            5. 凡是要求「结盟/同盟/通商/停战/媾和/宣战」的语句一律必须输出 propose_diplomacy，严禁用 free 口头编造结盟成功。
+            6. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
+            7. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
+            8. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
             """;
 
     private final World world;
@@ -108,6 +112,7 @@ public class ChatController {
     @Autowired(required = false) private ClockService clockService;
     @Autowired(required = false) private CreationForgeService creationForge;
     @Autowired(required = false) private DiplomacyIntrigueService intrigueService;
+    @Autowired(required = false) private DiplomacyEvaluator diplomacyEvaluator;
     @Autowired(required = false) private TradeGeoWarService tradeGeoWar;
     @Autowired(required = false) private ChronicleCouncilArenaService councilService;
     @Autowired(required = false) private CourtHeroService courtHeroService;
@@ -117,6 +122,7 @@ public class ChatController {
     public void setClockService(ClockService c) { this.clockService = c; }
     public void setCreationForge(CreationForgeService f) { this.creationForge = f; }
     public void setIntrigueService(DiplomacyIntrigueService i) { this.intrigueService = i; }
+    public void setDiplomacyEvaluator(DiplomacyEvaluator e) { this.diplomacyEvaluator = e; }
     public void setTradeGeoWar(TradeGeoWarService t) { this.tradeGeoWar = t; }
     public void setCouncilService(ChronicleCouncilArenaService c) { this.councilService = c; }
     public void setCourtHeroService(CourtHeroService h) { this.courtHeroService = h; }
@@ -206,8 +212,34 @@ public class ChatController {
             if (isResume) { clockService.resume(); return new CommandResult("时间已恢复。", null); }
             if (isSpeed) {
                 int parsed = Integer.parseInt(sm.group(1) != null ? sm.group(1) : sm.group(2));
-                int applied = clockService.setSpeed(Math.max(1, Math.min(100, parsed)));
-                return new CommandResult("速度已设为 " + applied + "×。", null);
+                int applied = clockService.setSpeed(Math.max(0, Math.min(100, parsed)));
+                return new CommandResult("速度已设为 " + (applied == 0 ? "0.5×" : applied + "×") + "。", null);
+            }
+        }
+        Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);
+        if (dm.matches()) {
+            String rawTarget = dm.group(1).trim();
+            String rawVerb = dm.group(2).trim();
+            String act = switch (rawVerb) {
+                case "结盟", "缔盟", "同盟" -> "alliance";
+                case "通商", "贸易" -> "trade";
+                case "媾和", "停战", "求和" -> "peace";
+                default -> "war";
+            };
+            Long targetId = stateLock.withReadLock(() -> {
+                Civilization p = playerCivilization(sessionId);
+                if (p == null) return null;
+                List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != p.getId()).toList();
+                List<Long> ids = resolveOneTarget(rawTarget, p.getId(), others);
+                return ids.isEmpty() ? null : ids.get(0);
+            });
+            if (targetId != null) {
+                DiplomacyProposeResult res = proposeDiplomacy(new DiplomacyProposeRequest(sessionId, targetId.intValue(), act));
+                String text = res.message();
+                if (!res.ok() && res.reasons() != null && !res.reasons().isEmpty()) {
+                    text += "\n依据：" + String.join("；", res.reasons());
+                }
+                return new CommandResult(text, null, List.of(), null, res);
             }
         }
         if ("状态".equals(compact) || "查看状态".equals(compact) || "我的状态".equals(compact)) {
@@ -258,6 +290,7 @@ public class ChatController {
         }
         return new ParsedCommand(action, scope, node.path("target").asText("").trim(),
                 node.path("reply").asText("").trim(), node.path("stance").asText("").trim().toLowerCase(),
+                node.path("diplomacyAction").asText("").trim().toLowerCase(),
                 parsePillarDeltas(node.path("pillars")), node.path("failed").asBoolean(false),
                 node.path("reason").asText("").trim(), node.path("narrative").asText("").trim(),
                 node.path("event").asText("").trim(), freeEffects, newRegions);
@@ -281,6 +314,20 @@ public class ChatController {
             case "research" -> target.isBlank() ? doListResearch(player) : doResearch(player, target);
             case "list_research" -> doListResearch(player);
             case "diplomacy" -> doDiplomacy(player, cmd.stance(), text, combats);
+            case "propose_diplomacy" -> {
+                String dAct = Set.of("alliance", "trade", "peace", "war").contains(cmd.diplomacyAction())
+                        ? cmd.diplomacyAction()
+                        : (text.contains("盟") ? "alliance" : text.contains("商") || text.contains("贸易") ? "trade"
+                                : text.contains("和") || text.contains("停战") ? "peace" : "war");
+                if (targetCivIds.isEmpty()) yield "没听清要与哪国开展外交，请明确国家名称。";
+                DiplomacyProposeResult dr = proposeDiplomacyLocked(sessionId, player, targetCivIds.get(0), dAct,
+                        new EvolutionEngine.PendingDiplomacy[1], new int[1], new GameEvent[1]);
+                String msg = dr.message();
+                if (!dr.ok() && dr.reasons() != null && !dr.reasons().isEmpty()) {
+                    msg += "\n依据：" + String.join("；", dr.reasons());
+                }
+                yield msg;
+            }
             case "expand" -> ("ONE".equals(scope) && !target.isEmpty()) ? doExpandTo(player, target)
                     : "ALL".equals(scope) ? doExpandAll(player) : doExpand(player);
             case "free" -> {
@@ -374,17 +421,37 @@ public class ChatController {
 
         int year = world.getYear();
         combats.add(new CombatEvent((int) player.getId(), (int) def.getId(), region.getId(), "attack"));
+        boolean wasAllied = player.isAlliedWith(def.getId());
         if (engine != null) engine.noteWar(player, def);
         player.breakAlliance(def.getId());
         def.breakAlliance(player.getId());
+        if (wasAllied) {
+            player.adjustCredibility(-20);
+        }
+
+        if (intrigueService != null && intrigueService.breakNonAggression(player.getId(), def.getId())) {
+            player.adjustCredibility(-25);
+            if (engine != null) engine.addChaos(15, "撕毁互不侵犯条约");
+            for (Civilization other : world.aliveCivilizations()) {
+                if (other.getId() != player.getId() && other.getId() != def.getId()) {
+                    other.adjustRelation(player.getId(), -15);
+                }
+            }
+            record(year, EventType.WAR, "【违约】" + player.getName() + " 撕毁与 " + def.getName() + " 的互不侵犯条约（混乱度 +15，国际信誉 -25，诸国关系 -15）！", 80);
+        }
 
         int defBonus = region.getDefenseBonus()
                 + (creationForge == null ? 0 : creationForge.wonderDefenseBonus(region.getId()) + creationForge.customDefenseBonus(def.getId(), region))
                 + (courtHeroService == null ? 0 : courtHeroService.governorDefenseBonus(region.getId()));
         double effectiveAtk = player.getPopulation()
+                * (1.0 + player.getTechLevel() / 1000.0)
+                * (0.8 + player.getMilitary() / 250.0)
                 * (creationForge == null ? 1.0 : creationForge.customAttackMultiplier(player.getId(), region))
                 * (courtHeroService == null ? 1.0 : courtHeroService.generalAttackMultiplier(player.getId()));
-        double effectiveDef = def.getPopulation() * TerrainCalculator.defenseMultiplier(defBonus);
+        double effectiveDef = def.getPopulation()
+                * (1.0 + def.getTechLevel() / 1000.0)
+                * (0.8 + def.getMilitary() / 250.0)
+                * TerrainCalculator.defenseMultiplier(defBonus);
         double ratio = effectiveDef <= 0 ? Double.MAX_VALUE : effectiveAtk / effectiveDef;
         boolean crushed = ratio > 3.0;
         double defLossRate = crushed ? 1.0 : ratio > 1.5 ? 0.60 : ratio >= 0.7 ? 0.30 : 0.0;
@@ -409,7 +476,12 @@ public class ChatController {
         String pactNote = (intrigueService != null && !defDied) ? intrigueService.onPlayerAttack(player.getId(), def.getId()) : null;
         if (pactNote != null && def.getPopulation() < extLine) { defDied = true; extinguish(def, year, "人口凋零，文明灭亡"); }
         boolean annexed = defDied && !plyDied;
-        if (annexed) annex(player, region);
+        if (annexed) {
+            annex(player, region);
+            if (creationForge != null) creationForge.transferWondersInRegion(region.getId(), player.getId());
+        }
+        if (defDied) world.extinguishCivilization(def);
+        if (plyDied) world.extinguishCivilization(player);
 
         int pp = (int) Math.round(plyLossRate * 100), dp = (int) Math.round(defLossRate * 100);
         String terrainNote = defBonus >= 20 ? "，依托" + region.getTerrainLabel() + "(+" + defBonus + "%防御)" : "";
@@ -428,8 +500,9 @@ public class ChatController {
     }
 
     private String doNuke(Civilization player, List<Long> targetCivIds, List<CombatEvent> combats) {
-        int tech = world.totalTech();
-        if (tech < NUKE_TECH_REQUIRED) return "世界还没进入核子时代（需要总科技 " + NUKE_TECH_REQUIRED + "，当前 " + tech + "）";
+        if (!player.hasUnlockedTech("mil_nuke") && player.getTechLevel() < NUKE_TECH_REQUIRED) {
+            return "你的文明尚未掌握核武器（需解锁科技【核弹】或自身科技 ≥ " + NUKE_TECH_REQUIRED + "，当前 " + player.getTechLevel() + "）";
+        }
         if (targetCivIds == null || targetCivIds.isEmpty()) return "没听清要核平谁。可以说「核平全世界」「核平最强的」这类话，我再判断。";
         int year = world.getYear();
         List<String> hit = new ArrayList<>(), skipped = new ArrayList<>();
@@ -495,11 +568,15 @@ public class ChatController {
         if (!TechTree.canAfford(player, costs)) {
             return "资源点不够（需要 " + TechTree.costText(costs) + "，当前 " + TechTree.costText(player.pointMap()) + "）。";
         }
-        TechTree.pay(player, costs);
-        TechTree.unlock(player, node);
-        player.setTechLevel(player.getTechLevel() + node.techBonus());
-        if (engine != null) engine.addChaos(-1, "内政");
-        record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL);
+        if (engine != null) {
+            engine.unlockNodeForPlayer(world.getYear(), player, node);
+            engine.addChaos(-1, "内政");
+        } else {
+            TechTree.pay(player, costs);
+            TechTree.unlock(player, node);
+            player.setTechLevel(player.getTechLevel() + node.techBonus());
+            record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL);
+        }
         return "已解锁【" + node.name() + "】，剩余 " + TechTree.costText(player.pointMap()) + "。";
     }
 
@@ -639,51 +716,88 @@ public class ChatController {
         DiplomacyProposeResult result = stateLock.withWriteLock(() -> {
             Civilization actor = playerCivilization(req.sessionId());
             if (actor == null) return new DiplomacyProposeResult(false, NO_CIV_MSG);
-            Civilization target = world.findCivilization(req.targetCivId());
-            if (target == null || target.getPopulation() <= 0) return new DiplomacyProposeResult(false, "目标文明不存在或已灭亡。");
-            if (target.getId() == actor.getId()) return new DiplomacyProposeResult(false, "不能对自己发起外交。");
-            int year = world.getYear();
-            if ("war".equals(act)) {
-                actor.breakAlliance(target.getId()); target.breakAlliance(actor.getId());
-                rememberBothWays(actor, target, year, "宣战", "我们向" + target.getName() + "宣战", actor.getName() + "向我们宣战", -1.0, DIP_WAR_REL);
-                pushedEvent[0] = recordAndReturn(year, EventType.WAR, "【" + actor.getName() + "】正式向【" + target.getName() + "】宣战！", RARITY_ATTACK);
-                return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 宣战，同盟已解除。");
-            }
-            EvolutionEngine.DiplomacyAction dAct = "alliance".equals(act) ? EvolutionEngine.DiplomacyAction.ALLIANCE
-                    : "trade".equals(act) ? EvolutionEngine.DiplomacyAction.TRADE : EvolutionEngine.DiplomacyAction.REQUEST;
-            String label = "peace".equals(act) ? "媾和" : dAct.getLabel();
-            String summary = "peace".equals(act) ? "请求媾和" : dAct.getSummary();
-            if (playerService != null && playerService.isControlledByOther((int) target.getId(), req.sessionId()) && engine != null) {
-                pushed[0] = new EvolutionEngine.PendingDiplomacy(actor.getId(), actor.getName(), dAct.name(), label, summary,
-                        "【" + actor.getName() + "】向【" + target.getName() + "】" + summary + "。", year);
-                pushTarget[0] = (int) target.getId();
-                engine.enqueueDiplomacy(pushTarget[0], pushed[0]);
-                return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 发送" + label + "提案。");
-            }
-            int rel = actor.relationTo(target.getId());
-            if ("peace".equals(act)) {
-                rememberBothWays(actor, target, year, "媾和", "我们与" + target.getName() + "达成媾和", "我们与" + actor.getName() + "达成媾和", 0.5, rel < 0 ? Math.min(20, -rel) : 5);
-                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】达成媾和。", RARITY_PEACEFUL);
-                return new DiplomacyProposeResult(true, target.getName() + " 接受了你的媾和请求。");
-            }
-            if ("alliance".equals(act)) {
-                if (rel < -10) return new DiplomacyProposeResult(false, target.getName() + " 关系过低（" + rel + "），拒绝了结盟。");
-                actor.formAlliance(target.getId()); target.formAlliance(actor.getId());
-                rememberBothWays(actor, target, year, "结盟", "我们与" + target.getName() + "结盟", "我们与" + actor.getName() + "结盟", 1.0, 30);
-                pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】缔结同盟。", RARITY_PEACEFUL);
-                return new DiplomacyProposeResult(true, target.getName() + " 接受了结盟请求，双方共享视野！");
-            }
-            if (rel < -30) return new DiplomacyProposeResult(false, target.getName() + " 拒绝了你的通商请求。");
-            actor.setResource(actor.getResource() + DIP_TRADE_GAIN); target.setResource(target.getResource() + DIP_TRADE_GAIN);
-            rememberBothWays(actor, target, year, "通商", "我们与" + target.getName() + "通商", "我们与" + actor.getName() + "通商", 0.5, 5);
-            pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】开启通商。", RARITY_PEACEFUL);
-            return new DiplomacyProposeResult(true, target.getName() + " 同意通商，双方资源 +5。");
+            return proposeDiplomacyLocked(req.sessionId(), actor, req.targetCivId(), act, pushed, pushTarget, pushedEvent);
         });
         if (broadcaster != null) {
             if (pushed[0] != null) broadcaster.sendDiplomacy(pushTarget[0], pushed[0]);
             if (pushedEvent[0] != null) broadcaster.broadcastEvents(List.of(pushedEvent[0]));
         }
         return result;
+    }
+
+    private DiplomacyProposeResult proposeDiplomacyLocked(String sessionId, Civilization actor, long targetCivId,
+            String act, EvolutionEngine.PendingDiplomacy[] pushed, int[] pushTarget, GameEvent[] pushedEvent) {
+        Civilization target = world.findCivilization(targetCivId);
+        if (target == null || target.getPopulation() <= 0) return new DiplomacyProposeResult(false, "目标文明不存在或已灭亡。");
+        if (target.getId() == actor.getId()) return new DiplomacyProposeResult(false, "不能对自己发起外交。");
+        int year = world.getYear();
+        if ("war".equals(act)) {
+            boolean wasAllied = actor.isAlliedWith(target.getId());
+            actor.breakAlliance(target.getId()); target.breakAlliance(actor.getId());
+            if (wasAllied) actor.adjustCredibility(-20);
+            if (intrigueService != null && intrigueService.breakNonAggression(actor.getId(), target.getId())) {
+                actor.adjustCredibility(-25);
+                if (engine != null) engine.addChaos(15, "撕毁互不侵犯条约");
+            }
+            rememberBothWays(actor, target, year, "宣战", "我们向" + target.getName() + "宣战", actor.getName() + "向我们宣战", -1.0, DIP_WAR_REL);
+            pushedEvent[0] = recordAndReturn(year, EventType.WAR, "【" + actor.getName() + "】正式向【" + target.getName() + "】宣战！", RARITY_ATTACK);
+            return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 宣战，同盟已解除。", "ACCEPT", 100, List.of(), null);
+        }
+        EvolutionEngine.DiplomacyAction dAct = "alliance".equals(act) ? EvolutionEngine.DiplomacyAction.ALLIANCE
+                : "trade".equals(act) ? EvolutionEngine.DiplomacyAction.TRADE : EvolutionEngine.DiplomacyAction.REQUEST;
+        String label = "peace".equals(act) ? "媾和" : dAct.getLabel();
+        String summary = "peace".equals(act) ? "请求媾和" : dAct.getSummary();
+        if (playerService != null && playerService.isControlledByOther((int) target.getId(), sessionId) && engine != null) {
+            pushed[0] = new EvolutionEngine.PendingDiplomacy(actor.getId(), actor.getName(), dAct.name(), label, summary,
+                    "【" + actor.getName() + "】向【" + target.getName() + "】" + summary + "。", year);
+            pushTarget[0] = (int) target.getId();
+            engine.enqueueDiplomacy(pushTarget[0], pushed[0]);
+            return new DiplomacyProposeResult(true, "已向 " + target.getName() + " 发送" + label + "提案。", "PENDING", 0, List.of(), null);
+        }
+        DiplomacyEvaluator evaluator = diplomacyEvaluator != null
+                ? diplomacyEvaluator
+                : new DiplomacyEvaluator(world, engine, worldMapper, stateLock, playerService, intrigueService);
+        DiplomacyEvaluator.EvaluationResult eval = evaluator.evaluate(actor, target, act);
+        if ("REJECT".equals(eval.verdict())) {
+            return new DiplomacyProposeResult(false,
+                    target.getName() + " 拒绝了你的" + label + "请求（意愿 " + eval.score() + "/100）。",
+                    "REJECT", eval.score(), eval.reasons(), null);
+        }
+        if ("CONDITIONAL".equals(eval.verdict())) {
+            return new DiplomacyProposeResult(false,
+                    target.getName() + " 对" + label + "有所顾虑（意愿 " + eval.score() + "/100），提出了附加条件。",
+                    "CONDITIONAL", eval.score(), eval.reasons(), eval.counterOffer());
+        }
+        int rel = actor.relationTo(target.getId());
+        if ("peace".equals(act)) {
+            rememberBothWays(actor, target, year, "媾和", "我们与" + target.getName() + "达成媾和", "我们与" + actor.getName() + "达成媾和", 0.5, rel < 0 ? Math.min(20, -rel) : 5);
+            pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】达成媾和。", RARITY_PEACEFUL);
+            return new DiplomacyProposeResult(true, target.getName() + " 接受了你的媾和请求（意愿 " + eval.score() + "/100）。",
+                    "ACCEPT", eval.score(), eval.reasons(), null);
+        }
+        if ("alliance".equals(act)) {
+            actor.formAlliance(target.getId()); target.formAlliance(actor.getId());
+            rememberBothWays(actor, target, year, "结盟", "我们与" + target.getName() + "结盟", "我们与" + actor.getName() + "结盟", 1.0, 30);
+            pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】缔结同盟。", RARITY_PEACEFUL);
+            return new DiplomacyProposeResult(true, target.getName() + " 接受了结盟请求，双方共享视野（意愿 " + eval.score() + "/100）！",
+                    "ACCEPT", eval.score(), eval.reasons(), null);
+        }
+        actor.setResource(actor.getResource() + DIP_TRADE_GAIN); target.setResource(target.getResource() + DIP_TRADE_GAIN);
+        rememberBothWays(actor, target, year, "通商", "我们与" + target.getName() + "通商", "我们与" + actor.getName() + "通商", 0.5, 5);
+        pushedEvent[0] = recordAndReturn(year, EventType.PLAYER_COMMAND, "【" + actor.getName() + "】与【" + target.getName() + "】开启通商。", RARITY_PEACEFUL);
+        return new DiplomacyProposeResult(true, target.getName() + " 同意通商，双方资源 +5（意愿 " + eval.score() + "/100）。",
+                "ACCEPT", eval.score(), eval.reasons(), null);
+    }
+
+    @PostMapping("/diplomacy/counter/accept")
+    public DiplomacyEvaluator.AcceptResult acceptCounterOffer(@RequestBody(required = false) CounterAcceptRequest req) {
+        if (req == null || req.offerId() == null || req.offerId().isBlank()) {
+            return new DiplomacyEvaluator.AcceptResult(false, "缺少反提案编号 offerId", null, 0);
+        }
+        if (diplomacyEvaluator == null) {
+            return new DiplomacyEvaluator.AcceptResult(false, "外交评估服务未启用", null, 0);
+        }
+        return diplomacyEvaluator.acceptCounterOffer(req.sessionId(), req.offerId());
     }
 
     @PostMapping("/diplomacy/respond")
@@ -751,7 +865,7 @@ public class ChatController {
             case TRADE -> {
                 p.setResource(p.getResource() + DIP_TRADE_GAIN); e.setResource(e.getResource() + DIP_TRADE_GAIN);
                 rememberBothWays(p, e, year, "通商", "我们与" + e.getName() + "通商", "我们与" + p.getName() + "通商", 0.5, 5);
-                yield "你与" + e.getName() + "开通商路，双方资源各 +5%。";
+                yield "你与" + e.getName() + "开通商路，双方资源各 +5。";
             }
             case AID -> {
                 if (engine != null) engine.restoreState(engine.getFood(), Math.max(0, engine.getResources() * DIP_AID_COST), engine.currentEraIndex());
@@ -978,7 +1092,13 @@ public class ChatController {
 
     public record ChaosState(int chaosLevel) {}
     public record DiplomacyProposeRequest(String sessionId, Integer targetCivId, String action) {}
-    public record DiplomacyProposeResult(boolean ok, String message) {}
+    public record CounterAcceptRequest(String sessionId, String offerId) {}
+    public record DiplomacyProposeResult(boolean ok, String message, String status, int score,
+            List<String> reasons, DiplomacyEvaluator.CounterOffer counterOffer) {
+        public DiplomacyProposeResult(boolean ok, String message) {
+            this(ok, message, ok ? "ACCEPT" : "REJECT", 0, List.of(), null);
+        }
+    }
     public record DiplomacyRespondRequest(String sessionId, Boolean accept) {}
     public record DiplomacyRespondResult(boolean ok, String message, int remainingCount) {}
     public record DiplomacyState(boolean pending, long civId, String civName, String action,
@@ -989,11 +1109,15 @@ public class ChatController {
     public record ChatSendResult(boolean ok, ChatRoomService.ChatMessage message, String error) {}
     public record CommandRequest(String text, String sessionId) {}
     public record CombatEvent(int attackerCivId, int defenderCivId, int regionId, String type) {}
-    public record CommandResult(String result, String error, List<CombatEvent> combatEvents, String chaosChange) {
-        public CommandResult(String result, String error) { this(result, error, List.of(), null); }
-        public CommandResult(String result, String error, List<CombatEvent> combatEvents) { this(result, error, combatEvents, null); }
+    public record CommandResult(String result, String error, List<CombatEvent> combatEvents, String chaosChange,
+            DiplomacyProposeResult diplomacyResult) {
+        public CommandResult(String result, String error) { this(result, error, List.of(), null, null); }
+        public CommandResult(String result, String error, List<CombatEvent> combatEvents) { this(result, error, combatEvents, null, null); }
+        public CommandResult(String result, String error, List<CombatEvent> combatEvents, String chaosChange) {
+            this(result, error, combatEvents, chaosChange, null);
+        }
     }
     private record ParsedCommand(String action, String scope, String target, String replyText, String stance,
-            int[] pillarDelta, boolean freeFailed, String freeReason, String freeNarrative, String freeEvent,
-            long[] freeEffects, List<String> freeNewRegions) {}
+            String diplomacyAction, int[] pillarDelta, boolean freeFailed, String freeReason, String freeNarrative,
+            String freeEvent, long[] freeEffects, List<String> freeNewRegions) {}
 }

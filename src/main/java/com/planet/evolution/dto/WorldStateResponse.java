@@ -9,11 +9,28 @@ import java.util.Map;
  */
 public record WorldStateResponse(WorldState world, int speed, boolean paused, Pillars pillars,
         PlayerView player, boolean gameOver, String gameOverReason,
-        List<CivilizationView> civilizations) {
+        List<CivilizationView> civilizations, int maxYear, boolean endlessMode) {
+
+    /** 向后兼容旧 8 参构造器。 */
+    public WorldStateResponse(WorldState world, int speed, boolean paused, Pillars pillars,
+            PlayerView player, boolean gameOver, String gameOverReason,
+            List<CivilizationView> civilizations) {
+        this(world, speed, paused, pillars, player, gameOver, gameOverReason, civilizations, 3000, false);
+    }
 
     public record WorldState(int year, String planet, double temperature, double habitability,
             double food, double resources, long population, int techTotal,
-            int aliveCivilizations, int extinctCivilizations, String era) {
+            int aliveCivilizations, int extinctCivilizations, String era,
+            double carbonLevel, String climatePhase, String climatePhaseLabel,
+            String activeClimateAnomaly, int anomalyYearsLeft) {
+        /** 向后兼容旧 11 参构造器。 */
+        public WorldState(int year, String planet, double temperature, double habitability,
+                double food, double resources, long population, int techTotal,
+                int aliveCivilizations, int extinctCivilizations, String era) {
+            this(year, planet, temperature, habitability, food, resources, population, techTotal,
+                    aliveCivilizations, extinctCivilizations, era,
+                    280.0, "STABLE", "气候温和", "", 0);
+        }
     }
 
     /** 玩家文明的四柱，取值 0~100。 */

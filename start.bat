@@ -73,9 +73,9 @@ echo.
 
 echo [3/4] 正在启动后端并等待就绪...
 if "%NO_BROWSER%"=="1" (
-  "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\start-backend.ps1" -ProjectDir "%PROJECT_DIR%" -Port %PORT% -TimeoutSec %STARTUP_TIMEOUT% -SkipBrowser
+  "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\run.ps1"
 ) else (
-  "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\start-backend.ps1" -ProjectDir "%PROJECT_DIR%" -Port %PORT% -TimeoutSec %STARTUP_TIMEOUT%
+  "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\run.ps1"
 )
 if errorlevel 1 (
   echo.

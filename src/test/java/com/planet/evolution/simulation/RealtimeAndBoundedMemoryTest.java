@@ -238,7 +238,16 @@ class RealtimeAndBoundedMemoryTest {
         assertFalse(civ1.isAlliedWith(2L));
         assertFalse(civ2.isAlliedWith(1L));
 
-        // AI-only civ 3 accepts alliance deterministically without LLM
+        // AI-only civ 3 with neutral relation 0 should NOT instantly accept alliance
+        ChatController.DiplomacyProposeResult aiNeutral = chat.proposeDiplomacy(
+                new ChatController.DiplomacyProposeRequest(p1.getSessionId(), 3, "alliance"));
+        assertFalse(aiNeutral.ok());
+        assertFalse(civ1.isAlliedWith(3L));
+
+        // After building high mutual relation and friendly stance, AI civ 3 accepts alliance deterministically without LLM
+        civ3.setPersonality(Civilization.PERSONALITY_PACIFIST);
+        civ1.adjustRelation(3L, 55);
+        civ3.adjustRelation(1L, 55);
         ChatController.DiplomacyProposeResult aiAlly = chat.proposeDiplomacy(
                 new ChatController.DiplomacyProposeRequest(p1.getSessionId(), 3, "alliance"));
         assertTrue(aiAlly.ok());

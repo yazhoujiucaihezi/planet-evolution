@@ -95,6 +95,7 @@ public class CreationForgeService implements GameplayTickHook {
                     if (d.prodMod() > 0) founder.accumulatePoints(Civilization.POINT_PRODUCTION, d.prodMod());
                     if (d.scienceMod() > 0) founder.accumulatePoints(Civilization.POINT_SCIENCE, d.scienceMod());
                     if (d.cultureMod() > 0) founder.accumulatePoints(Civilization.POINT_CULTURE, d.cultureMod());
+                    if (d.militaryMod() > 0) founder.accumulatePoints(Civilization.POINT_MILITARY, d.militaryMod());
                 }
                 for (Civilization other : world.aliveCivilizations()) {
                     if (other.getId() == d.ownerCivId() || founder == null) continue;
@@ -198,6 +199,22 @@ public class CreationForgeService implements GameplayTickHook {
                 best = Math.max(best, val);
             }
             return Math.min(45, best);
+        });
+    }
+
+    public int transferWondersInRegion(int regionId, long newOwnerCivId) {
+        return stateLock.withWriteLock(() -> {
+            int moved = 0;
+            for (int i = 0; i < wonders.size(); i++) {
+                Wonder w = wonders.get(i);
+                if (w.regionId() == regionId && w.ownerCivId() != newOwnerCivId) {
+                    wonders.set(i, new Wonder(w.id(), w.regionId(), w.regionName(), newOwnerCivId, w.name(),
+                            w.defenseBonus(), w.foodBonus(), w.prodBonus(), w.scienceBonus(), w.cultureBonus(),
+                            w.summary(), w.builtYear()));
+                    moved++;
+                }
+            }
+            return moved;
         });
     }
 
@@ -323,6 +340,17 @@ public class CreationForgeService implements GameplayTickHook {
         return stateLock.withWriteLock(() -> {
             Civilization p = world.findCivilization(pid);
             if (p == null || p.getPopulation() <= 0) return new ForgeDoctrineResult(false, null, "找不到你的存活文明");
+            long sameKindCount = doctrines.stream()
+                    .filter(x -> x.ownerCivId() == pid && x.kind().equals(fKind))
+                    .count();
+            if (sameKindCount >= 2) {
+                return new ForgeDoctrineResult(false, null, "同类制度最多颁布 2 项（当前已满）");
+            }
+            if (p.getPoints(Civilization.POINT_CULTURE) < 15 && p.totalPoints() < 15) {
+                return new ForgeDoctrineResult(false, null, "颁布新制度需要至少 15 文化点或总资源点");
+            }
+            if (p.getPoints(Civilization.POINT_CULTURE) >= 15) p.addPoints(Civilization.POINT_CULTURE, -15);
+            else deductTotalPoints(p, 15);
             Map<Long, Integer> followers = new LinkedHashMap<>();
             followers.put(pid, 100);
             Doctrine d = new Doctrine(UUID.randomUUID().toString().substring(0, 8), pid, p.getName(), fKind, name,
@@ -330,7 +358,7 @@ public class CreationForgeService implements GameplayTickHook {
             doctrines.add(d);
             worldMapper.insertEvent(new GameEvent(world.getYear(), EventType.PLAYER_COMMAND,
                     "【新制度】" + p.getName() + " 颁布「" + name + "」：" + fSum, RARITY_CREATION));
-            return new ForgeDoctrineResult(true, d, "「" + name + "」已颁布并开始向邻国传播！");
+            return new ForgeDoctrineResult(true, d, "「" + name + "」已颁布并开始向邻国传播！（消耗 15 点）");
         });
     }
 
@@ -392,12 +420,21 @@ public class CreationForgeService implements GameplayTickHook {
         return stateLock.withWriteLock(() -> {
             Civilization p = world.findCivilization(pid);
             if (p == null) return new ForgeUnitResult(false, null, "文明已不存在");
+            long ownUnitCount = units.stream().filter(x -> x.ownerCivId() == pid).count();
+            if (ownUnitCount >= 4) {
+                return new ForgeUnitResult(false, null, "每个文明最多组建 4 个自定义兵种（当前已满）");
+            }
+            if (p.getPoints(Civilization.POINT_MILITARY) < 15 && p.totalPoints() < 15) {
+                return new ForgeUnitResult(false, null, "组建新军需要至少 15 军事点或总资源点");
+            }
+            if (p.getPoints(Civilization.POINT_MILITARY) >= 15) p.addPoints(Civilization.POINT_MILITARY, -15);
+            else deductTotalPoints(p, 15);
             CustomUnit u = new CustomUnit(UUID.randomUUID().toString().substring(0, 8), pid, name, concept,
                     fAtk, fDef, fSp, fIgn, fSum, year);
             units.add(u);
             worldMapper.insertEvent(new GameEvent(year, EventType.PLAYER_COMMAND,
                     "【新军成军】" + p.getName() + " 组建自定义兵种「" + name + "」：" + fSum, RARITY_CREATION));
-            return new ForgeUnitResult(true, u, "兵种「" + name + "」已通过时代审定并列装全军！");
+            return new ForgeUnitResult(true, u, "兵种「" + name + "」已通过时代审定并列装全军！（消耗 15 点）");
         });
     }
 

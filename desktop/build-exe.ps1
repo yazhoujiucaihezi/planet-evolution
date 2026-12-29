@@ -16,7 +16,17 @@ $TargetClasses = Join-Path $RootDir 'target\classes'
 $CpFile = Join-Path $RootDir 'target\cp.txt'
 $PomFile = Join-Path $RootDir 'pom.xml'
 
-$JavaHome = 'D:\JAVA\JDK'
+$JavaHome = $env:JAVA_HOME
+if (-not $JavaHome -or -not (Test-Path (Join-Path $JavaHome 'bin\jar.exe'))) {
+    if (Test-Path 'D:\JAVA\JDK\bin\jar.exe') {
+        $JavaHome = 'D:\JAVA\JDK'
+    } else {
+        $javaCmd = Get-Command 'java.exe' -ErrorAction SilentlyContinue
+        if ($javaCmd) {
+            $JavaHome = Split-Path -Parent (Split-Path -Parent $javaCmd.Source)
+        }
+    }
+}
 $JarExe = Join-Path $JavaHome 'bin\jar.exe'
 $JlinkExe = Join-Path $JavaHome 'bin\jlink.exe'
 $CscExe = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'

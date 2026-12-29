@@ -28,12 +28,14 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/court/regime")
-    public CourtHeroService.RegimeResult setRegime(@RequestBody RegimeReq req) {
+    public CourtHeroService.RegimeResult setRegime(@RequestBody(required = false) RegimeReq req) {
+        if (req == null) return new CourtHeroService.RegimeResult(false, "", "请求体不能为空");
         return courtHero.setRegime(req.sessionId(), req.regime());
     }
 
     @PostMapping("/api/court/proposal/adopt")
-    public CourtHeroService.AdoptResult adoptProposal(@RequestBody AdoptReq req) {
+    public CourtHeroService.AdoptResult adoptProposal(@RequestBody(required = false) AdoptReq req) {
+        if (req == null) return new CourtHeroService.AdoptResult(false, false, "请求体不能为空", null, java.util.List.of());
         return courtHero.adoptProposal(req.sessionId(), req.proposalId());
     }
 
@@ -45,12 +47,14 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/heroes/recruit")
-    public CourtHeroService.RecruitResult recruitHero(@RequestBody RecruitReq req) {
+    public CourtHeroService.RecruitResult recruitHero(@RequestBody(required = false) RecruitReq req) {
+        if (req == null) return new CourtHeroService.RecruitResult(false, null, "请求体不能为空");
         return courtHero.recruitHero(req.sessionId(), req.role());
     }
 
     @PostMapping("/api/heroes/{id}/assign")
-    public CourtHeroService.AssignResult assignHero(@PathVariable String id, @RequestBody AssignHeroReq req) {
+    public CourtHeroService.AssignResult assignHero(@PathVariable String id, @RequestBody(required = false) AssignHeroReq req) {
+        if (req == null) return new CourtHeroService.AssignResult(false, null, "请求体不能为空");
         return courtHero.assignHero(req.sessionId(), id, req.regionId(), req.targetCivId());
     }
 
@@ -62,7 +66,8 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/trade/route")
-    public TradeGeoWarService.RouteActionResult createRoute(@RequestBody RouteReq req) {
+    public TradeGeoWarService.RouteActionResult createRoute(@RequestBody(required = false) RouteReq req) {
+        if (req == null) return new TradeGeoWarService.RouteActionResult(false, null, "请求体不能为空");
         return tradeGeoWar.createRoute(req.sessionId(), req.fromRegionId(), req.toRegionId());
     }
 
@@ -74,7 +79,8 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/trade/raid")
-    public TradeGeoWarService.RouteActionResult raidRoute(@RequestBody RaidReq req) {
+    public TradeGeoWarService.RouteActionResult raidRoute(@RequestBody(required = false) RaidReq req) {
+        if (req == null) return new TradeGeoWarService.RouteActionResult(false, null, "请求体不能为空");
         return tradeGeoWar.raidRoute(req.sessionId(), req.routeId());
     }
 
@@ -86,7 +92,8 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/geo/project")
-    public TradeGeoWarService.ProjectResult buildProject(@RequestBody ProjectReq req) {
+    public TradeGeoWarService.ProjectResult buildProject(@RequestBody(required = false) ProjectReq req) {
+        if (req == null) return new TradeGeoWarService.ProjectResult(false, null, "请求体不能为空");
         return tradeGeoWar.buildProject(req.sessionId(), req.projectType(), req.regionId(), req.targetRegionId());
     }
 
@@ -98,14 +105,16 @@ public class GameplayWave2Controller {
     }
 
     @PostMapping("/api/war/campaign")
-    public TradeGeoWarService.CampaignActionResult launchCampaign(@RequestBody CampaignReq req) {
+    public TradeGeoWarService.CampaignActionResult launchCampaign(@RequestBody(required = false) CampaignReq req) {
+        if (req == null) return new TradeGeoWarService.CampaignActionResult(false, null, "请求体不能为空");
         return tradeGeoWar.launchCampaign(req.sessionId(), req.fromRegionId(), req.targetRegionId());
     }
 
     @PostMapping("/api/war/campaign/{id}/action")
     public TradeGeoWarService.CampaignActionResult campaignAction(
             @PathVariable String id,
-            @RequestBody CampaignActReq req) {
+            @RequestBody(required = false) CampaignActReq req) {
+        if (req == null) return new TradeGeoWarService.CampaignActionResult(false, null, "请求体不能为空");
         return tradeGeoWar.campaignAction(req.sessionId(), id, req.action());
     }
 

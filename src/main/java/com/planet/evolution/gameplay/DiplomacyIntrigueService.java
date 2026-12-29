@@ -34,11 +34,18 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
     private static final int MAX_HISTORY = 12, MAX_DIARY = 12, DIARY_INTEL_REQUIRED = 30;
     private static final int RARITY_TREATY = 55, RARITY_SPY = 60, RARITY_PACT = 65;
 
-    public record ChatTurn(int year, String speaker, String text) {}
+    public record ChatTurn(int year, String speaker, String text, long speakerCivId, boolean fromPlayer) {
+        public ChatTurn(int year, String speaker, String text) { this(year, speaker, text, 0L, false); }
+    }
     public record TreatyOffer(String offerId, String type, String summary, long fromCivId, long toCivId,
             Integer regionId, int tributeAmount, Long thirdCivId, int durationYears, int expiresYear) {}
     public record ActiveTreaty(String id, String type, long civA, long civB, String summary,
-            int signedYear, int expiresYear, Integer regionId, int tributeAmount, Long thirdCivId) {}
+            int signedYear, int expiresYear, Integer regionId, int tributeAmount, Long thirdCivId, String partyNames) {
+        public ActiveTreaty(String id, String type, long civA, long civB, String summary,
+                int signedYear, int expiresYear, Integer regionId, int tributeAmount, Long thirdCivId) {
+            this(id, type, civA, civB, summary, signedYear, expiresYear, regionId, tributeAmount, thirdCivId, "");
+        }
+    }
     public record SecretPact(String id, long allyCivId, String allyName, long victimCivId, String victimName,
             int formedYear, boolean triggered) {}
     public record DiaryEntry(int year, String thought, String intent) {}
@@ -47,7 +54,14 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
     public record TreatySignResult(boolean ok, String message, ActiveTreaty treaty) {}
     public record PactResult(boolean ok, String message, SecretPact pact) {}
     public record DiaryResult(boolean ok, boolean locked, long civId, String civName, int intelLevel,
-            int requiredIntel, List<DiaryEntry> entries, String message) {}
+            int requiredIntel, List<DiaryEntry> entries, String message,
+            String consolidatedMemory, int credibility) {
+        /** 兼容旧 8 参构造。 */
+        public DiaryResult(boolean ok, boolean locked, long civId, String civName, int intelLevel,
+                int requiredIntel, List<DiaryEntry> entries, String message) {
+            this(ok, locked, civId, civName, intelLevel, requiredIntel, entries, message, "", Civilization.CREDIBILITY_INITIAL);
+        }
+    }
     public record EspionageResult(boolean ok, boolean success, boolean exposed, String missionType,
             long targetCivId, String targetName, int intelLevel, int successChance, String message) {}
     public record StateResult(boolean ok, long playerCivId, List<ActiveTreaty> treaties,
@@ -85,14 +99,48 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
 
     @Override
     public void onTick(int year) {
-        // 清理过期条约与破坏效果，每 20 年自动追加 AI 文明秘密日记
+        // 清理过期条约与破坏效果，每 5 年执行岁币条约划转，每 20 年自动追加 AI 文明秘密日记
         activeTreaties.removeIf(t -> t.expiresYear() > 0 && year >= t.expiresYear());
         sabotagedRegions.entrySet().removeIf(e -> year >= e.getValue());
+        if (year > 0 && year % 5 == 0) {
+            for (ActiveTreaty t : activeTreaties) {
+                if (!"TRIBUTE".equals(t.type()) || t.tributeAmount() <= 0) continue;
+                Civilization receiver = world.findCivilization(t.civA());
+                Civilization payer = world.findCivilization(t.civB());
+                if (receiver == null || payer == null || receiver.getPopulation() <= 0 || payer.getPopulation() <= 0) continue;
+                int yearly = Math.max(2, t.tributeAmount() / 4);
+                int pay = Math.min(payer.getPoints(Civilization.POINT_PRODUCTION), yearly);
+                if (pay > 0) {
+                    payer.addPoints(Civilization.POINT_PRODUCTION, -pay);
+                    receiver.addPoints(Civilization.POINT_PRODUCTION, pay);
+                }
+            }
+        }
         if (year > 0 && year % 20 == 0) {
             for (Civilization c : world.aliveCivilizations()) {
+                Deque<DiaryEntry> q = diaries.get(c.getId());
+                if (q != null && !q.isEmpty() && year - q.peekLast().year() < 30) {
+                    continue; // 近期已有真实战略日记，不写模板废话
+                }
                 appendDiary(c.getId(), year, generateDiaryThought(c), c.getShortTermGoal() == null ? "观望蓄势" : c.getShortTermGoal());
             }
         }
+    }
+
+    /** 两个文明之间是否存在生效中的互不侵犯条约。 */
+    public boolean hasNonAggression(long civA, long civB) {
+        int y = world.getYear();
+        return stateLock.withReadLock(() -> activeTreaties.stream().anyMatch(t ->
+                "NON_AGGRESSION".equals(t.type())
+                        && (t.expiresYear() <= 0 || y < t.expiresYear())
+                        && ((t.civA() == civA && t.civB() == civB) || (t.civA() == civB && t.civB() == civA))));
+    }
+
+    /** 解除双方之间的互不侵犯条约（违约开战时调用）。 */
+    public boolean breakNonAggression(long civA, long civB) {
+        return stateLock.withWriteLock(() -> activeTreaties.removeIf(t ->
+                "NON_AGGRESSION".equals(t.type())
+                        && ((t.civA() == civA && t.civB() == civB) || (t.civA() == civB && t.civB() == civA))));
     }
 
     @Override
@@ -172,6 +220,27 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         intelMap.put(intelKey(viewer, target), Math.max(0, Math.min(100, getIntel(viewer, target) + delta)));
     }
 
+    /** 写入 AI 真实战略思考与暗中筹谋（替代模板日记）。 */
+    public void recordStrategicDiary(long civId, int year, String thought, String intent) {
+        if (thought == null || thought.isBlank()) return;
+        stateLock.withWriteLock(() -> {
+            Deque<DiaryEntry> q = diaries.computeIfAbsent(civId, k -> new ArrayDeque<>());
+            String cleanThought = thought.trim();
+            if (!q.isEmpty() && cleanThought.equals(q.peekLast().thought())) {
+                return;
+            }
+            q.addLast(new DiaryEntry(year, cleanThought, (intent == null || intent.isBlank()) ? "战略推演" : intent.trim()));
+            while (q.size() > MAX_DIARY) q.pollFirst();
+        });
+    }
+
+    public List<DiaryEntry> peekDiaryEntries(long civId) {
+        return stateLock.withReadLock(() -> {
+            Deque<DiaryEntry> q = diaries.get(civId);
+            return q == null ? List.of() : new ArrayList<>(q);
+        });
+    }
+
     private void appendDiary(long civId, int year, String thought, String intent) {
         Deque<DiaryEntry> q = diaries.computeIfAbsent(civId, k -> new ArrayDeque<>());
         q.addLast(new DiaryEntry(year, thought, intent));
@@ -209,7 +278,7 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         Long thirdCivId;
         String thirdCivName;
 
-        // 第 1 段：读锁收集上下文
+        // 第 1 段：读锁收集上下文（含信誉分、长期记忆档案、秘密计划、共同敌人与最近日记）
         Object[] ctx = stateLock.withReadLock(() -> {
             long pid = resolvePlayerCivId(sessionId);
             Civilization p = world.findCivilization(pid);
@@ -220,13 +289,25 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
             if (br == null) br = world.borderRegionBetween(t, p);
             Civilization third = world.aliveCivilizations().stream()
                     .filter(c -> c.getId() != p.getId() && c.getId() != t.getId()).findFirst().orElse(null);
-            double pr = (double) Math.max(1L, p.getPopulation()) / Math.max(1L, t.getPopulation());
+            double pr = com.planet.evolution.simulation.AiStrategist.combatPowerOf(p)
+                    / Math.max(1.0, com.planet.evolution.simulation.AiStrategist.combatPowerOf(t));
+            String commonEnemy = com.planet.evolution.simulation.AiStrategist.findCommonEnemyName(
+                    world.aliveCivilizations(), p, t);
             Deque<ChatTurn> hist = histories.getOrDefault(pairKey(pid, targetCivId), new ArrayDeque<>());
             StringBuilder h = new StringBuilder();
             for (ChatTurn turn : hist) h.append("[").append(turn.year()).append("年 ").append(turn.speaker()).append("] ").append(turn.text()).append('\n');
+            Deque<DiaryEntry> td = diaries.get(targetCivId);
+            StringBuilder ds = new StringBuilder();
+            if (td != null && !td.isEmpty()) {
+                List<DiaryEntry> list = new ArrayList<>(td);
+                for (int i = Math.max(0, list.size() - 2); i < list.size(); i++) {
+                    ds.append("Y").append(list.get(i).year()).append(":").append(truncate(list.get(i).thought(), 40)).append("；");
+                }
+            }
             return new Object[] {"OK", pid, t.getName(), p.relationTo(targetCivId), world.getYear(),
                     t.personalityLabel(), pr, br == null ? null : br.getId(), br == null ? null : br.getName(),
-                    third == null ? null : third.getId(), third == null ? null : third.getName(), h.toString(), p.getName()};
+                    third == null ? null : third.getId(), third == null ? null : third.getName(), h.toString(), p.getName(),
+                    p.getCredibility(), t.getConsolidatedMemory(), t.getSecretPlan(), commonEnemy, ds.toString()};
         });
         if ("ERR".equals(ctx[0])) {
             return new NegotiateResult(false, targetCivId, "", "", "NEUTRAL", 0, null, (String) ctx[1]);
@@ -243,27 +324,43 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         thirdCivName = (String) ctx[10];
         String histText = (String) ctx[11];
         String playerName = (String) ctx[12];
+        int playerCredibility = (int) ctx[13];
+        String targetConsolidated = (String) ctx[14];
+        String targetSecretPlan = (String) ctx[15];
+        String commonEnemyName = (String) ctx[16];
+        String targetRecentDiary = (String) ctx[17];
 
-        // 第 2 段：锁外调用 LLM（FAST + JSON 模式，失败自动本地兜底）
+        // 第 2 段：锁外调用 LLM（SMART + JSON 模式 + 防泄密/信誉博弈，失败自动本地兜底）
         String aiReply = null;
         if (aiNarrator != null) {
             String sys = """
-                    你是策略游戏里的外交使臣，扮演目标文明进行多轮谈判。只输出单个 JSON 对象：
-                    {"reply":"40~100字中文回应","mood":"FRIENDLY|CAUTIOUS|HOSTILE|GREEDY","offer":null或{"type":"CESSION|TRIBUTE|NON_AGGRESSION|JOINT_WAR","summary":"一句话条约","tributeAmount":20,"durationYears":20}}
-                    不要输出代码块或多余解释。""";
-            String usr = String.format("年份=%d | 你扮演=%s(性格=%s) | 对方=%s | 关系=%d | 对方军力比=%.2f\n近期对话:\n%s对方本轮发言:%s",
-                    year, targetName, targetPersonality, playerName, relation, powerRatio,
+                    你是策略游戏里的独立文明外交使臣，擅长权衡利弊、试探底线与保护本国机密。只输出单个 JSON 对象：
+                    {"thought":"15~40字内心真实盘算(会写入秘密日记)","reply":"40~110字中文回应","mood":"FRIENDLY|CAUTIOUS|HOSTILE|GREEDY","offer":null或{"type":"CESSION|TRIBUTE|NON_AGGRESSION|JOINT_WAR","summary":"一句话条约","tributeAmount":20,"durationYears":20}}
+                    博弈规则：
+                    1. 严禁直接泄露本国[当前密谋]，只能巧妙掩饰或误导；
+                    2. 对方信誉<50时须明确戒备，要求更高筹码或拒绝空口条约；
+                    3. 军力比>1.25时对方占优可考虑割地/岁币妥协，军力比<0.8时本国占优应强硬反制；
+                    4. 若有共同敌国，可主动提议 JOINT_WAR。不要输出代码块或多余解释。""";
+            String usr = String.format(
+                    "年份=%d | 你扮演=%s(性格=%s) | 对方=%s(关系=%d,国际信誉=%d/100) | 对方军力比=%.2f | 共同敌国=%s\n"
+                            + "本国长期档案：%s\n本国当前密谋(严禁直说)：%s\n本国近期密档：%s\n近期对话:\n%s对方本轮发言:%s",
+                    year, targetName, targetPersonality, playerName, relation, playerCredibility, powerRatio,
+                    commonEnemyName.isBlank() ? "无" : commonEnemyName,
+                    targetConsolidated.isBlank() ? "无" : targetConsolidated,
+                    targetSecretPlan.isBlank() ? "无" : targetSecretPlan,
+                    targetRecentDiary.isBlank() ? "无" : targetRecentDiary,
                     histText.isEmpty() ? "（首次会面）\n" : histText, msg);
-            aiReply = aiNarrator.narrate(sys, usr, AiNarrator.ModelTier.FAST, true);
+            aiReply = aiNarrator.narrate(sys, usr, AiNarrator.ModelTier.SMART, true);
         }
 
-        String finalReply = null, finalMood = relation > 20 ? "FRIENDLY" : relation < -20 ? "HOSTILE" : "CAUTIOUS";
+        String finalReply = null, finalThought = null, finalMood = relation > 20 ? "FRIENDLY" : relation < -20 ? "HOSTILE" : "CAUTIOUS";
         String offerType = null, offerSummary = null;
         int tributeAmt = 20, duration = 20;
 
         if (aiReply != null) {
             try {
                 JsonNode node = mapper.readTree(AiNarrator.extractJson(aiReply));
+                finalThought = node.path("thought").asText("").trim();
                 finalReply = node.path("reply").asText("").trim();
                 String m = node.path("mood").asText("").trim().toUpperCase();
                 if (Set.of("FRIENDLY", "CAUTIOUS", "HOSTILE", "GREEDY").contains(m)) finalMood = m;
@@ -283,54 +380,80 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         }
 
         if (finalReply == null || finalReply.isEmpty()) {
-            // 本地确定性关键词兜底，确保零 API Key 也能完整谈判与签约
+            // 升级版确定性博弈兜底：按实力对比与国际信誉决策，不再无条件割地或秒签和约
             if (msg.contains("割地") || msg.contains("领土") || msg.contains("让出")) {
-                offerType = borderRegionId != null ? "CESSION" : "TRIBUTE";
-                offerSummary = borderRegionId != null
-                        ? targetName + "割让边境「" + borderRegionName + "」换取和平"
-                        : targetName + "暂不割地，改赔岁币 25 资源点";
-                finalReply = borderRegionId != null
-                        ? "兵临城下，若贵国肯罢兵，吾国愿将「" + borderRegionName + "」奉上，请即刻画押。"
-                        : "两国未有接壤争议地，割地实难从命；若肯退让，吾愿献上岁币 25 点以示诚意。";
-                finalMood = "CAUTIOUS";
-                tributeAmt = 25;
+                if (powerRatio >= 1.25 && borderRegionId != null) {
+                    offerType = "CESSION";
+                    offerSummary = targetName + "割让边境「" + borderRegionName + "」换取和平";
+                    finalReply = "贵国兵威已至城下，吾国愿将「" + borderRegionName + "」奉上，请即刻画押罢兵。";
+                    finalThought = "实力不敌，暂割「" + borderRegionName + "」保存实力，他日再图收复。";
+                    finalMood = "CAUTIOUS";
+                } else {
+                    offerType = "TRIBUTE";
+                    tributeAmt = 15;
+                    offerSummary = targetName + "拒绝割地，仅愿以 15 点岁币暂作周旋";
+                    finalReply = powerRatio < 1.25
+                            ? "贵国兵威尚未压境，休想不战而割吾寸土！若肯罢休，顶多以岁币 15 点聊表诚意。"
+                            : "两国并无接壤争议之地，割地实难从命；若肯退让，吾愿献上岁币 15 点。";
+                    finalThought = "对方漫天要价，拒不割地，仅以微利敷衍。";
+                    finalMood = "HOSTILE";
+                }
             } else if (msg.contains("岁币") || msg.contains("进贡") || msg.contains("赔款") || msg.contains("资源")) {
                 offerType = "TRIBUTE";
-                tributeAmt = 20;
-                offerSummary = targetName + "向" + playerName + "进贡 20 点农业/工业资源";
-                finalReply = "金玉之好胜于锋镝。吾国愿奉上 20 点资源权作修好之资，只求边界安宁。";
+                tributeAmt = powerRatio >= 1.2 ? 25 : 15;
+                offerSummary = targetName + "向" + playerName + "进贡 " + tributeAmt + " 点农业/工业资源";
+                finalReply = "金玉之好胜于锋镝。吾国愿奉上 " + tributeAmt + " 点资源权作修好之资，只求边界安宁。";
+                finalThought = "以岁币换取缓冲期，比空耗兵力划算。";
                 finalMood = "GREEDY";
             } else if (msg.contains("停战") || msg.contains("互不侵犯") || msg.contains("和平") || msg.contains("和约")) {
-                offerType = "NON_AGGRESSION";
-                duration = 20;
-                offerSummary = "双方缔结 20 年互不侵犯条约";
-                finalReply = "连年纷争于百姓无益。吾国愿签下二十年互不侵犯之约，各安其疆！";
-                finalMood = "FRIENDLY";
+                if (playerCredibility < 40) {
+                    finalReply = "贵国此前屡有违约之举（信誉 " + playerCredibility + "），空口一纸和约吾国不敢轻信！";
+                    finalThought = "对方信誉破产，绝不可轻易放松边防。";
+                    finalMood = "HOSTILE";
+                } else {
+                    offerType = "NON_AGGRESSION";
+                    duration = 20;
+                    offerSummary = "双方缔结 20 年互不侵犯条约";
+                    finalReply = "连年纷争于百姓无益。吾国愿签下二十年互不侵犯之约，各安其疆！";
+                    finalThought = "借二十年休战积蓄力量，静待局势变化。";
+                    finalMood = "FRIENDLY";
+                }
             } else if ((msg.contains("夹击") || msg.contains("联合") || msg.contains("共同") || msg.contains("宣战")) && thirdCivId != null) {
-                offerType = "JOINT_WAR";
-                offerSummary = "联手对抗「" + thirdCivName + "」（共同宣战协定）";
-                finalReply = "「" + thirdCivName + "」亦是吾国心腹之患！若贵国同举义旗，吾必从旁策应。";
-                finalMood = "HOSTILE";
+                if (playerCredibility < 40) {
+                    finalReply = "与贵国共谋大事风险太高（信誉仅 " + playerCredibility + "），吾国恐遭反噬，恕难从命。";
+                    finalThought = "对方素无信义，不可与虎谋皮。";
+                    finalMood = "CAUTIOUS";
+                } else {
+                    offerType = "JOINT_WAR";
+                    offerSummary = "联手对抗「" + thirdCivName + "」（共同宣战协定）";
+                    finalReply = "「" + thirdCivName + "」亦是吾国心腹之患！若贵国同举义旗，吾必从旁策应。";
+                    finalThought = "借" + playerName + "之力牵制" + thirdCivName + "，我方坐收渔利。";
+                    finalMood = "HOSTILE";
+                }
             } else {
                 finalReply = relation >= 0
                         ? "贵使所言甚是有理。若欲定下长久之计，不妨明言「互不侵犯」「岁币」「割地」或「联合夹击」。"
-                        : "哼，凭贵国当下之言，尚不足以令我折节。除非拿出切实筹码，如割地、岁币或二十年互不侵犯。";
+                        : "哼，凭贵国当下之言，尚不足以令我折节。除非拿出切实筹码，如岁币或二十年互不侵犯。";
+                finalThought = playerName + "态度未明，暂以礼辞周旋。";
             }
         }
 
-        // 第 3 段：写锁内落库对话历史、可选条约提案与秘密日记
+        // 第 3 段：写锁内落库对话历史、可选条约提案与真实思考日记
+        final String finalMsg = msg;
         final String replyText = finalReply;
+        final String diaryThought = (finalThought != null && !finalThought.isBlank())
+                ? finalThought
+                : (playerName + "来使称「" + truncate(finalMsg, 24) + "」，暂以" + finalMood + "应对。");
         final String moodVal = finalMood;
         final String finalOfferType = offerType;
         final String finalOfferSummary = offerSummary;
         final int finalTribute = tributeAmt, finalDuration = duration;
-        final String finalMsg = msg;
         TreatyOffer createdOffer = stateLock.withWriteLock(() -> {
             Deque<ChatTurn> hist = histories.computeIfAbsent(pairKey(playerCivId, targetCivId), k -> new ArrayDeque<>());
-            hist.addLast(new ChatTurn(year, playerName, finalMsg));
-            hist.addLast(new ChatTurn(year, targetName, replyText));
+            hist.addLast(new ChatTurn(year, playerName, finalMsg, playerCivId, true));
+            hist.addLast(new ChatTurn(year, targetName, replyText, targetCivId, false));
             while (hist.size() > MAX_HISTORY * 2) hist.pollFirst();
-            appendDiary(targetCivId, year, playerName + "来使称「" + truncate(finalMsg, 24) + "」，暂以" + moodVal + "应对。", "权衡利弊");
+            appendDiary(targetCivId, year, diaryThought, "谈判:" + moodVal);
             if (finalOfferType == null) return null;
             String oid = UUID.randomUUID().toString().substring(0, 8);
             Integer rid = "CESSION".equals(finalOfferType) ? borderRegionId : null;
@@ -404,8 +527,9 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
                 default -> effectMsg = "条约已生效";
             }
             pendingOffers.remove(offerId);
+            String partyNames = player.getName() + " ⇄ " + other.getName();
             ActiveTreaty treaty = new ActiveTreaty(offer.offerId(), offer.type(), pid, other.getId(),
-                    offer.summary(), year, offer.expiresYear(), offer.regionId(), offer.tributeAmount(), offer.thirdCivId());
+                    offer.summary(), year, offer.expiresYear(), offer.regionId(), offer.tributeAmount(), offer.thirdCivId(), partyNames);
             activeTreaties.add(treaty);
             worldMapper.insertEvent(new GameEvent(year, EventType.PLAYER_COMMAND,
                     "【缔约】" + player.getName() + " 与 " + other.getName() + " 签署：" + offer.summary(), RARITY_TREATY));
@@ -438,7 +562,45 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
         });
     }
 
-    /** 玩家发起进攻时联动密约背刺（若存在针对 victim 的未触发密约）。 */
+    /** AI 之间暗中缔结密约背刺第三国；若玩家情报达标则触发谍报截获事件。 */
+    public boolean formAiSecretPact(long actorCivId, long partnerCivId, long victimCivId) {
+        return stateLock.withWriteLock(() -> {
+            Civilization actor = world.findCivilization(actorCivId);
+            Civilization partner = world.findCivilization(partnerCivId);
+            Civilization victim = world.findCivilization(victimCivId);
+            if (actor == null || partner == null || victim == null
+                    || actor.getPopulation() <= 0 || partner.getPopulation() <= 0 || victim.getPopulation() <= 0
+                    || actorIdInvalid(actorCivId, partnerCivId, victimCivId)) {
+                return false;
+            }
+            boolean exists = secretPacts.stream().anyMatch(p -> !p.triggered()
+                    && p.victimCivId() == victimCivId
+                    && (p.allyCivId() == partnerCivId || p.allyCivId() == actorCivId));
+            if (exists) return false;
+            int year = world.getYear();
+            SecretPact pact = new SecretPact(UUID.randomUUID().toString().substring(0, 8),
+                    partner.getId(), partner.getName(), victim.getId(), victim.getName(), year, false);
+            secretPacts.add(pact);
+            appendDiary(actor.getId(), year, "已与" + partner.getName() + "密约合谋" + victim.getName() + "，待机而动。", "密约合谋");
+            appendDiary(partner.getId(), year, "应" + actor.getName() + "密邀，将伺机背刺" + victim.getName() + "。", "密约合谋");
+            // 若玩家对合谋任一方情报 >= 30，截获密报！
+            for (int pid : engine.playerControlledCivIds()) {
+                if (getIntel(pid, actorCivId) >= DIARY_INTEL_REQUIRED || getIntel(pid, partnerCivId) >= DIARY_INTEL_REQUIRED) {
+                    worldMapper.insertEvent(new GameEvent(year, EventType.AI_EVENT,
+                            "【谍报截获】密探截获密信：【" + actor.getName() + "】与【" + partner.getName()
+                                    + "】正暗中密谋夹击【" + victim.getName() + "】！", RARITY_PACT));
+                    break;
+                }
+            }
+            return true;
+        });
+    }
+
+    private static boolean actorIdInvalid(long a, long b, long c) {
+        return a == b || b == c || a == c;
+    }
+
+    /** 玩家或 AI 发起进攻时联动密约背刺（若存在针对 victim 的未触发密约）。 */
     public String onPlayerAttack(long attackerId, long victimId) {
         return stateLock.withWriteLock(() -> {
             List<String> notes = new ArrayList<>();
@@ -449,16 +611,17 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
                 SecretPact p = secretPacts.get(i);
                 if (p.triggered() || p.victimCivId() != victimId) continue;
                 Civilization ally = world.findCivilization(p.allyCivId());
-                if (ally == null || ally.getPopulation() <= 0) continue;
+                if (ally == null || ally.getPopulation() <= 0 || ally.getId() == attackerId) continue;
                 secretPacts.set(i, new SecretPact(p.id(), p.allyCivId(), p.allyName(), p.victimCivId(), p.victimName(), p.formedYear(), true));
                 ally.breakAlliance(victimId);
                 victim.breakAlliance(ally.getId());
+                ally.adjustCredibility(-20);
                 long backstabLoss = Math.round(victim.getPopulation() * 0.15);
                 victim.setPopulation(Math.max(0L, victim.getPopulation() - backstabLoss));
                 ally.adjustRelation(victimId, -40);
                 victim.adjustRelation(ally.getId(), -60);
                 appendDiary(victimId, year, ally.getName() + "竟在背后倒戈一击，奇耻大辱！", "复仇");
-                String txt = "【密约触发】" + ally.getName() + "履行密约背刺" + victim.getName() + "，致其再损约15%人口！";
+                String txt = "【密约触发】" + ally.getName() + "履行密约背刺" + victim.getName() + "，致其再损约15%人口（信誉 -20）！";
                 worldMapper.insertEvent(new GameEvent(year, EventType.WAR, txt, RARITY_PACT));
                 notes.add(txt);
             }
@@ -475,11 +638,12 @@ public class DiplomacyIntrigueService implements GameplayTickHook {
             boolean unlocked = targetCivId == pid || intel >= DIARY_INTEL_REQUIRED || engine.isGameOver();
             if (!unlocked) {
                 return new DiaryResult(false, true, targetCivId, target.getName(), intel, DIARY_INTEL_REQUIRED,
-                        List.of(), "情报不足，请先派遣间谍渗透");
+                        List.of(), "情报不足，请先派遣间谍渗透", "", target.getCredibility());
             }
             Deque<DiaryEntry> q = diaries.get(targetCivId);
             List<DiaryEntry> entries = q == null ? List.of() : new ArrayList<>(q);
-            return new DiaryResult(true, false, targetCivId, target.getName(), intel, DIARY_INTEL_REQUIRED, entries, "密档已解密");
+            return new DiaryResult(true, false, targetCivId, target.getName(), intel, DIARY_INTEL_REQUIRED,
+                    entries, "密档已解密", target.getConsolidatedMemory(), target.getCredibility());
         });
     }
 

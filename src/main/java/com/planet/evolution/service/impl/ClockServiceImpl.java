@@ -26,7 +26,8 @@ public class ClockServiceImpl implements ClockService {
 
     @Override
     public int setSpeed(int speed) {
-        worldMapper.updateSpeed(speed);
+        int clamped = Math.max(0, Math.min(100, speed));
+        worldMapper.updateSpeed(clamped);
         return worldMapper.selectSpeed();
     }
 

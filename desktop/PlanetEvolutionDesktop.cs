@@ -626,6 +626,16 @@ namespace PlanetEvolutionDesktop
             {
                 try
                 {
+                    if (!_backendProcess.HasExited && _port > 0)
+                    {
+                        TrySaveBeforeExit();
+                    }
+                }
+                catch
+                {
+                }
+                try
+                {
                     if (!_backendProcess.HasExited)
                     {
                         _backendProcess.Kill();
@@ -662,6 +672,27 @@ namespace PlanetEvolutionDesktop
                     }
                     _logWriter = null;
                 }
+            }
+        }
+
+        private void TrySaveBeforeExit()
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + _port + "/api/world/save");
+                req.Method = "POST";
+                req.Timeout = 2000;
+                req.ReadWriteTimeout = 2000;
+                req.ContentLength = 0;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    resp.Close();
+                }
+                AppendLog("退出前已自动调用 /api/world/save 落盘。");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("退出前自动存档跳过：" + ex.Message);
             }
         }
 

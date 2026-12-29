@@ -64,17 +64,20 @@ public class GameplayWave4Controller {
     }
 
     @PostMapping("/api/council/propose")
-    public ChronicleCouncilArenaService.CouncilResult propose(@RequestBody ProposeReq req) {
+    public ChronicleCouncilArenaService.CouncilResult propose(@RequestBody(required = false) ProposeReq req) {
+        if (req == null) return new ChronicleCouncilArenaService.CouncilResult(false, null, "请求体不能为空");
         return service.proposeResolution(req.sessionId(), req.code(), req.targetCivId());
     }
 
     @PostMapping("/api/council/vote")
-    public ChronicleCouncilArenaService.CouncilResult vote(@RequestBody VoteReq req) {
+    public ChronicleCouncilArenaService.CouncilResult vote(@RequestBody(required = false) VoteReq req) {
+        if (req == null) return new ChronicleCouncilArenaService.CouncilResult(false, null, "请求体不能为空");
         return service.voteResolution(req.sessionId(), req.resolutionId(), req.support());
     }
 
     @PostMapping("/api/council/lobby")
-    public ChronicleCouncilArenaService.CouncilResult lobby(@RequestBody LobbyReq req) {
+    public ChronicleCouncilArenaService.CouncilResult lobby(@RequestBody(required = false) LobbyReq req) {
+        if (req == null) return new ChronicleCouncilArenaService.CouncilResult(false, null, "请求体不能为空");
         return service.lobbyVote(req.sessionId(), req.resolutionId(), req.targetCivId());
     }
 
@@ -86,13 +89,14 @@ public class GameplayWave4Controller {
     }
 
     @PostMapping("/api/arena/bind")
-    public ChronicleCouncilArenaService.ArenaActionResult bind(@RequestBody BindReq req) {
+    public ChronicleCouncilArenaService.ArenaActionResult bind(@RequestBody(required = false) BindReq req) {
+        if (req == null) return new ChronicleCouncilArenaService.ArenaActionResult(false, service.getArena(), "请求体不能为空");
         String provider = (req.provider() != null && !req.provider().isBlank()) ? req.provider() : req.providerId();
         return service.bindCivModel(req.civId(), provider, req.model());
     }
 
     @PostMapping("/api/arena/spectate")
-    public ChronicleCouncilArenaService.ArenaActionResult spectate(@RequestBody SpectateReq req) {
+    public ChronicleCouncilArenaService.ArenaActionResult spectate(@RequestBody(required = false) SpectateReq req) {
         return service.toggleSpectate(req == null ? null : req.enabled());
     }
 

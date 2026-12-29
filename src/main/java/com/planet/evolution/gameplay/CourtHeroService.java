@@ -195,7 +195,8 @@ public class CourtHeroService implements GameplayTickHook {
             if (year - h.birthYear >= h.lifespan) {
                 h.alive = false;
                 h.biography = h.biography + "（享年 " + h.lifespan + " 岁，于 " + year + " 年善终，青史留名）";
-                emitEvent(year, EventType.PLAYER_COMMAND, RARITY_HERO,
+                boolean isPlayer = playerService == null ? (h.ownerCivId == 1L) : playerService.getControlledCivIds().contains((int) h.ownerCivId);
+                emitEvent(year, EventType.PLAYER_COMMAND, isPlayer ? RARITY_HERO : 35,
                         owner.getName() + " " + ROLE_LABELS.getOrDefault(h.role, h.role) + "「" + h.name + "」陨落，享年 " + h.lifespan + " 岁。",
                         h.assignedRegionId);
                 continue;
@@ -472,6 +473,7 @@ public class CourtHeroService implements GameplayTickHook {
             if (regionId != null) {
                 Region r = world.getRegionMap().get(regionId);
                 if (r == null) return new AssignResult(false, h.toView(world), "目标区域不存在");
+                if (r.getOwnerCivId() != (int) pid) return new AssignResult(false, h.toView(world), "只能将伟人派驻到己方领土");
                 h.assignedRegionId = regionId;
             }
             if (targetCivId != null) {

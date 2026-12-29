@@ -422,6 +422,22 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
             if (proposer == null || proposer.getPopulation() <= 0) {
                 return new CouncilResult(false, null, "找不到存活文明");
             }
+            int currentYear = world.getYear();
+            boolean sameActive = resolutions.stream().anyMatch(r -> r.code.equals(code) && "ACTIVE".equals(r.status));
+            if (sameActive) {
+                return new CouncilResult(false, null, "同类型法案「" + def.title() + "」正在表决中，请勿重复提交");
+            }
+            boolean recentlyPassed = activePolicies.stream()
+                    .anyMatch(p -> p.code().equals(code) && currentYear - p.passedYear() < 30);
+            if (recentlyPassed) {
+                return new CouncilResult(false, null, "法案「" + def.title() + "」近 30 年内已通过生效，需等待冷却");
+            }
+            long recentByProposer = resolutions.stream()
+                    .filter(r -> r.proposerCivId == pid && currentYear - r.proposedYear < 20)
+                    .count();
+            if (recentByProposer >= 2) {
+                return new CouncilResult(false, null, "每 20 年同一文明最多提交 2 项世界议会法案");
+            }
             Long tid = targetCivId;
             String tName = "";
             if ("SANCTION_HEGEMON".equals(code)) {
@@ -541,6 +557,14 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
     }
 
     // ==================== #20 LLM 观战竞技场 ====================
+
+    public boolean isSpectateMode() {
+        return spectateMode;
+    }
+
+    public ArenaBinding getBindingForCiv(long civId) {
+        return stateLock.withReadLock(() -> bindings.get(civId));
+    }
 
     public ArenaState getArena() {
         return stateLock.withReadLock(this::buildArenaLocked);

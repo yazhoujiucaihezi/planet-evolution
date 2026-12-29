@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=13">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -177,6 +177,11 @@
         <span class="stat-label">时代</span> <b id="era">-</b>
       </span>
       <span class="stat-sep">◆</span>
+      <button id="climateHudStat" class="stat stat-climate climate-stable" type="button" title="点击查看全球气候与超级工程">
+        <span aria-hidden="true">🌡</span>
+        <b id="globalClimateText">15.0°C 温和</b>
+      </button>
+      <span class="stat-sep">◆</span>
       <span class="stat stat-year">
         <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
@@ -304,6 +309,7 @@
           <dt>我的时代</dt><dd id="myEra">-</dd>
           <dt>世界时代</dt><dd id="worldEra">-</dd>
           <dt>剩余年数</dt><dd id="yearsLeft">-</dd>
+          <dt>国际信誉</dt><dd id="myCredibility">-</dd>
         </dl>
       </section>
 
@@ -367,9 +373,10 @@
   <div id="miniMapContainer" class="mini-map-container" title="点击缩略图移动主地图 · WASD / 方向键平移地图，滚轮缩放，Y 切换产出图标">
     <div class="mini-map-toolbar">
       <div class="lens-group" role="group" aria-label="地图镜片">
-        <button id="lensTerrain" class="lens-btn active" type="button" data-lens="terrain" title="显示地形纹理与淡色疆界">地形与产出</button>
-        <button id="lensPolitical" class="lens-btn" type="button" data-lens="political" title="突出国家政治版图">政治版图</button>
-        <button id="lensDefense" class="lens-btn" type="button" data-lens="defense" title="按防御加成与海拔着色">防御/海拔</button>
+        <button id="lensTerrain" class="lens-btn active" type="button" data-lens="terrain" title="显示地形纹理与淡色疆界">地形</button>
+        <button id="lensPolitical" class="lens-btn" type="button" data-lens="political" title="突出国家政治版图">政治</button>
+        <button id="lensDefense" class="lens-btn" type="button" data-lens="defense" title="按防御加成与海拔着色">防御</button>
+        <button id="lensClimate" class="lens-btn" type="button" data-lens="climate" title="按六大气候带与实时气温着色">气候</button>
       </div>
     </div>
     <div class="mini-map-subbar">
@@ -389,7 +396,7 @@
   <!-- 地形数值图例（在小地图右侧展开，不遮挡左侧王国面板） -->
   <div id="terrainLegend" class="terrain-legend" hidden>
     <div class="terrain-legend-head">
-      <span>六大地形数值图例</span>
+      <span id="terrainLegendTitle">六大地形数值图例</span>
       <button id="closeTerrainLegend" class="legend-close" type="button" title="收起">×</button>
     </div>
     <div id="terrainLegendBody" class="terrain-legend-body"></div>
@@ -397,6 +404,11 @@
       <span class="scale-label">低防/平原</span>
       <span class="scale-bar"></span>
       <span class="scale-label">天险/高海拔</span>
+    </div>
+    <div id="climateScaleNote" class="defense-scale-note climate-scale-note" hidden>
+      <span class="scale-label">极寒</span>
+      <span class="scale-bar climate-scale-bar"></span>
+      <span class="scale-label">酷热</span>
     </div>
   </div>
 
@@ -433,6 +445,7 @@
       <span id="diplomacyText" class="diplomacy-text"></span>
       <span class="diplomacy-actions">
         <button id="diplomacyAgree" class="btn-agree" type="button">同意</button>
+        <button id="diplomacyNegotiate" class="btn-negotiate" type="button">上谈判桌</button>
         <button id="diplomacyReject" class="btn-reject" type="button">拒绝</button>
       </span>
     </div>
@@ -455,10 +468,11 @@
   <!-- 右下角：文明 VI 标志性圆形回合轮盘 -->
   <div id="turnWheelCluster" class="turn-wheel-cluster" aria-label="时间与回合控制">
     <div class="speed-arc" role="group" aria-label="演化倍率">
-      <button type="button" class="speed-pill active" data-speed="1">1x</button>
-      <button type="button" class="speed-pill" data-speed="5">5x</button>
-      <button type="button" class="speed-pill" data-speed="10">10x</button>
-      <button type="button" class="speed-pill" data-speed="50">50x</button>
+      <button type="button" class="speed-pill" data-speed="0" title="0.5x 慢速（每 4 秒 1 年）">0.5x</button>
+      <button type="button" class="speed-pill active" data-speed="1" title="1x 常速（每 2 秒 1 年）">1x</button>
+      <button type="button" class="speed-pill" data-speed="2" title="2x">2x</button>
+      <button type="button" class="speed-pill" data-speed="5" title="5x">5x</button>
+      <button type="button" class="speed-pill" data-speed="10" title="10x">10x</button>
     </div>
 
     <div id="timePopover" class="time-popover" hidden>
@@ -466,10 +480,11 @@
       <label class="side-field">推进年数
         <input id="years" type="number" min="1" max="10000" value="10">
       </label>
-      <label class="side-field">速度 1~100
-        <input id="speed" type="number" min="1" max="100" value="1">
+      <label class="side-field">速度 0(0.5x)~100
+        <input id="speed" type="number" min="0" max="100" value="1">
       </label>
       <div class="popover-actions">
+        <button type="button" class="speed-pill" data-speed="50">50x</button>
         <button id="setSpeed" type="button">设置速度</button>
         <button id="runToMajor" type="button">大事模式</button>
         <button id="skipEra" type="button">跳过时代</button>
@@ -503,6 +518,11 @@
       <button id="closeEventsPanel" class="close-btn" type="button" title="关闭">×</button>
     </div>
     <div id="eventsBody" class="events-body-float">
+      <div class="event-filter-bar" role="group" aria-label="事件筛选">
+        <button type="button" class="event-filter-btn active" data-filter="mine">与我相关</button>
+        <button type="button" class="event-filter-btn" data-filter="major">重大历史</button>
+        <button type="button" class="event-filter-btn" data-filter="all">全部</button>
+      </div>
       <ul id="events"></ul>
     </div>
     <div id="chatPane" class="chat-pane" hidden>
@@ -692,6 +712,7 @@
         <dt>最终科技</dt><dd id="overTech">-</dd>
       </dl>
       <div class="modal-actions" style="justify-content:center;margin-top:18px">
+        <button id="continueEndless" type="button" hidden>继续无尽演化</button>
         <button id="playAgain" class="btn-primary-gold" type="button">再来一局</button>
       </div>
     </div>
@@ -933,6 +954,13 @@
         <div id="tgPaneGeo" class="exp-pane" hidden>
           <div class="exp-subcard">
             <div class="exp-section-title">全球气候监测</div>
+            <div class="geo-climate-grid">
+              <div class="geo-climate-cell"><span class="lbl">全球均温</span><b id="geoTempText">15.0°C</b></div>
+              <div class="geo-climate-cell"><span class="lbl">气候阶段</span><b id="geoPhaseBadge">气候温和</b></div>
+              <div class="geo-climate-cell"><span class="lbl">大气 CO₂</span><b id="geoCarbonText">280 ppm</b></div>
+              <div class="geo-climate-cell"><span class="lbl">全球宜居度</span><b id="geoHabText">1.00</b></div>
+            </div>
+            <div id="geoAnomalyBadge" class="exp-hint geo-anomaly-badge">当前无自然气候异象</div>
             <div class="exp-meter-row">
               <span>变暖指数</span>
               <div class="exp-meter-track"><div id="geoWarmingBar" class="exp-meter-fill warm"></div></div>
@@ -948,6 +976,8 @@
                   <option value="CANAL">运河贯通（永久打通两地邻接）</option>
                   <option value="GREENING">沙漠绿化（沙漠 → 平原）</option>
                   <option value="BRIDGE">跨海大桥/铁路（行军减半+产出↑）</option>
+                  <option value="REFOREST">生态造林（肥力 +15，降碳 -25ppm）</option>
+                  <option value="CLEAN_ENERGY">清洁能源网（永久减排，降碳 -40ppm）</option>
                 </select>
               </label>
               <label class="exp-field">主区域<select id="geoRegionId"></select></label>
@@ -1123,7 +1153,19 @@
     </div>
   </div>
 
-  <script src="/app.js?v=9"></script>
-  <script src="/expansion.js?v=9"></script>
+  <!-- 互动国策抉择卡弹窗 -->
+  <div id="interactiveEventModal" class="tech-overlay" hidden>
+    <div class="tech-dialog modal-compact interactive-event-dialog">
+      <div class="tech-head">
+        <h2 id="ievTitle">国策抉择</h2>
+        <span id="ievYear" class="iev-year-badge">Y0</span>
+      </div>
+      <p id="ievDesc" class="iev-desc"></p>
+      <div id="ievOptions" class="iev-options"></div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=13"></script>
+  <script src="/expansion.js?v=13"></script>
 </body>
 </html>

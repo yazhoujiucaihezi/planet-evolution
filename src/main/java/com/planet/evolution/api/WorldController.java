@@ -19,6 +19,7 @@ import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
+import com.planet.evolution.model.ClimateZone;
 import com.planet.evolution.model.Planet;
 import com.planet.evolution.model.Player;
 import com.planet.evolution.model.Region;
@@ -86,7 +87,9 @@ public class WorldController {
             WorldStateResponse.WorldState state = new WorldStateResponse.WorldState(
                     world.getYear(), p.getName(), p.getTemperature(), p.getHabitability(),
                     engine.getFood(), engine.getResources(), population, techTotal,
-                    world.aliveCivilizationCount(), world.extinctCivilizationCount(), engine.currentEra());
+                    world.aliveCivilizationCount(), world.extinctCivilizationCount(), engine.currentEra(),
+                    p.getCarbonLevel(), p.getClimatePhase(), p.climatePhaseLabel(),
+                    p.getActiveClimateAnomaly(), p.getAnomalyYearsLeft());
             Civilization player = playerCivilization(sessionId);
             WorldStateResponse.Pillars pillars = (player != null && player.getPopulation() > 0)
                     ? new WorldStateResponse.Pillars(player.getScience(), player.getWelfare(), player.getResource(), player.getMilitary())
@@ -96,7 +99,8 @@ public class WorldController {
                             player.getPopulation(), player.getTechLevel(), player.currentEra(), player.getEraIndex(),
                             player.pointMap(), indicatorsOf(player));
             return new WorldStateResponse(state, clockService.currentSpeed(), clockService.isPaused(), pillars,
-                    playerView, engine.isGameOver(), engine.getGameOverReason(), civViews);
+                    playerView, engine.isGameOver(), engine.getGameOverReason(), civViews,
+                    EvolutionEngine.GAME_MAX_YEAR, engine.isEndlessMode());
         });
     }
 
@@ -111,6 +115,7 @@ public class WorldController {
         m.put("culture", c.getCulture());
         m.put("prestige", c.getPrestige());
         m.put("tension", c.getTension());
+        m.put("credibility", c.getCredibility());
         return m;
     }
 
@@ -153,15 +158,13 @@ public class WorldController {
     }
 
     private int allocateCivId(String sessionId) {
-        for (int civId = 1; civId <= MAX_CIV_ID_SCAN; civId++) {
-            if (playerService.isControlledByOther(civId, sessionId)) continue;
-            Civilization existing = world.findCivilization(civId);
-            if (existing != null && existing.getPopulation() <= 0) continue;
-            return civId;
+        for (Civilization c : world.aliveCivilizations()) {
+            int cid = (int) c.getId();
+            if (!playerService.isControlledByOther(cid, sessionId)) {
+                return cid;
+            }
         }
-        int fallback = MAX_CIV_ID_SCAN + 1;
-        while (playerService.isControlledByOther(fallback, sessionId)) fallback++;
-        return fallback;
+        return 0;
     }
 
     @PostMapping("/player/choose-civ")
@@ -260,11 +263,23 @@ public class WorldController {
         return result;
     }
 
+    @GetMapping("/climates")
+    public List<ClimateZoneView> getClimates() {
+        List<ClimateZoneView> result = new ArrayList<>();
+        for (ClimateZone c : ClimateZone.values()) {
+            result.add(new ClimateZoneView(c.getId(), c.getLabel(), c.getBaseTemp(), c.getBaseRainfall(),
+                    c.getFoodMod(), c.getProdMod(), c.getSciMod(), c.getBaseMoveAttrition(),
+                    c.getHabitabilityMod(), c.getColorHex(), c.getDescription()));
+        }
+        return result;
+    }
+
     @GetMapping("/regions")
     public List<RegionView> getRegions(@RequestParam(required = false) String sessionId) {
         return stateLock.withReadLock(() -> {
             Civilization viewer = playerCivilization(sessionId);
             Set<Integer> visible = viewer == null ? Set.of() : world.visibleRegionsFor(viewer);
+            double globalTemp = world.getPlanet().getTemperature();
             List<RegionView> views = new ArrayList<>();
             for (Region r : world.getRegionMap().all()) {
                 int ownerId = r.getOwnerCivId();
@@ -272,7 +287,11 @@ public class WorldController {
                         visible.contains(r.getId()), r.getTerrain(), r.getTerrainLabel(),
                         r.getFoodYield(), r.getProductionYield(), r.getScienceYield(),
                         r.getDefenseBonus(), r.getMoveCost(), r.getHabitability(),
-                        r.getElevation(), r.getFertility(), r.getStrategicResource()));
+                        r.getElevation(), r.getFertility(), r.getStrategicResource(),
+                        new ArrayList<>(r.getNeighbors()),
+                        r.getClimateCode(), r.getClimateLabel(),
+                        r.effectiveTemperature(globalTemp), r.effectiveRainfall(globalTemp),
+                        r.climateFoodMultiplier(globalTemp), r.climateMoveAttrition(globalTemp)));
             }
             return views;
         });
@@ -285,15 +304,19 @@ public class WorldController {
             if (r == null) return null;
             Civilization viewer = playerCivilization(sessionId);
             boolean explored = viewer != null && world.visibleRegionsFor(viewer).contains(r.getId());
-            int ownerId = r.getOwnerCivId();
-            Civilization owner = ownerId == Region.UNOWNED ? null : world.findCivilization(ownerId);
-            CivStats stats = owner == null ? null
-                    : new CivStats(owner.getPopulation(), owner.getTechLevel(), owner.getTerritory().size());
             List<String> neighbors = new ArrayList<>();
             for (int nid : r.getNeighbors()) {
                 Region n = world.getRegionMap().get(nid);
                 if (n != null) neighbors.add(n.getName());
             }
+            if (!explored) {
+                return new RegionDetail(r.getId(), r.getName(), Region.UNOWNED, "未知",
+                        neighbors, false, null, List.of(), Map.of());
+            }
+            int ownerId = r.getOwnerCivId();
+            Civilization owner = ownerId == Region.UNOWNED ? null : world.findCivilization(ownerId);
+            CivStats stats = owner == null ? null
+                    : new CivStats(owner.getPopulation(), owner.getTechLevel(), owner.getTerritory().size());
             List<EventView> recent = new ArrayList<>();
             for (GameEvent e : worldMapper.selectEventsForRegion(r.getId(), r.getName(), 10)) {
                 recent.add(new EventView(e.year(), e.type().name(), e.description()));
@@ -311,6 +334,16 @@ public class WorldController {
             td.put("fertility", r.getFertility());
             td.put("strategicResource", r.getStrategicResource());
             td.put("summary", r.tacticalSummary());
+            double globalTemp = world.getPlanet().getTemperature();
+            td.put("climate", r.getClimateCode());
+            td.put("climateLabel", r.getClimateLabel());
+            td.put("localTemp", r.effectiveTemperature(globalTemp));
+            td.put("rainfall", r.effectiveRainfall(globalTemp));
+            td.put("climateFoodMult", r.climateFoodMultiplier(globalTemp));
+            td.put("climateHabMult", r.climateHabitabilityMultiplier(globalTemp));
+            td.put("climateAttrition", r.climateMoveAttrition(globalTemp));
+            td.put("climateColor", r.getClimateZone().getColorHex());
+            td.put("climateSummary", r.climateSummary(globalTemp));
             return new RegionDetail(r.getId(), r.getName(), ownerId, owner == null ? null : owner.getName(),
                     neighbors, explored, stats, recent, td);
         });
@@ -358,11 +391,7 @@ public class WorldController {
             if (!TechTree.canAfford(player, costs)) {
                 return new ResearchResult(null, "资源点不够（需要 " + TechTree.costText(costs) + "）");
             }
-            TechTree.pay(player, costs);
-            TechTree.unlock(player, node);
-            player.setTechLevel(player.getTechLevel() + node.techBonus());
-            worldMapper.insertEvent(new GameEvent(world.getYear(), EventType.PLAYER_COMMAND,
-                    player.getName() + "解锁了【" + node.name() + "】", RARITY_PEACEFUL));
+            engine.unlockNodeForPlayer(world.getYear(), player, node);
             return new ResearchResult("已解锁【" + node.name() + "】，剩余 " + TechTree.costText(player.pointMap()), null);
         });
     }
@@ -370,10 +399,18 @@ public class WorldController {
     // ==================== 时间推进 / 游戏模式 / 存档 ====================
 
     @PostMapping("/advance")
-    public AdvanceResult advance(@RequestBody AdvanceRequest request) {
-        int years = Math.min(MAX_YEARS, Math.max(1, request.years()));
+    public AdvanceResult advance(@RequestBody(required = false) AdvanceRequest request) {
+        int raw = request == null ? 1 : request.years();
+        int years = Math.min(MAX_YEARS, Math.max(1, raw));
         worldService.advance(years);
         return new AdvanceResult(stateLock.withReadLock(world::getYear), years);
+    }
+
+    @PostMapping("/endless")
+    public ApiResult enableEndless() {
+        boolean ok = engine.enableEndlessMode();
+        return ok ? new ApiResult(true, "已开启无尽纪元，世界将继续演化。")
+                : new ApiResult(false, "灭国终局无法直接开启无尽模式，请开启新游戏。");
     }
 
     @PostMapping("/run-to-major")
@@ -458,8 +495,9 @@ public class WorldController {
     public ClockResult resume() { clockService.resume(); return clockResult(); }
 
     @PostMapping("/speed")
-    public ClockResult speed(@RequestBody SpeedRequest request) {
-        clockService.setSpeed(Math.min(MAX_SPEED, Math.max(1, request.speed())));
+    public ClockResult speed(@RequestBody(required = false) SpeedRequest request) {
+        int raw = request == null ? 1 : request.speed();
+        clockService.setSpeed(Math.min(MAX_SPEED, Math.max(0, raw)));
         return clockResult();
     }
 
@@ -489,6 +527,9 @@ public class WorldController {
     public record VoteResult(boolean ok, String message, VoteService.VoteStatus status) {}
     public record TerrainTypeView(String id, String label, int foodYield, int productionYield, int scienceYield,
             int defenseBonus, double moveCost, double habitability, String description) {}
+    public record ClimateZoneView(String id, String label, double baseTemp, int baseRainfall,
+            double foodMod, double prodMod, double sciMod, double baseMoveAttrition,
+            double habitabilityMod, String colorHex, String description) {}
     public record RegionDetail(int id, String name, int ownerCivId, String ownerCivName, List<String> neighbors,
             boolean explored, CivStats ownerStats, List<EventView> recentEvents, Map<String, Object> terrainDetail) {}
     public record CivStats(long population, int techLevel, int territoryCount) {}

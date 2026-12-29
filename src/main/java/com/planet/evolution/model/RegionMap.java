@@ -38,6 +38,13 @@ public final class RegionMap {
     private final Map<Integer, Region> byId = new LinkedHashMap<>();
 
     public RegionMap() {
+        resetToDefault();
+    }
+
+    /** 清空动态区域与运河/绿化改写，恢复静态 30 区域与默认地形、肥力及严格双向邻接。 */
+    public void resetToDefault() {
+        regions.clear();
+        byId.clear();
         // 亚洲
         add(1, "东亚", "forest", 2, 6, 7, 8);
         add(2, "东南亚", "jungle", 1, 3, 4, 19);
@@ -145,6 +152,30 @@ public final class RegionMap {
         region.setOwnerCivId(ownerCivId);
         regions.add(region);
         byId.put(nextId, region);
+        for (Integer nid : valid) {
+            addBidirectionalNeighbor(nextId, nid);
+        }
+        return region;
+    }
+
+    /** 存档恢复动态区域（id > 30），自动维持双向邻接。 */
+    public Region restoreDynamicRegion(int id, String name, int ownerCivId, List<Integer> neighbors,
+            String terrain, int elevation, int fertility, String strategicResource) {
+        if (id <= 0 || byId.containsKey(id)) return byId.get(id);
+        List<Integer> valid = new ArrayList<>();
+        if (neighbors != null) {
+            for (Integer nid : neighbors) {
+                if (nid != null && nid != id && byId.containsKey(nid) && !valid.contains(nid)) valid.add(nid);
+            }
+        }
+        Region region = new Region(id, name == null || name.isBlank() ? ("新城-" + id) : name, valid,
+                terrain == null ? "plains" : terrain, elevation, fertility, strategicResource);
+        region.setOwnerCivId(ownerCivId);
+        regions.add(region);
+        byId.put(id, region);
+        for (Integer nid : valid) {
+            addBidirectionalNeighbor(id, nid);
+        }
         return region;
     }
 
@@ -177,14 +208,17 @@ public final class RegionMap {
         return addedA || addedB;
     }
 
-    /** 随机挑一个无主区域；没有无主区域时返回 null。 */
+    /** 随机挑一个无主区域（优先避开 28 号南极洲，除非其余无主地已全部分配）；没有无主区域时返回 null。 */
     public Region randomUnowned(Random random) {
         List<Region> free = new ArrayList<>();
+        List<Region> fallback = new ArrayList<>();
         for (Region region : regions) {
             if (region.isUnowned()) {
-                free.add(region);
+                if (region.getId() == 28) fallback.add(region);
+                else free.add(region);
             }
         }
-        return free.isEmpty() ? null : free.get(random.nextInt(free.size()));
+        if (!free.isEmpty()) return free.get(random.nextInt(free.size()));
+        return fallback.isEmpty() ? null : fallback.get(random.nextInt(fallback.size()));
     }
 }

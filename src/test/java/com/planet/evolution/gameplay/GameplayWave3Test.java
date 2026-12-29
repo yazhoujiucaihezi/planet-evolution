@@ -128,8 +128,8 @@ class GameplayWave3Test {
         GodCrisisVictoryService.ColonyShipResult denied = env.service().launchColonyShip(env.p1().getSessionId());
         assertFalse(denied.ok());
 
-        // 达标后成功发射殖民船并达成科技胜利
-        env.c1().setTechLevel(7200);
+        // 达标后（星际时代 >= 10000）成功发射殖民船并达成科技胜利
+        env.c1().setTechLevel(10200);
         GodCrisisVictoryService.ColonyShipResult ok = env.service().launchColonyShip(env.p1().getSessionId());
         assertTrue(ok.ok());
         assertTrue(ok.victory().won());

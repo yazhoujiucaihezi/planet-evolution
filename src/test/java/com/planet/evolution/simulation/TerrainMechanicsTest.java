@@ -170,10 +170,17 @@ class TerrainMechanicsTest {
         assertTrue(eastAsia.elevation() >= 25 && eastAsia.elevation() <= 48);
         assertTrue(eastAsia.fertility() >= 58 && eastAsia.fertility() <= 78);
 
-        // getRegionDetail includes terrainDetail map
+        // Unexplored region 5 should be redacted in getRegionDetail
         WorldController controllerWithService = new WorldController(
                 new com.planet.evolution.service.impl.WorldServiceImpl(world, engine, mapper, null, lock),
                 null, world, engine, null, mapper, null, null, lock);
+        WorldController.RegionDetail hidden = controllerWithService.getRegionDetail(5, null);
+        assertNotNull(hidden);
+        org.junit.jupiter.api.Assertions.assertFalse(hidden.explored());
+        assertTrue(hidden.terrainDetail().isEmpty());
+
+        // Explored region 5 exposes full terrainDetail map
+        world.findCivilization(1L).markExplored(5);
         WorldController.RegionDetail detail = controllerWithService.getRegionDetail(5, null);
         assertNotNull(detail);
         Map<String, Object> td = detail.terrainDetail();

@@ -47,10 +47,19 @@ public class WorldServiceImpl implements WorldService {
         advance(years, years <= 100);
     }
 
+    /** 自动推进时的 AI 叙事节流间隔（毫秒）：避免塞爆队列同时保持挂机有 AI 剧情。 */
+    private static final long AUTO_NARRATE_INTERVAL_MS = 20_000L;
+    private volatile long lastAutoNarrateMs = 0L;
+
     @Override
     public void advanceQuietly(int years) {
-        // 自动推进每秒都在跑：一律关掉 AI，否则请求会把叙事队列塞爆
-        advance(years, false);
+        boolean allowNarrate = false;
+        long now = System.currentTimeMillis();
+        if (years <= 10 && now - lastAutoNarrateMs >= AUTO_NARRATE_INTERVAL_MS) {
+            lastAutoNarrateMs = now;
+            allowNarrate = true;
+        }
+        advance(years, allowNarrate);
     }
 
     /**
@@ -88,7 +97,7 @@ public class WorldServiceImpl implements WorldService {
 
     private GameEvent storeEvent(GameEvent event) {
         if (worldMapper instanceof WorldMapperImpl impl) {
-            return impl.insertAndReturn(event);
+            return impl.insertAndReturnQuiet(event);
         }
         worldMapper.insertEvent(event);
         return event;

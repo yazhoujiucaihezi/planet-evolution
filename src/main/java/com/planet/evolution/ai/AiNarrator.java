@@ -1,5 +1,9 @@
 package com.planet.evolution.ai;
 
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -112,7 +116,7 @@ public class AiNarrator {
                 : TEST_TIMEOUT_SECONDS * 1000;
 
         try {
-            RestClient client = buildClient(Math.min(connectTimeoutMs, 5_000), readTimeoutMs);
+            RestClient client = buildClient(Math.min(connectTimeoutMs, 5_000), readTimeoutMs, endpoint);
             Map<String, Object> body = buildRequestBody(model, null, "Reply with OK.", false, 16);
             Map<?, ?> resp = client.post()
                     .uri(endpoint)
@@ -165,7 +169,7 @@ public class AiNarrator {
 
     private String invokeWithRetry(String endpoint, String bearer, String model,
             String systemPrompt, String userPrompt, boolean jsonMode, int maxTokens, int readTimeoutMs) {
-        RestClient client = buildClient(connectTimeoutMs, readTimeoutMs);
+        RestClient client = buildClient(connectTimeoutMs, readTimeoutMs, endpoint);
         boolean useJsonFormat = jsonMode;
         boolean droppedJsonFormat = false;
 
@@ -217,11 +221,63 @@ public class AiNarrator {
         return null;
     }
 
-    private RestClient buildClient(int connectMs, int readMs) {
+    private RestClient buildClient(int connectMs, int readMs, String endpoint) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofMillis(connectMs));
         factory.setReadTimeout(Duration.ofMillis(readMs));
+        Proxy proxy = resolveProxyFor(endpoint);
+        if (proxy != null) {
+            factory.setProxy(proxy);
+        }
         return RestClient.builder().requestFactory(factory).build();
+    }
+
+    /** 自动解析代理：回环地址直连，外网依次读 AI_PROXY/HTTPS_PROXY/HTTP_PROXY 及系统代理。 */
+    private static Proxy resolveProxyFor(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(endpoint.trim());
+            String host = uri.getHost();
+            if (host != null && isLoopbackHost(host)) {
+                return Proxy.NO_PROXY;
+            }
+            for (String envName : new String[] {"AI_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}) {
+                String raw = System.getenv(envName);
+                if (raw != null && !raw.isBlank()) {
+                    Proxy parsed = parseHttpProxy(raw.trim());
+                    if (parsed != null) {
+                        return parsed;
+                    }
+                }
+            }
+            // 双击 exe 启动时继承不到终端环境变量，回退读取 OS 系统代理（Clash/v2ray 等）
+            System.setProperty("java.net.useSystemProxies", "true");
+            List<Proxy> proxies = ProxySelector.getDefault().select(uri);
+            if (proxies != null && !proxies.isEmpty()) {
+                return proxies.get(0);
+            }
+        } catch (Exception ignored) {
+            // 代理配置异常时回退直连，避免阻断 AI 调用
+        }
+        return null;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String h = host.toLowerCase();
+        return "localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "[::1]".equals(h);
+    }
+
+    private static Proxy parseHttpProxy(String raw) {
+        String normalized = raw.contains("://") ? raw : "http://" + raw;
+        URI pUri = URI.create(normalized);
+        String pHost = pUri.getHost();
+        int pPort = pUri.getPort();
+        if (pHost == null || pHost.isBlank() || pPort <= 0) {
+            return null;
+        }
+        return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(pHost, pPort));
     }
 
     private static Map<String, Object> buildRequestBody(String model, String systemPrompt,

@@ -24,12 +24,13 @@ public class GameplayWave3Controller {
     }
 
     @PostMapping("/api/god/toggle")
-    public GodCrisisVictoryService.GodState toggleGod(@RequestBody ToggleReq req) {
-        return service.toggleGodMode(req.sessionId(), req.enabled());
+    public GodCrisisVictoryService.GodState toggleGod(@RequestBody(required = false) ToggleReq req) {
+        return service.toggleGodMode(req == null ? null : req.sessionId(), req == null ? null : req.enabled());
     }
 
     @PostMapping("/api/god/miracle")
-    public GodCrisisVictoryService.MiracleResult castMiracle(@RequestBody MiracleReq req) {
+    public GodCrisisVictoryService.MiracleResult castMiracle(@RequestBody(required = false) MiracleReq req) {
+        if (req == null) return new GodCrisisVictoryService.MiracleResult(false, "", 0, "请求体不能为空");
         return service.castMiracle(req.sessionId(), req.miracleType(), req.regionId(), req.targetCivId());
     }
 
@@ -41,12 +42,14 @@ public class GameplayWave3Controller {
     }
 
     @PostMapping("/api/crisis/trigger")
-    public GodCrisisVictoryService.CrisisActionResult triggerCrisis(@RequestBody TriggerCrisisReq req) {
+    public GodCrisisVictoryService.CrisisActionResult triggerCrisis(@RequestBody(required = false) TriggerCrisisReq req) {
+        if (req == null) return new GodCrisisVictoryService.CrisisActionResult(false, service.getCrisisState(), "请求体不能为空");
         return service.triggerCrisis(req.sessionId(), req.crisisType());
     }
 
     @PostMapping("/api/crisis/respond")
-    public GodCrisisVictoryService.CrisisActionResult respondCrisis(@RequestBody RespondCrisisReq req) {
+    public GodCrisisVictoryService.CrisisActionResult respondCrisis(@RequestBody(required = false) RespondCrisisReq req) {
+        if (req == null) return new GodCrisisVictoryService.CrisisActionResult(false, service.getCrisisState(), "请求体不能为空");
         return service.respondCrisis(req.sessionId(), req.response());
     }
 
@@ -58,7 +61,7 @@ public class GameplayWave3Controller {
     }
 
     @PostMapping("/api/victory/colony-ship")
-    public GodCrisisVictoryService.ColonyShipResult launchColonyShip(@RequestBody ColonyShipReq req) {
+    public GodCrisisVictoryService.ColonyShipResult launchColonyShip(@RequestBody(required = false) ColonyShipReq req) {
         return service.launchColonyShip(req == null ? null : req.sessionId());
     }
 

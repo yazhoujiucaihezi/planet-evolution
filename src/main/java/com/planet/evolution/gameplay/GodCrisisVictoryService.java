@@ -27,8 +27,9 @@ public class GodCrisisVictoryService implements GameplayTickHook {
     private static final int RARITY_MIRACLE = 75;
     private static final int RARITY_CRISIS = 90;
     private static final int RARITY_VICTORY = 100;
-    private static final int SCIENCE_VICTORY_TECH = 7000;
-    private static final int CULTURE_VICTORY_TARGET = 100;
+    private static final int SCIENCE_VICTORY_TECH = 10000;
+    private static final int SCIENCE_VICTORY_ERA_INDEX = 12;
+    private static final int CULTURE_VICTORY_TARGET = 900;
     private static final int DIPLOMACY_VICTORY_TARGET = 100;
 
     public record GodState(boolean ok, boolean enabled, int miracleCount, String lastMiracle) {}
@@ -118,6 +119,7 @@ public class GodCrisisVictoryService implements GameplayTickHook {
                 threat = Math.max(10, Math.min(100, threat + 1));
             }
         }
+        world.getPlanet().setIceAgeCrisisActive(crisisActive && "ICE_AGE".equals(crisisType));
         // #16 胜利进度自动检查
         checkVictoryLocked(year);
     }
@@ -143,6 +145,7 @@ public class GodCrisisVictoryService implements GameplayTickHook {
             winnerName = "";
             victoryType = "";
             victoryTitle = "";
+            world.getPlanet().setIceAgeCrisisActive(false);
         });
     }
 
@@ -358,6 +361,7 @@ public class GodCrisisVictoryService implements GameplayTickHook {
                 crisisDesc = "太阳黑子活动骤减，全球陷入长达 20 年的严寒减产期。";
                 crisisRemainingYears = 20;
                 threat = 100;
+                world.getPlanet().setIceAgeCrisisActive(true);
             }
             case "AI_REBELLION" -> {
                 crisisTitle = "智械叛乱";
@@ -404,6 +408,7 @@ public class GodCrisisVictoryService implements GameplayTickHook {
         threat = 0;
         repelProgress = 100;
         crisisRemainingYears = 0;
+        world.getPlanet().setIceAgeCrisisActive(false);
         emitEvent(year, EventType.PLAYER_COMMAND, RARITY_CRISIS, "【危机解除】" + msg);
     }
 
@@ -440,9 +445,9 @@ public class GodCrisisVictoryService implements GameplayTickHook {
             if (civ == null || civ.getPopulation() <= 0) {
                 return new ColonyShipResult(false, buildVictoryState(pid), "找不到存活文明");
             }
-            if (civ.getEraIndex() < 11 && civ.getTechLevel() < SCIENCE_VICTORY_TECH) {
+            if (civ.getEraIndex() < SCIENCE_VICTORY_ERA_INDEX && civ.getTechLevel() < SCIENCE_VICTORY_TECH) {
                 return new ColonyShipResult(false, buildVictoryState(pid),
-                        "发射星际殖民船需要科技达到星际时代（eraIndex >= 11 或 techLevel >= " + SCIENCE_VICTORY_TECH + "）");
+                        "发射星际殖民船需要科技达到星际时代（eraIndex >= " + SCIENCE_VICTORY_ERA_INDEX + " 或 techLevel >= " + SCIENCE_VICTORY_TECH + "）");
             }
             colonyShipLaunched = true;
             declareVictory(civ, "SCIENCE", "星际科技胜利", world.getYear());
@@ -461,7 +466,7 @@ public class GodCrisisVictoryService implements GameplayTickHook {
                 declareVictory(c, "CONQUEST", "铁血征服胜利", year);
                 return;
             }
-            if (colonyShipLaunched && (c.getEraIndex() >= 11 || c.getTechLevel() >= SCIENCE_VICTORY_TECH)) {
+            if (colonyShipLaunched && (c.getEraIndex() >= SCIENCE_VICTORY_ERA_INDEX || c.getTechLevel() >= SCIENCE_VICTORY_TECH)) {
                 declareVictory(c, "SCIENCE", "星际科技胜利", year);
                 return;
             }

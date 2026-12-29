@@ -18,6 +18,7 @@ public class Civilization {
     public static final int ALLY_RELATION_THRESHOLD = 50;
     public static final int MEMORY_LIMIT = 20, GOAL_PROGRESS_MAX = 100, PRESTIGE_EXPANSION = 10;
     public static final int MAX_UNREST = 100, MAX_CULTURE = 1000, MAX_PRESTIGE = 1000, MAX_TENSION = 100;
+    public static final int CREDIBILITY_INITIAL = 80, CREDIBILITY_MIN = 0, CREDIBILITY_MAX = 100;
     public static final double MULTIPLIER_STEP = 1.2;
 
     public static final String[] ERAS = {
@@ -70,12 +71,17 @@ public class Civilization {
     private String personality;
     private final Map<String, Integer> relations = new LinkedHashMap<>();
     private final List<Memory> memories = new ArrayList<>();
-    private String shortTermGoal, longTermGoal;
+    private String shortTermGoal = "", longTermGoal = "";
     private int goalProgress;
     private int unrest, culture, prestige, tension;
     private double unrestCarry, lastGrowthRate;
     private int peaceYears;
     private boolean warThisYear;
+    private int credibility = CREDIBILITY_INITIAL;
+    private String consolidatedMemory = "";
+    private String secretPlan = "";
+    private int lastConsolidatedYear;
+    private final Map<String, Integer> emergentCooldownUntil = new LinkedHashMap<>();
 
     public Civilization(long id, String name, int foundedYear, long population) {
         this.id = id;
@@ -143,17 +149,39 @@ public class Civilization {
         }
     }
 
-    public String getShortTermGoal() { return shortTermGoal; }
-    public void setShortTermGoal(String g) { this.shortTermGoal = g; }
-    public String getLongTermGoal() { return longTermGoal; }
-    public void setLongTermGoal(String g) { this.longTermGoal = g; }
+    public String getShortTermGoal() { return shortTermGoal == null ? "" : shortTermGoal; }
+    public void setShortTermGoal(String g) { this.shortTermGoal = g == null ? "" : g; }
+    public String getLongTermGoal() { return longTermGoal == null ? "" : longTermGoal; }
+    public void setLongTermGoal(String g) { this.longTermGoal = g == null ? "" : g; }
     public int getGoalProgress() { return goalProgress; }
     public void setGoalProgress(int p) { this.goalProgress = clamp(p, 0, GOAL_PROGRESS_MAX); }
     public void replaceGoals(String shortGoal, String longGoal, Integer progress) {
-        this.shortTermGoal = shortGoal;
-        this.longTermGoal = longGoal;
+        this.shortTermGoal = shortGoal == null ? "" : shortGoal;
+        this.longTermGoal = longGoal == null ? "" : longGoal;
         setGoalProgress(progress == null ? 0 : progress);
     }
+
+    public int getEmergentCooldownUntil(String kind) {
+        return kind == null ? 0 : emergentCooldownUntil.getOrDefault(kind, 0);
+    }
+    public void setEmergentCooldownUntil(String kind, int year) {
+        if (kind != null && !kind.isBlank()) emergentCooldownUntil.put(kind, Math.max(0, year));
+    }
+    public Map<String, Integer> getEmergentCooldowns() { return Collections.unmodifiableMap(emergentCooldownUntil); }
+    public void replaceEmergentCooldowns(Map<String, Integer> src) {
+        emergentCooldownUntil.clear();
+        if (src != null) src.forEach((k, v) -> { if (k != null && v != null) emergentCooldownUntil.put(k, Math.max(0, v)); });
+    }
+
+    public int getCredibility() { return credibility; }
+    public void setCredibility(int v) { this.credibility = clamp(v, CREDIBILITY_MIN, CREDIBILITY_MAX); }
+    public int adjustCredibility(int delta) { setCredibility(this.credibility + delta); return this.credibility; }
+    public String getConsolidatedMemory() { return consolidatedMemory == null ? "" : consolidatedMemory; }
+    public void setConsolidatedMemory(String s) { this.consolidatedMemory = s == null ? "" : s.trim(); }
+    public String getSecretPlan() { return secretPlan == null ? "" : secretPlan; }
+    public void setSecretPlan(String s) { this.secretPlan = s == null ? "" : s.trim(); }
+    public int getLastConsolidatedYear() { return lastConsolidatedYear; }
+    public void setLastConsolidatedYear(int y) { this.lastConsolidatedYear = Math.max(0, y); }
 
     // ==================== 基础信息 / 状态指标 / 和平 ====================
 

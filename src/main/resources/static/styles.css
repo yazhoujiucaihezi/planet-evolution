@@ -818,6 +818,70 @@ button:disabled { opacity: 0.5; cursor: default; }
   border: 1px solid rgba(229, 198, 120, 0.35);
   background: linear-gradient(90deg, #2f6d52 0%, #6a994e 25%, #d4a34a 52%, #c96f32 76%, #9e2a2b 100%);
 }
+.climate-scale-bar {
+  background: linear-gradient(90deg, #2f6fa3 0%, #5dade2 22%, #3a9d6a 48%, #d4a34a 75%, #d9534f 100%) !important;
+}
+.climate-swatch {
+  display: inline-block;
+  width: 28px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(229, 198, 120, 0.45);
+}
+.stat-climate {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(229, 198, 120, 0.28);
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: pointer;
+  color: #e8e2d2;
+  font: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.stat-climate:hover { border-color: var(--gold-bright); background: rgba(229, 198, 120, 0.16); }
+.stat-climate.climate-ice b { color: #7cc4fa; }
+.stat-climate.climate-cool b { color: #9ad1f5; }
+.stat-climate.climate-stable b { color: #8ad6a2; }
+.stat-climate.climate-warm b { color: #f2c06b; }
+.stat-climate.climate-hot b { color: #ff7b6b; }
+.td-climate-box {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(12, 24, 38, 0.55);
+  border-left: 3px solid #5dade2;
+  font-size: 11px;
+}
+.td-climate-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+.td-climate-temp { color: var(--gold-bright); font-weight: 700; }
+.td-climate-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--civ-muted);
+}
+.geo-climate-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.geo-climate-cell {
+  background: rgba(12, 24, 38, 0.5);
+  border: 1px solid rgba(201, 162, 75, 0.25);
+  border-radius: 6px;
+  padding: 6px 8px;
+  text-align: center;
+}
+.geo-climate-cell .lbl { display: block; font-size: 10px; color: var(--civ-muted); }
+.geo-climate-cell b { display: block; font-size: 13px; color: var(--gold-bright); margin-top: 2px; }
+.geo-anomaly-badge { margin-bottom: 6px; color: #f2c06b; }
 
 /* ==================== 右侧区域档案卡（位于回合轮盘上方） ==================== */
 .region-detail {
@@ -1743,13 +1807,13 @@ body.gfx-smooth #mapTerrainLayer .region-fog {
 body.gfx-smooth .topbar,
 body.gfx-smooth .sidebar,
 body.gfx-smooth .region-detail,
-body.gfx-smooth .events-drawer,
-body.gfx-smooth .bottom-dock,
-body.gfx-smooth .command-bar,
-body.gfx-smooth .minimap-card,
-body.gfx-smooth .leader-ribbon-chip,
+body.gfx-smooth .events-panel-float,
+body.gfx-smooth .bottombar,
+body.gfx-smooth .imperial-bar,
+body.gfx-smooth .mini-map-container,
+body.gfx-smooth .leader-medallion,
 body.gfx-smooth .tech-dialog,
-body.gfx-smooth .era-picker,
+body.gfx-smooth #eraPicker,
 body.gfx-smooth .time-popover,
 body.gfx-smooth .map-tooltip,
 body.gfx-smooth .expansion-dock,
@@ -1758,9 +1822,82 @@ body.gfx-smooth .crisis-banner,
 body.gfx-smooth .timelapse-bar {
   box-shadow: none !important;
 }
-body.gfx-smooth .chaos-fill {
+body.gfx-smooth #chaosFill {
   animation: none !important;
 }
+
+/* 独立柔和通知条 / 编年史筛选 / 互动抉择卡 / 外交谈判按钮 */
+.error.notice-bar {
+  background: rgba(20, 62, 46, 0.94);
+  border-color: rgba(114, 212, 162, 0.55);
+  color: #e6fff0;
+}
+.btn-negotiate {
+  background: rgba(44, 78, 122, 0.92);
+  border: 1px solid rgba(132, 182, 240, 0.55);
+  color: #e9f3ff;
+  border-radius: 5px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.btn-negotiate:hover { filter: brightness(1.12); }
+.event-filter-bar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.18);
+  position: sticky;
+  top: 0;
+  background: rgba(10, 20, 32, 0.96);
+  z-index: 2;
+}
+.event-filter-btn {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 162, 75, 0.28);
+  background: rgba(18, 32, 48, 0.85);
+  color: #c8d3e0;
+  cursor: pointer;
+}
+.event-filter-btn.active {
+  background: linear-gradient(180deg, rgba(168, 128, 44, 0.42), rgba(84, 62, 22, 0.55));
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+.interactive-event-dialog { max-width: 520px; }
+.iev-year-badge {
+  font-size: 12px;
+  color: var(--gold-bright);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 198, 120, 0.45);
+  background: rgba(128, 96, 30, 0.22);
+}
+.iev-desc { margin: 10px 0 14px; font-size: 14px; line-height: 1.6; color: #e8edf2; }
+.iev-options { display: flex; flex-direction: column; gap: 9px; }
+.iev-option-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  border: 1px solid rgba(201, 162, 75, 0.36);
+  background: linear-gradient(180deg, rgba(22, 38, 56, 0.94), rgba(13, 25, 39, 0.94));
+  color: #f3ebd7;
+  text-align: left;
+  cursor: pointer;
+}
+.iev-option-btn:hover {
+  border-color: var(--gold-bright);
+  background: linear-gradient(180deg, rgba(92, 72, 28, 0.42), rgba(32, 38, 48, 0.94));
+}
+.iev-option-btn strong { font-size: 14px; color: var(--gold-bright); }
+.iev-option-btn small { font-size: 12px; color: #c7d4e2; }
+.iev-option-btn .iev-effect { font-size: 11.5px; color: #8fd9aa; }
+.leader-medallion .leader-badge-dot.diplomacy,
+.leader-medallion .stance-dot.diplomacy { background: #5da9ff; box-shadow: 0 0 6px #5da9ff; }
 body.gfx-smooth .event-toast,
 body.gfx-smooth .region-detail,
 body.gfx-smooth .miracle-ring-anim,

@@ -25,13 +25,24 @@ public class WorldClockScheduler {
         this.engine = engine;
     }
 
-    @Scheduled(fixedRate = 1000)
+    private int slowTickCounter = 0;
+
+    @Scheduled(fixedRate = 2000)
     public void tick() {
         try {
             if (clockService.isPaused() || engine.isGameOver()) {
                 return;
             }
-            worldService.advanceQuietly(clockService.currentSpeed());
+            int speed = clockService.currentSpeed();
+            if (speed == 0) {
+                // 0.5x 慢速档：每 4 秒推进 1 年
+                slowTickCounter = (slowTickCounter + 1) % 2;
+                if (slowTickCounter != 0) return;
+                worldService.advanceQuietly(1);
+                return;
+            }
+            slowTickCounter = 0;
+            worldService.advanceQuietly(speed);
         } catch (Exception e) {
             // 捕获所有异常，避免单次瞬时失败终止调度线程
             log.error("世界时钟自动推进失败：{}", e.getMessage(), e);

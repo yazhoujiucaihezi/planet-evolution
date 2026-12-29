@@ -17,7 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * 多供应商 AI 配置管理：
  * <ul>
- *   <li>内置 5 个 OpenAI 兼容预设（DeepSeek / MiniMax / SiliconFlow / OpenAI / Ollama）；</li>
+ *   <li>内置 6 个 OpenAI 兼容预设（Google Gemini / DeepSeek / MiniMax / SiliconFlow / OpenAI / Ollama）；</li>
  *   <li>持久化到本地 gitignored {@code ai-config.local.json}；</li>
  *   <li>无本地文件时回退读取环境变量；</li>
  *   <li>所有对外视图与日志严格脱敏 API Key，空白或脱敏回传绝不覆盖已有密钥。</li>
@@ -31,6 +31,9 @@ public class AiConfigService {
     public static final Path DEFAULT_CONFIG_PATH = Path.of("ai-config.local.json");
 
     public static final List<ProviderPreset> PRESETS = List.of(
+            new ProviderPreset("gemini", "Google Gemini",
+                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "gemini-3.5-flash-lite", "gemini-3.5-flash", true),
             new ProviderPreset("deepseek", "DeepSeek",
                     "https://api.deepseek.com/v1", "deepseek-chat", "deepseek-reasoner", true),
             new ProviderPreset("minimax", "MiniMax",
@@ -138,10 +141,13 @@ public class AiConfigService {
                         ? base.smartModel() : preset.defaultSmartModel());
 
         String apiKey = base.apiKey();
+        boolean switchingProvider = !provider.equals(base.provider());
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             apiKey = "";
         } else if (hasText(request.apiKey()) && !request.apiKey().contains("***")) {
             apiKey = request.apiKey().trim();
+        } else if (switchingProvider) {
+            apiKey = "ollama".equals(provider) ? "ollama" : "";
         }
 
         int timeout = request.timeoutSeconds() == null
@@ -175,7 +181,8 @@ public class AiConfigService {
                 : (provider.equals(base.provider()) ? base.smartModel() : preset.defaultSmartModel());
         String apiKey = (hasText(override.apiKey()) && !override.apiKey().contains("***"))
                 ? override.apiKey().trim()
-                : (Boolean.TRUE.equals(override.clearApiKey()) ? "" : base.apiKey());
+                : (Boolean.TRUE.equals(override.clearApiKey()) ? ""
+                        : (provider.equals(base.provider()) ? base.apiKey() : ("ollama".equals(provider) ? "ollama" : "")));
         int timeout = override.timeoutSeconds() == null
                 ? base.timeoutSeconds()
                 : clampTimeout(override.timeoutSeconds());
@@ -203,12 +210,19 @@ public class AiConfigService {
                 AiRuntimeConfig loaded = objectMapper.readValue(configPath.toFile(), AiRuntimeConfig.class);
                 String provider = normalizeProvider(loaded.provider());
                 ProviderPreset preset = PRESET_BY_ID.get(provider);
+                String loadedKey = loaded.apiKey() == null ? "" : loaded.apiKey().trim();
+                if (!hasText(loadedKey) && preset.requiresKey()) {
+                    String envKey = envKeyFor(provider);
+                    if (hasText(envKey)) {
+                        loadedKey = envKey.trim();
+                    }
+                }
                 return new AiRuntimeConfig(
                         provider,
                         hasText(loaded.baseUrl()) ? trimTrailingSlash(loaded.baseUrl()) : preset.defaultBaseUrl(),
                         hasText(loaded.fastModel()) ? loaded.fastModel().trim() : preset.defaultFastModel(),
                         hasText(loaded.smartModel()) ? loaded.smartModel().trim() : preset.defaultSmartModel(),
-                        loaded.apiKey() == null ? "" : loaded.apiKey().trim(),
+                        loadedKey,
                         loaded.timeoutSeconds() > 0 ? clampTimeout(loaded.timeoutSeconds()) : DEFAULT_TIMEOUT_SECONDS);
             } catch (Exception e) {
                 log.warn("读取本地 AI 配置 {} 失败，将回退环境变量：{}", configPath, e.getMessage());
@@ -220,7 +234,9 @@ public class AiConfigService {
     private AiRuntimeConfig loadFromEnv() {
         String provider = normalizeProvider(env("AI_PROVIDER"));
         if (!hasText(env("AI_PROVIDER"))) {
-            if (hasText(env("DEEPSEEK_API_KEY"))) {
+            if (hasText(env("GEMINI_API_KEY")) || hasText(env("GOOGLE_API_KEY"))) {
+                provider = "gemini";
+            } else if (hasText(env("DEEPSEEK_API_KEY"))) {
                 provider = "deepseek";
             } else if (hasText(env("MINIMAX_API_KEY"))) {
                 provider = "minimax";
@@ -233,7 +249,23 @@ public class AiConfigService {
             }
         }
         ProviderPreset preset = PRESET_BY_ID.get(provider);
-        String apiKey = switch (provider) {
+        String apiKey = envKeyFor(provider);
+        String baseUrl = hasText(env("AI_BASE_URL")) ? trimTrailingSlash(env("AI_BASE_URL")) : preset.defaultBaseUrl();
+        String envModel = env("AI_MODEL");
+        String envFast = env("AI_FAST_MODEL");
+        String envSmart = env("AI_SMART_MODEL");
+        String fastModel = hasText(envFast) ? envFast.trim()
+                : (hasText(envModel) ? envModel.trim() : preset.defaultFastModel());
+        String smartModel = hasText(envSmart) ? envSmart.trim()
+                : (hasText(envModel) ? envModel.trim() : preset.defaultSmartModel());
+        return new AiRuntimeConfig(provider, baseUrl, fastModel, smartModel, apiKey == null ? "" : apiKey.trim(),
+                DEFAULT_TIMEOUT_SECONDS);
+    }
+
+    private String envKeyFor(String provider) {
+        return switch (provider) {
+            case "gemini" -> firstNonBlank(env("GEMINI_API_KEY"),
+                    firstNonBlank(env("GOOGLE_API_KEY"), env("AI_API_KEY")));
             case "deepseek" -> firstNonBlank(env("DEEPSEEK_API_KEY"), env("AI_API_KEY"));
             case "minimax" -> firstNonBlank(env("MINIMAX_API_KEY"), env("AI_API_KEY"));
             case "siliconflow" -> firstNonBlank(env("SILICONFLOW_API_KEY"), env("AI_API_KEY"));
@@ -241,12 +273,6 @@ public class AiConfigService {
             case "ollama" -> firstNonBlank(env("AI_API_KEY"), "ollama");
             default -> "";
         };
-        String baseUrl = hasText(env("AI_BASE_URL")) ? trimTrailingSlash(env("AI_BASE_URL")) : preset.defaultBaseUrl();
-        String envModel = env("AI_MODEL");
-        String fastModel = hasText(envModel) ? envModel.trim() : preset.defaultFastModel();
-        String smartModel = hasText(envModel) ? envModel.trim() : preset.defaultSmartModel();
-        return new AiRuntimeConfig(provider, baseUrl, fastModel, smartModel, apiKey == null ? "" : apiKey.trim(),
-                DEFAULT_TIMEOUT_SECONDS);
     }
 
     private void saveToDisk(AiRuntimeConfig cfg) {

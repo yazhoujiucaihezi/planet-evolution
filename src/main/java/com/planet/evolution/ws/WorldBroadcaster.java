@@ -91,6 +91,17 @@ public class WorldBroadcaster {
         sendToMatching(envelope, viewerCivId -> viewerCivId == targetCivId);
     }
 
+    /** 广播国策抉择互动事件。 */
+    public void broadcastInteractiveEvent(Object interactiveEvent) {
+        if (sessions.isEmpty() || interactiveEvent == null) {
+            return;
+        }
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("type", "interactive_event");
+        envelope.put("event", interactiveEvent);
+        sendToMatching(envelope, null);
+    }
+
     /** 按频道可见性过滤推送聊天消息。 */
     public void broadcastChat(ChatRoomService.ChatMessage message, IntPredicate viewerCivFilter) {
         if (sessions.isEmpty() || message == null) {

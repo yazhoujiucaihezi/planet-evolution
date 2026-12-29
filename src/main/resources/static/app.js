@@ -1,8 +1,16 @@
 // 星球演化 · 前端逻辑（Civ VI 皇家海军蓝鎏金 HUD + 真实数值地形 + 五纪四脉科技树）
 const MAJOR_THRESHOLD = 60;
-const MAX_GAME_YEAR = 1000;
+let maxGameYear = 3000;
+let endlessMode = false;
 const MAX_EVENTS_SHOWN = 200;
-const BATCH_YEARS = 200;
+const BATCH_YEARS = 50;
+let eventFilter = 'mine'; // 'mine' | 'major' | 'all'
+let _silentSeedEvents = true;
+let _timelapseActive = false;
+let _lastToastMs = 0;
+let _lastPeriodicSyncMs = 0;
+let _activeInteractiveEventId = null;
+let _pausedForInteractive = false;
 const AUTO_REFRESH_INTERVAL_MS = 3000;
 const NARRATIVE_POLL_INTERVAL_MS = 1000;
 const NARRATIVE_POLL_TIMES = 5;
@@ -105,6 +113,7 @@ function escapeHtml(value) {
 function showError(message) {
   const box = $('error');
   if (!box) return;
+  box.classList.remove('notice-bar');
   box.textContent = message;
   box.hidden = !message;
 }
@@ -112,11 +121,17 @@ function showError(message) {
 let noticeTimer = null;
 
 function showNotice(message, durationMs = 2200) {
-  showError(message);
+  const box = $('error');
+  if (!box) return;
+  box.classList.add('notice-bar');
+  box.textContent = message;
+  box.hidden = !message;
   if (noticeTimer !== null) clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => {
     noticeTimer = null;
-    showError('');
+    box.classList.remove('notice-bar');
+    box.textContent = '';
+    box.hidden = true;
   }, durationMs);
 }
 
@@ -685,6 +700,27 @@ function renderWorld(state) {
   $('era').textContent = world.era || '-';
   $('population').textContent = num(world.population);
   $('techTotal').textContent = num(world.techTotal);
+  const climateBtn = $('climateHudStat');
+  const climateTxt = $('globalClimateText');
+  if (climateBtn && climateTxt) {
+    const tempVal = typeof world.temperature === 'number' ? world.temperature : 15.0;
+    const phase = String(world.climatePhase || 'STABLE').toUpperCase();
+    const phaseLabel = world.climatePhaseLabel || '气候温和';
+    const shortLabel = phaseLabel.replace('气候', '').replace('全球', '');
+    climateTxt.textContent = `${tempVal.toFixed(1)}°C ${shortLabel}`;
+    climateBtn.classList.remove('climate-ice', 'climate-cool', 'climate-stable', 'climate-warm', 'climate-hot');
+    const cls = phase === 'ICE_AGE' ? 'climate-ice'
+      : (phase === 'COOLING' ? 'climate-cool'
+      : (phase === 'WARMING' ? 'climate-warm'
+      : (phase === 'EXTREME_HEAT' ? 'climate-hot' : 'climate-stable')));
+    climateBtn.classList.add(cls);
+    const co2 = Math.round(typeof world.carbonLevel === 'number' ? world.carbonLevel : 280);
+    const hab = (typeof world.habitability === 'number' ? world.habitability : 1.0).toFixed(2);
+    const anom = world.activeClimateAnomaly
+      ? ` · 异象：${world.activeClimateAnomaly}${world.anomalyYearsLeft ? `（余${world.anomalyYearsLeft}年）` : ''}`
+      : '';
+    climateBtn.title = `全球气候：${tempVal.toFixed(1)}°C · ${phaseLabel} · CO₂ ${co2}ppm · 宜居 ${hab}${anom}（点击管理）`;
+  }
   renderPillars(state.pillars);
 
   const player = state.player;
@@ -700,10 +736,21 @@ function renderWorld(state) {
   }
   if (typeof state.speed === 'number') updateActiveSpeedPill(state.speed);
 
-  const left = Math.max(0, MAX_GAME_YEAR - world.year);
+  if (typeof state.maxYear === 'number' && state.maxYear > 0) maxGameYear = state.maxYear;
+  endlessMode = Boolean(state.endlessMode);
+  const left = Math.max(0, maxGameYear - world.year);
   const leftBox = $('yearsLeft');
-  leftBox.textContent = num(left);
-  leftBox.style.color = left <= 100 ? '#ff6b6b' : '';
+  if (leftBox) {
+    leftBox.textContent = endlessMode ? '∞' : num(left);
+    leftBox.style.color = (!endlessMode && left <= 100) ? '#ff6b6b' : '';
+  }
+  const credBox = $('myCredibility');
+  if (credBox) {
+    const cred = player && player.indicators && typeof player.indicators.credibility === 'number'
+      ? player.indicators.credibility : null;
+    credBox.textContent = cred === null ? '-' : `${cred}/100`;
+    credBox.style.color = cred === null ? '' : (cred >= 75 ? '#73d18d' : (cred >= 45 ? '#e8be6b' : '#ff6b6b'));
+  }
 
   if (playerName) {
     const playerInfo = $('playerInfo');
@@ -728,7 +775,10 @@ function diplomaticStanceOf(civId) {
     if (Array.isArray(dip.warCivIds) && dip.warCivIds.includes(civId)) return 'war';
     if (Array.isArray(dip.allies) && dip.allies.includes(civId)) return 'allied';
     if (Array.isArray(dip.allyCivIds) && dip.allyCivIds.includes(civId)) return 'allied';
-    if (dip.pending && (dip.civId === civId || dip.fromCivId === civId)) return 'war';
+    if (dip.pending && (dip.civId === civId || dip.fromCivId === civId)) {
+      const act = String(dip.action || '').toUpperCase();
+      return (act === 'WAR' || act === 'ULTIMATUM' || act === 'THREATEN') ? 'war' : 'diplomacy';
+    }
   }
   return 'neutral';
 }
@@ -767,7 +817,8 @@ function renderLeaderRibbon(state) {
     btn.textContent = name.replace(/^文明[-·\s]*/, '').charAt(0) || name.charAt(0) || '文';
 
     const stance = diplomaticStanceOf(civ.id);
-    const stanceLabel = stance === 'self' ? '己方' : stance === 'allied' ? '盟友' : stance === 'war' ? '交战/待议' : '中立';
+    const stanceLabel = stance === 'self' ? '己方' : stance === 'allied' ? '盟友'
+      : stance === 'diplomacy' ? '使节来访' : stance === 'war' ? '敌对/通牒' : '中立';
     btn.title = `${name}（${stanceLabel}）\n人口：${num(civ.population)} · 科技：${num(civ.techLevel)} · 领土：${terrByCiv.get(civ.id) || 0}`;
 
     const dot = document.createElement('span');
@@ -814,6 +865,40 @@ const DIP_ACTION_LABELS = {
   war: '宣战',
 };
 
+async function showDiplomacyFeedback(res, targetCivId, targetName, label) {
+  if (!res) return;
+  if (res.status === 'CONDITIONAL' && res.counterOffer) {
+    const offer = res.counterOffer;
+    const reasonText = Array.isArray(res.reasons) && res.reasons.length > 0
+      ? `\n评估依据：${res.reasons.join('；')}` : '';
+    const choice = await openChoiceModal(
+      `${targetName} 提出附加条件（意愿 ${res.score || 0}/100）`,
+      `${offer.summary}${reasonText}`,
+      [
+        { value: 'accept', label: '接受条件并签约', sub: `立即扣除 ${offer.costPoints} 资源点达成${label}` },
+        { value: 'negotiate', label: '上谈判桌讨价还价', sub: '进入多轮自由谈判桌细谈条款' },
+      ]
+    );
+    if (choice === 'accept') {
+      const acc = await post('/api/diplomacy/counter/accept', { sessionId, offerId: offer.offerId });
+      if (acc && acc.ok) {
+        showNotice(acc.message || '已接受条件并缔约', 4000);
+        closeLeaderDipPopover();
+        await refresh();
+      } else {
+        showError((acc && acc.message) || '履行条件失败');
+      }
+    } else if (choice === 'negotiate' && window.PlanetOpenIntrigue) {
+      closeLeaderDipPopover();
+      window.PlanetOpenIntrigue('neg', targetCivId);
+    }
+    return;
+  }
+  const reasons = Array.isArray(res.reasons) && res.reasons.length > 0
+    ? `\n依据：${res.reasons.join('；')}` : '';
+  showError((res.message || `${label}遭拒`) + reasons);
+}
+
 async function proposeDiplomacy(targetCivId, targetName, action) {
   if (!targetCivId || !action) return;
   if (!sessionId) await ensureLoggedIn();
@@ -821,7 +906,7 @@ async function proposeDiplomacy(targetCivId, targetName, action) {
   if (action === 'war') {
     const ok = await openConfirmModal(
       `确认宣战：${targetName}`,
-      `确认向【${targetName}】正式宣战？若当前处于同盟状态，同盟将被立即撕毁！`,
+      `确认向【${targetName}】正式宣战？若当前处于同盟或互不侵犯状态，将立即撕毁并承受违约惩罚！`,
       '立即宣战',
       '取消'
     );
@@ -834,7 +919,7 @@ async function proposeDiplomacy(targetCivId, targetName, action) {
       closeLeaderDipPopover();
       await refresh();
     } else {
-      showError((res && res.message) || `${label}失败`);
+      await showDiplomacyFeedback(res, targetCivId, targetName, label);
     }
   } catch (err) {
     showError(`${label}请求失败：${err.message}`);
@@ -923,6 +1008,11 @@ function renderGameOver(state) {
     : '-';
   $('overPop').textContent = player ? num(player.population) : '-';
   $('overTech').textContent = player ? num(player.techLevel) : '-';
+  const endlessBtn = $('continueEndless');
+  if (endlessBtn) {
+    const reason = String(state.gameOverReason || '');
+    endlessBtn.hidden = reason.includes('灭亡') || Boolean(state.endlessMode);
+  }
   overlay.hidden = false;
   setPlayDisabled(true);
 }
@@ -1386,19 +1476,34 @@ async function onTechNodeClick(node, state, names, points) {
 
 // ==================== 历史事件（帝国编年史） ====================
 
+function isPlayerRelevantEvent(event, myCivName) {
+  if (!event) return false;
+  const desc = String(event.description || '');
+  if (myCivName && desc.includes(myCivName)) return true;
+  if (desc.includes('【你】') || desc.includes('玩家') || desc.includes('终局') || desc.includes('终局天灾')
+      || desc.includes('核打击') || desc.includes('核冬') || desc.includes('世界议会')
+      || desc.includes('国策抉择') || desc.includes('史诗胜利') || desc.includes('迈入')) {
+    return true;
+  }
+  return event.type === 'PLAYER_COMMAND' || event.type === 'AI_NARRATIVE';
+}
+
 function renderEvents(events) {
   const list = $('events');
   list.textContent = '';
-  const items = (Array.isArray(events) ? events : [])
-    .filter(Boolean)
-    .filter((e) => e.rarity >= MAJOR_THRESHOLD || e.type === 'AI_NARRATIVE');
-  const majorCount = items.filter((e) => e.rarity >= MAJOR_THRESHOLD).length;
-  $('eventCount').textContent = `${items.length}/${majorCount}`;
+  const allValid = (Array.isArray(events) ? events : []).filter(Boolean);
+  const myCiv = lastWorldState && lastWorldState.player ? lastWorldState.player.name : '';
+  const items = allValid.filter((e) => {
+    if (eventFilter === 'all') return true;
+    if (eventFilter === 'major') return e.rarity >= MAJOR_THRESHOLD || e.type === 'AI_NARRATIVE';
+    return isPlayerRelevantEvent(e, myCiv);
+  });
+  $('eventCount').textContent = `${items.length}/${allValid.length}`;
 
   if (items.length === 0) {
     const li = document.createElement('li');
     li.className = 'event';
-    li.innerHTML = '<span class="empty">暂无历史事件</span>';
+    li.innerHTML = `<span class="empty">${eventFilter === 'mine' ? '暂无与你相关的事件（可切换「全部」查看世界动态）' : '暂无历史事件'}</span>`;
     list.appendChild(li);
     return;
   }
@@ -1445,6 +1550,7 @@ const REGION_COUNTRIES = {
   25: ['au'],
   26: ['nz'],
   27: ['pg', 'fj', 'sb', 'vu', 'ws', 'to', 'nc', 'pf'],
+  28: ['aq'],
   29: ['gl'],
   30: ['cv', 'st'],
 };
@@ -1504,6 +1610,16 @@ const TERRAIN_FALLBACK_COLORS = {
   desert: '#d2ad68',
   tundra: '#9eb0b8',
 };
+const DEFAULT_CLIMATES = [
+  { id: 'tropical', label: '热带湿润', baseTemp: 27.0, baseRainfall: 85, foodMod: 0.10, prodMod: -0.05, sciMod: 0.05, baseMoveAttrition: 0.03, habitabilityMod: 0.98, colorHex: '#16a085', description: '高温多雨，生物繁茂，但湿热行军易损兵' },
+  { id: 'arid', label: '干旱荒漠', baseTemp: 25.0, baseRainfall: 18, foodMod: -0.18, prodMod: 0.05, sciMod: 0.00, baseMoveAttrition: 0.05, habitabilityMod: 0.80, colorHex: '#d4943a', description: '酷热少雨，农耕艰难，远征补给损耗高' },
+  { id: 'subtropical', label: '亚热带季风', baseTemp: 19.5, baseRainfall: 68, foodMod: 0.15, prodMod: 0.05, sciMod: 0.05, baseMoveAttrition: 0.00, habitabilityMod: 1.12, colorHex: '#5cb85c', description: '雨热同期，沃土丰产，文明摇篮' },
+  { id: 'temperate', label: '温带海洋/大陆', baseTemp: 13.5, baseRainfall: 62, foodMod: 0.12, prodMod: 0.10, sciMod: 0.08, baseMoveAttrition: 0.00, habitabilityMod: 1.15, colorHex: '#3a9d6a', description: '四季分明，宜居均衡，农工科全面发展' },
+  { id: 'alpine', label: '高原寒旱', baseTemp: 6.5, baseRainfall: 38, foodMod: -0.12, prodMod: 0.08, sciMod: 0.05, baseMoveAttrition: 0.04, habitabilityMod: 0.85, colorHex: '#6b8299', description: '高寒稀薄，易守难攻，行军受寒潮制约' },
+  { id: 'polar', label: '极地寒带', baseTemp: -6.0, baseRainfall: 28, foodMod: -0.22, prodMod: -0.08, sciMod: 0.06, baseMoveAttrition: 0.07, habitabilityMod: 0.72, colorHex: '#5dade2', description: '冰封严寒，极地放大效应显著，行军冻伤高' },
+];
+let climateDefs = DEFAULT_CLIMATES.slice();
+let climateById = new Map(climateDefs.map((c) => [c.id, c]));
 const RESOURCE_BONUS_NOTES = {
   '黑土': '粮 +1',
   '香料': '粮 +1',
@@ -1528,7 +1644,7 @@ const TERRAIN_LABELS = {
 
 let terrainDefs = DEFAULT_TERRAINS.slice();
 let terrainById = new Map(terrainDefs.map((t) => [t.id, t]));
-let currentLens = 'terrain'; // 'terrain' | 'political' | 'defense'
+let currentLens = 'terrain'; // 'terrain' | 'political' | 'defense' | 'climate'
 let showYieldOverlay = true;
 let mapDecorBuilt = false;
 
@@ -1576,9 +1692,69 @@ async function loadTerrains() {
   renderTerrainLegend();
 }
 
+async function loadClimates() {
+  try {
+    const data = await api('/api/world/climates', { cache: 'no-store' });
+    if (Array.isArray(data) && data.length > 0) {
+      climateDefs = data;
+      climateById = new Map(data.map((c) => [String(c.id).toLowerCase(), c]));
+    }
+  } catch (e) {
+    // 沿用本地兜底表
+  }
+  if (currentLens === 'climate') renderTerrainLegend();
+}
+
+function climateRegionColor(region) {
+  const code = String((region && region.climate) || 'temperate').toLowerCase();
+  const temp = typeof (region && region.localTemp) === 'number'
+    ? region.localTemp
+    : ((climateById.get(code) || {}).baseTemp ?? 15.0);
+  if (temp <= -3) return '#2f6fa3';
+  if (temp <= 4) return '#5dade2';
+  if (temp <= 10) return '#6b8299';
+  if (code === 'arid') return temp >= 30 ? '#d9534f' : '#d9923b';
+  if (code === 'tropical') return temp >= 30 ? '#e06643' : '#16a085';
+  if (temp <= 17) return '#3a9d6a';
+  if (temp <= 23) return '#6ab04c';
+  if (temp <= 28) return '#d4a34a';
+  return '#d9534f';
+}
+
 function renderTerrainLegend() {
   const body = $('terrainLegendBody');
+  const titleEl = $('terrainLegendTitle');
+  const scale = $('defenseScaleNote');
+  const cScale = $('climateScaleNote');
   if (!body) return;
+
+  if (currentLens === 'climate') {
+    if (titleEl) titleEl.textContent = '六大气候带数值图例';
+    body.innerHTML = climateDefs.map((c) => {
+      const foodPct = Math.round((Number(c.foodMod) || 0) * 100);
+      const attrPct = Math.round((Number(c.baseMoveAttrition) || 0) * 100);
+      const foodTxt = `${foodPct >= 0 ? '+' : ''}${foodPct}%`;
+      const sw = escapeHtml(c.colorHex || '#3a9d6a');
+      return (
+        `<div class="legend-row">` +
+          `<span class="legend-swatch climate-swatch" style="background:${sw}" aria-hidden="true"></span>` +
+          `<span class="legend-name">${escapeHtml(c.label || c.id)}</span>` +
+          `<div class="legend-stats">` +
+            `<span>均温 ${escapeHtml(Number(c.baseTemp || 15).toFixed(1))}°C</span>` +
+            `<span>降水 ${escapeHtml(c.baseRainfall ?? 55)}%</span>` +
+            `<span class="y-food">粮 ${foodTxt}</span>` +
+            `<span class="y-def">损耗 ${attrPct}%</span>` +
+          `</div>` +
+          (c.description ? `<div class="legend-desc">${escapeHtml(c.description)}</div>` : '') +
+        `</div>`
+      );
+    }).join('');
+    if (scale) scale.hidden = true;
+    if (cScale) cScale.hidden = false;
+    return;
+  }
+
+  if (titleEl) titleEl.textContent = '六大地形数值图例';
   body.innerHTML = terrainDefs.map((t) => {
     const id = safeTerrainKey(t.id);
     const label = escapeHtml(t.label || TERRAIN_LABELS[id] || id);
@@ -1604,8 +1780,8 @@ function renderTerrainLegend() {
     );
   }).join('');
 
-  const scale = $('defenseScaleNote');
   if (scale) scale.hidden = currentLens !== 'defense';
+  if (cScale) cScale.hidden = true;
 }
 
 function defenseHeatColor(rt) {
@@ -1681,6 +1857,10 @@ function loadMapSvg() {
       }
       mapSvgSource = source;
       baseView = parseViewBox(source.getAttribute('viewBox'));
+      if (!source.querySelector('#aq')) {
+        // 原图底边贴着南美火地岛(y≈692.5)，向下扩展 28 像素留出南大洋与南极洲空间
+        baseView = { x: baseView.x, y: baseView.y, w: baseView.w, h: baseView.h + 28 };
+      }
       mainView = { scale: INITIAL_SCALE, cx: baseView.x + baseView.w / 2, cy: baseView.y + baseView.h / 2 };
       mapDecorBuilt = false;
       return true;
@@ -1816,6 +1996,7 @@ function miniRegionFill(region) {
   if (region && region.explored === false) return FOG_COLOR;
   const rt = resolveRegionTerrain(region);
   const ownerId = region ? region.ownerCivId : 0;
+  if (currentLens === 'climate') return climateRegionColor(region);
   if (currentLens === 'defense') return defenseHeatColor(rt);
   if (currentLens === 'political' && ownerId) return colorForCiv(ownerId);
   if (ownerId && currentLens === 'terrain') return colorForCiv(ownerId);
@@ -1836,7 +2017,10 @@ function regionHoverText(region, regionId) {
   const regionName = region && region.name ? region.name : `区域 ${regionId}`;
   const rt = resolveRegionTerrain(region);
   const ownerName = region && region.ownerCivName ? region.ownerCivName : '无主';
-  return `${regionName} · ${rt.label}（粮${rt.foodYield} 产${rt.productionYield} 科${rt.scienceYield} 防+${rt.defenseBonus}%）· ${ownerName}`;
+  const climatePart = region && region.climateLabel
+    ? ` · ${region.climateLabel}${typeof region.localTemp === 'number' ? ' ' + region.localTemp.toFixed(1) + '°C' : ''}`
+    : '';
+  return `${regionName} · ${rt.label}${climatePart}（粮${rt.foodYield} 产${rt.productionYield} 科${rt.scienceYield} 防+${rt.defenseBonus}%）· ${ownerName}`;
 }
 
 function collectPathStrings(element) {
@@ -1859,9 +2043,40 @@ function computeMapSignature(regions) {
       const r = regions[i];
       if (!r) continue;
       sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}`;
+      if (currentLens === 'climate') {
+        sig += `:${r.climate || ''}:${Math.round(Number(r.localTemp) || 0)}`;
+      }
     }
   }
   return sig;
+}
+
+function buildAntarcticaPath(view) {
+  const x0 = view.x + view.w * 0.13;
+  const w = view.w * 0.77;
+  const yTop = view.y + view.h - 22;
+  const yBot = view.y + view.h - 2;
+  const pts = [
+    [0.00, 10], [0.04, 4], [0.09, 6], [0.13, 0], [0.18, 5],
+    [0.24, 3], [0.31, 8], [0.38, 2], [0.46, 5], [0.54, 1],
+    [0.62, 6], [0.70, 2], [0.78, 7], [0.85, 3], [0.92, 6],
+    [0.97, 2], [1.00, 9]
+  ];
+  let d = `M ${(x0 + pts[0][0] * w).toFixed(1)} ${(yTop + pts[0][1]).toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    d += ` L ${(x0 + pts[i][0] * w).toFixed(1)} ${(yTop + pts[i][1]).toFixed(1)}`;
+  }
+  d += ` L ${(x0 + w).toFixed(1)} ${yBot.toFixed(1)} L ${x0.toFixed(1)} ${yBot.toFixed(1)} Z`;
+  return d;
+}
+
+function createAntarcticaElement(view) {
+  const aq = document.createElementNS(SVG_NS, 'path');
+  aq.setAttribute('id', 'aq');
+  aq.setAttribute('d', buildAntarcticaPath(view));
+  aq.setAttribute('stroke', '#1c2b3c');
+  aq.setAttribute('stroke-width', '0.8');
+  return aq;
 }
 
 function renderMainMap(regions, force = false) {
@@ -1874,6 +2089,9 @@ function renderMainMap(regions, force = false) {
 
   if (!_mainMapDomInitialized) {
     terrainLayer.innerHTML = mapSvgSource.innerHTML;
+    if (!terrainLayer.querySelector('#aq')) {
+      terrainLayer.appendChild(createAntarcticaElement(baseView));
+    }
     _mainMapRegionEls = [];
     for (const element of terrainLayer.querySelectorAll('[id]')) {
       const regionId = COUNTRY_REGION.get(element.id);
@@ -1895,8 +2113,10 @@ function renderMainMap(regions, force = false) {
     _regionCentersReady = false;
   }
 
+  if (_timelapseActive) return;
   const sig = computeMapSignature(regions);
   if (!force && sig === _lastMainMapSig) {
+    redrawMapOverlays(regions);
     return;
   }
   _lastMainMapSig = sig;
@@ -1935,7 +2155,10 @@ function renderMainMap(regions, force = false) {
 
     let tintFill = null;
     let tintOpacity = 0;
-    if (currentLens === 'defense') {
+    if (currentLens === 'climate') {
+      tintFill = climateRegionColor(region);
+      tintOpacity = 0.62;
+    } else if (currentLens === 'defense') {
       tintFill = defenseHeatColor(rt);
       tintOpacity = 0.60;
     } else if (currentLens === 'political') {
@@ -2028,6 +2251,7 @@ function renderMainMap(regions, force = false) {
 const _mapOverlayCallbacks = [];
 const _regionDetailHooks = [];
 const _worldResetHooks = [];
+const _periodicSyncHooks = [];
 function registerMapOverlay(fn) {
   if (typeof fn === 'function') _mapOverlayCallbacks.push(fn);
 }
@@ -2037,7 +2261,23 @@ function registerRegionDetailHook(fn) {
 function registerWorldResetHook(fn) {
   if (typeof fn === 'function') _worldResetHooks.push(fn);
 }
+function registerPeriodicSyncHook(fn) {
+  if (typeof fn === 'function') _periodicSyncHooks.push(fn);
+}
+function redrawMapOverlays(regions) {
+  const target = Array.isArray(regions) ? regions : lastRegions;
+  for (const fn of _mapOverlayCallbacks) {
+    try { fn(target); } catch (e) { /* ignore overlay errors */ }
+  }
+}
 function notifyWorldReset() {
+  _seenEventIds.clear();
+  _wsEventsCache = [];
+  _prevEra = null;
+  _silentSeedEvents = true;
+  _activeInteractiveEventId = null;
+  closeInteractiveEventModal(false);
+  invalidateMapCache();
   for (const fn of _worldResetHooks) {
     try { fn(); } catch (e) { /* ignore hook errors */ }
   }
@@ -2185,8 +2425,7 @@ function setMapLens(lens) {
   document.querySelectorAll('[data-lens]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lens === lens);
   });
-  const scale = $('defenseScaleNote');
-  if (scale) scale.hidden = lens !== 'defense';
+  renderTerrainLegend();
   if (lastRegions.length > 0 && mapSvgSource) {
     renderMiniMap(lastRegions, true);
     renderMainMap(lastRegions, true);
@@ -2204,7 +2443,10 @@ function toggleYieldOverlay() {
 
 function hasForeignNeighbor(region, byId) {
   const myOwner = region.ownerCivId || 0;
-  for (const nid of REGION_NEIGHBORS[region.id] || []) {
+  const nbrs = (Array.isArray(region.neighbors) && region.neighbors.length > 0)
+    ? region.neighbors
+    : (REGION_NEIGHBORS[region.id] || []);
+  for (const nid of nbrs) {
     const n = byId.get(nid);
     if (!n) continue;
     const nOwner = n.explored === false ? -1 : (n.ownerCivId || 0);
@@ -2222,6 +2464,9 @@ function renderMiniMap(regions, force = false) {
     miniMap.removeAttribute('width');
     miniMap.removeAttribute('height');
     miniMap.innerHTML = mapSvgSource.innerHTML;
+    if (!miniMap.querySelector('#aq')) {
+      miniMap.appendChild(createAntarcticaElement(baseView));
+    }
     _miniMapRegionEls = [];
     for (const element of miniMap.querySelectorAll('[id]')) {
       const regionId = COUNTRY_REGION.get(element.id);
@@ -2442,6 +2687,7 @@ function initMapEvents() {
   $('lensTerrain').addEventListener('click', () => setMapLens('terrain'));
   $('lensPolitical').addEventListener('click', () => setMapLens('political'));
   $('lensDefense').addEventListener('click', () => setMapLens('defense'));
+  $('lensClimate')?.addEventListener('click', () => setMapLens('climate'));
   $('toggleYields').addEventListener('click', toggleYieldOverlay);
   $('toggleTerrainLegend').addEventListener('click', () => {
     const legend = $('terrainLegend');
@@ -2476,7 +2722,9 @@ const PAN_KEY_MAP = {
 
 function isAnyModalOpen() {
   if (document.querySelector('.tech-overlay:not([hidden])')) return true;
-  const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay'];
+  const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay',
+    'interactiveEventModal', 'arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal',
+    'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal'];
   for (const id of modalIds) {
     const el = $(id);
     if (el && !el.hidden) return true;
@@ -2660,6 +2908,26 @@ function showRegionDetail(detail) {
     const bonusNote = rt.strategicResource ? (RESOURCE_BONUS_NOTES[rt.strategicResource] || '资源加成') : '';
     const moveStr = Number(rt.moveCost || 1).toFixed(1);
     const habStr = Number(rt.habitability || 1).toFixed(2);
+    const climateLabel = merged.climateLabel || '';
+    const localTemp = typeof merged.localTemp === 'number' ? merged.localTemp.toFixed(1) : null;
+    const rainfall = typeof merged.rainfall === 'number' ? merged.rainfall : null;
+    const cFoodPct = typeof merged.climateFoodMult === 'number'
+      ? Math.round((merged.climateFoodMult - 1) * 100) : null;
+    const cAttrPct = typeof merged.climateAttrition === 'number'
+      ? Math.round(merged.climateAttrition * 100) : null;
+    const cColor = merged.climateColor || '#5dade2';
+    const climateBox = climateLabel
+      ? `<div class="td-climate-box" style="border-left-color:${escapeHtml(cColor)}">` +
+          `<div class="td-climate-head"><span>气候带：<b>${escapeHtml(climateLabel)}</b></span>` +
+          (localTemp !== null ? `<span class="td-climate-temp">${escapeHtml(localTemp)}°C</span>` : '') +
+          `</div>` +
+          `<div class="td-climate-metrics">` +
+            (rainfall !== null ? `<span>降水 ${escapeHtml(rainfall)}%</span>` : '') +
+            (cFoodPct !== null ? `<span>粮产 ${cFoodPct >= 0 ? '+' : ''}${cFoodPct}%</span>` : '') +
+            (cAttrPct !== null ? `<span>行军损耗 ${cAttrPct}%</span>` : '') +
+          `</div>` +
+        `</div>`
+      : '';
     tCard.innerHTML =
       `<div class="td-head">` +
         `<svg class="td-swatch" viewBox="0 0 28 22" aria-hidden="true">` +
@@ -2680,6 +2948,7 @@ function showRegionDetail(detail) {
         `<span>行军 <b>${escapeHtml(moveStr)}</b></span>` +
         `<span>宜居 <b>${escapeHtml(habStr)}</b></span>` +
       `</div>` +
+      climateBox +
       (rt.elevation !== null
         ? `<div class="td-bar-row"><span>海拔</span><div class="td-bar-track"><div class="td-bar-fill elev" style="width:${elevVal}%"></div></div><span>${escapeHtml(rt.elevation)}</span></div>`
         : '') +
@@ -2865,10 +3134,12 @@ function updateActiveSpeedPill(speed) {
 }
 
 async function applySpeed(rawSpeed) {
-  const speed = Math.min(100, Math.max(1, Math.round(Number(rawSpeed) || 1)));
+  const numSpeed = Number(rawSpeed);
+  const speed = Number.isNaN(numSpeed) ? 1 : Math.min(100, Math.max(0, Math.round(numSpeed)));
   const speedInput = $('speed');
   if (speedInput) speedInput.value = speed;
   updateActiveSpeedPill(speed);
+  const label = speed === 0 ? '0.5x' : `${speed}x`;
 
   if (onlineCount > 1) {
     if (!sessionId) await ensureLoggedIn();
@@ -2878,14 +3149,14 @@ async function applySpeed(rawSpeed) {
       body: JSON.stringify({ type: 'speed', targetEraIndex: speed }),
     });
     if (result && result.ok) {
-      showNotice(result.message || `已发起调速投票（${speed}x）`, 3000);
+      showNotice(result.message || `已发起调速投票（${label}）`, 3000);
       syncWorld();
     } else if (!handleIfSessionExpired(result)) {
       showError((result && result.message) || '发起调速投票失败');
     }
   } else {
     await post('/api/world/speed', { speed });
-    showNotice(`演化速度已设为 ${speed}x`, 1500);
+    showNotice(`演化速度已设为 ${label}`, 1500);
   }
 }
 
@@ -2910,17 +3181,85 @@ function toggleTimePopover() {
 
 let _pausedForInput = false;
 
-/** 单人模式下输入指令自动暂停；多人模式下禁止锁死共享世界。 */
+/** 单人模式下输入指令自动暂停；绝不解除玩家原本手动设置的暂停状态。 */
 async function setInputPause(paused) {
   if (paused) {
     if (onlineCount > 1 || _pausedForInput) return;
+    if (!lastWorldState || lastWorldState.paused) return;
     _pausedForInput = true;
     try { await post('/api/world/pause'); } catch (e) { _pausedForInput = false; }
   } else {
     if (!_pausedForInput) return;
     _pausedForInput = false;
-    try { await post('/api/world/resume'); } catch (e) { _pausedForInput = true; }
+    if (_pausedForInteractive) return;
+    try { await post('/api/world/resume'); } catch (e) { _pausedForInput = false; }
   }
+}
+
+// ==================== 互动国策抉择卡弹窗 ====================
+
+function closeInteractiveEventModal(shouldResume = true) {
+  const modal = $('interactiveEventModal');
+  if (modal) modal.hidden = true;
+  if (shouldResume && _pausedForInteractive) {
+    _pausedForInteractive = false;
+    if (onlineCount <= 1 && !_pausedForInput) {
+      post('/api/world/resume').catch(() => {});
+    }
+  }
+}
+
+function showInteractiveEvent(ev) {
+  if (!ev || !ev.id) return;
+  if (_activeInteractiveEventId === ev.id) return;
+  const modal = $('interactiveEventModal');
+  if (!modal) return;
+  _activeInteractiveEventId = ev.id;
+  $('ievTitle').textContent = ev.title || '国策抉择';
+  $('ievYear').textContent = `Y${ev.year ?? lastWorldYear}`;
+  $('ievDesc').textContent = ev.description || '';
+  const box = $('ievOptions');
+  box.textContent = '';
+  for (const opt of ev.options || []) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'iev-option-btn';
+    btn.innerHTML =
+      `<strong>${escapeHtml(opt.label)}</strong>` +
+      `<small>${escapeHtml(opt.preview || '')}</small>` +
+      `<span class="iev-effect">${escapeHtml(opt.effectSummary || '')}</span>`;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await post('/api/interactive-events/choose', {
+          sessionId,
+          eventId: ev.id,
+          optionKey: opt.key,
+        });
+        if (res && res.ok) showNotice(res.message || '国策已执行', 3500);
+        else showError((res && res.message) || '执行国策失败');
+      } catch (err) {
+        showError('国策抉择失败：' + err.message);
+      } finally {
+        _activeInteractiveEventId = null;
+        closeInteractiveEventModal(true);
+        refresh().catch(() => {});
+      }
+    });
+    box.appendChild(btn);
+  }
+  if (onlineCount <= 1 && !_pausedForInteractive && lastWorldState && !lastWorldState.paused) {
+    _pausedForInteractive = true;
+    post('/api/world/pause').catch(() => { _pausedForInteractive = false; });
+  }
+  modal.hidden = false;
+}
+
+async function checkPendingInteractiveEvent() {
+  try {
+    const data = await api('/api/interactive-events/pending', { cache: 'no-store' });
+    if (data && data.pending && data.event) showInteractiveEvent(data.event);
+  } catch (e) { /* ignore */ }
 }
 
 // ==================== 事件绑定 ====================
@@ -3017,6 +3356,22 @@ function bind() {
     $('gameOverOverlay').hidden = true;
     openEraPicker();
   });
+  $('continueEndless')?.addEventListener('click', () => run(async () => {
+    const res = await post('/api/world/endless');
+    if (res && res.ok) {
+      $('gameOverOverlay').hidden = true;
+      showNotice(res.message || '已开启无尽纪元！', 3500);
+    } else {
+      showError((res && res.message) || '无法开启无尽模式');
+    }
+  }));
+  document.querySelectorAll('.event-filter-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      eventFilter = btn.dataset.filter || 'mine';
+      document.querySelectorAll('.event-filter-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderEvents(_wsEventsCache);
+    });
+  });
 
   $('openTechTree').addEventListener('click', () => run(openTechTree));
   $('closeTechTree').addEventListener('click', closeTechTree);
@@ -3028,14 +3383,20 @@ function bind() {
     if (event.target === $('appModal')) closeAppModal(null);
   });
 
+  // 统一单层 Escape 关闭栈（按 z-index 从顶到底一次只关一层）
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (!$('appModal').hidden) closeAppModal(null);
-    else if (!$('saveSlotsModal').hidden) closeSaveSlotsModal();
-    else if (!$('aiSettingsModal').hidden) closeAiSettingsModal();
-    else if (!$('techPanel').hidden) closeTechTree();
-    else if (!$('eraPicker').hidden) closeEraPicker();
-    else if (!$('timePopover').hidden) $('timePopover').hidden = true;
+    if ($('appModal') && !$('appModal').hidden) { closeAppModal(null); return; }
+    for (const id of ['saveSlotsModal', 'aiSettingsModal', 'techPanel', 'eraPicker',
+      'arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal',
+      'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
+      const el = $(id);
+      if (el && !el.hidden) { el.hidden = true; return; }
+    }
+    if ($('timePopover') && !$('timePopover').hidden) { $('timePopover').hidden = true; return; }
+    if ($('timelapseBar') && !$('timelapseBar').hidden && window.PlanetCloseTimelapse) {
+      window.PlanetCloseTimelapse();
+    }
   });
 
   document.addEventListener('click', (event) => {
@@ -3062,6 +3423,10 @@ function bind() {
           _pendingCombatEvents = result.combatEvents;
         }
         if (result.chaosChange) showChaosToast(result.chaosChange);
+        if (result.diplomacyResult && result.diplomacyResult.status === 'CONDITIONAL' && result.diplomacyResult.counterOffer) {
+          const co = result.diplomacyResult.counterOffer;
+          await showDiplomacyFeedback(result.diplomacyResult, co.targetCivId, co.targetName, DIP_ACTION_LABELS[co.action] || co.action);
+        }
       } else if (!handleIfSessionExpired(result)) {
         $('commandResult').textContent = '指令失败：' + ((result && result.error) || '未知错误');
       }
@@ -3081,6 +3446,11 @@ function bind() {
 
   $('diplomacyAgree').addEventListener('click', () => respondDiplomacy(true));
   $('diplomacyReject').addEventListener('click', () => respondDiplomacy(false));
+  $('diplomacyNegotiate')?.addEventListener('click', () => {
+    if (lastDiplomacy && lastDiplomacy.civId && window.PlanetOpenIntrigue) {
+      window.PlanetOpenIntrigue('neg', lastDiplomacy.civId);
+    }
+  });
 
   // 领袖外交快捷浮层按钮
   $('closeLeaderDip').addEventListener('click', closeLeaderDipPopover);
@@ -3432,11 +3802,11 @@ function connectWorldWebSocket() {
       if (typeof msg.year === 'number') {
         lastWorldYear = msg.year;
         $('year').textContent = num(msg.year);
-        const left = Math.max(0, MAX_GAME_YEAR - msg.year);
+        const left = Math.max(0, maxGameYear - msg.year);
         const leftBox = $('yearsLeft');
         if (leftBox) {
-          leftBox.textContent = num(left);
-          leftBox.style.color = left <= 100 ? '#ff6b6b' : '';
+          leftBox.textContent = endlessMode ? '∞' : num(left);
+          leftBox.style.color = (!endlessMode && left <= 100) ? '#ff6b6b' : '';
         }
       }
       if (msg.era) {
@@ -3463,12 +3833,14 @@ function connectWorldWebSocket() {
         if (!_seenEventIds.has(eid)) {
           _seenEventIds.add(eid);
           _wsEventsCache.push(item);
-          if (item.rarity >= 80) showEventToast(item);
+          if (item.rarity >= 80 && shouldToastEvent(item)) showEventToast(item);
           changed = true;
         }
       }
       if (_wsEventsCache.length > 500) _wsEventsCache = _wsEventsCache.slice(-500);
       if (changed) renderEvents(_wsEventsCache);
+    } else if (msg.type === 'interactive_event' && msg.event) {
+      showInteractiveEvent(msg.event);
     } else if (msg.type === 'diplomacy') {
       if (!msg.civId || msg.civId === playerCivId) {
         api(withSession('/api/diplomacy'), { cache: 'no-store' })
@@ -3691,7 +4063,16 @@ function tickRolling(timestamp) {
   else _rollingValues._rafActive = false;
 }
 
+function shouldToastEvent(event) {
+  if (!event) return false;
+  const myCiv = lastWorldState && lastWorldState.player ? lastWorldState.player.name : '';
+  return isPlayerRelevantEvent(event, myCiv);
+}
+
 function showEventToast(event) {
+  const now = Date.now();
+  if (now - _lastToastMs < 1500) return;
+  _lastToastMs = now;
   const container = $('eventToasts');
   const toast = document.createElement('div');
   toast.className = 'event-toast';
@@ -3702,14 +4083,14 @@ function showEventToast(event) {
   container.appendChild(toast);
 
   const toasts = container.querySelectorAll('.event-toast:not(.out)');
-  if (toasts.length > 5) {
+  if (toasts.length > 2) {
     toasts[0].classList.add('out');
     setTimeout(() => toasts[0].remove(), 200);
   }
   setTimeout(() => {
     toast.classList.add('out');
     setTimeout(() => toast.remove(), 200);
-  }, 3000);
+  }, 3500);
 }
 
 /** 黄金时代晋升横幅（简洁、顶部非阻塞） */
@@ -3744,12 +4125,19 @@ function renderWorldWithRolling(state) {
 function renderEventsWithToast(events) {
   renderEvents(events);
   if (!Array.isArray(events)) return;
+  if (_silentSeedEvents) {
+    for (const event of events) {
+      if (event) _seenEventIds.add(eventDedupKey(event));
+    }
+    _silentSeedEvents = false;
+    return;
+  }
   for (const event of events) {
     if (!event) continue;
     const eid = eventDedupKey(event);
-    if (event.rarity >= 80 && !_seenEventIds.has(eid)) {
+    if (!_seenEventIds.has(eid)) {
       _seenEventIds.add(eid);
-      showEventToast(event);
+      if (event.rarity >= 80 && shouldToastEvent(event)) showEventToast(event);
     }
   }
 }
@@ -3896,6 +4284,13 @@ async function syncWorld() {
     if (voteStatus) showVoteBar(voteStatus);
     else hideVoteBar();
     _syncState = result;
+    if (now - _lastPeriodicSyncMs >= 8000) {
+      _lastPeriodicSyncMs = now;
+      checkPendingInteractiveEvent();
+      for (const fn of _periodicSyncHooks) {
+        try { fn(); } catch (e) { /* ignore */ }
+      }
+    }
   } catch (e) {
     // 忽略
   }
@@ -3907,29 +4302,38 @@ function showVoteBar(status) {
     bar = document.createElement('div');
     bar.id = 'voteBar';
     bar.className = 'vote-bar';
+    const info = document.createElement('div');
+    info.id = 'voteBarInfo';
+    info.className = 'vote-info';
+    const btn = document.createElement('button');
+    btn.id = 'voteAgree';
+    btn.type = 'button';
+    btn.textContent = '同意';
+    btn.addEventListener('click', async () => {
+      const result = await api(withSession('/api/world/vote/agree'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (result && result.ok) showNotice('已同意投票', 2000);
+      else if (!handleIfSessionExpired(result)) showError((result && result.message) || '同意投票失败');
+      syncWorld();
+    });
+    bar.appendChild(info);
+    bar.appendChild(btn);
     document.body.appendChild(bar);
   }
   const actionLabel = status.type === 'skip_era'
     ? '跳过时代'
-    : `调整速度 → ${escapeHtml(status.targetValue)}x`;
-  bar.innerHTML =
-    `<div class="vote-info">` +
-    `<strong>投票进行中</strong>：${actionLabel}` +
-    ` · 发起人: ${escapeHtml(status.proposerId)}` +
-    ` | 当前 ${escapeHtml(status.currentVotes)} 票 | 需要 ${escapeHtml(status.neededVotes)} 票` +
-    ` | 剩余 ${escapeHtml(status.remainingSeconds)} 秒` +
-    `</div>` +
-    `<button id="voteAgree" type="button">同意</button>`;
+    : `调整速度 → ${Number(status.targetValue) === 0 ? '0.5' : escapeHtml(status.targetValue)}x`;
+  const infoEl = document.getElementById('voteBarInfo');
+  if (infoEl) {
+    infoEl.innerHTML =
+      `<strong>投票进行中</strong>：${actionLabel}` +
+      ` · 发起人: ${escapeHtml(status.proposerId)}` +
+      ` | 当前 ${escapeHtml(status.currentVotes)} 票 | 需要 ${escapeHtml(status.neededVotes)} 票` +
+      ` | 剩余 ${escapeHtml(status.remainingSeconds)} 秒`;
+  }
   bar.style.display = 'flex';
-  document.getElementById('voteAgree')?.addEventListener('click', async () => {
-    const result = await api(withSession('/api/world/vote/agree'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (result && result.ok) showNotice('已同意投票', 2000);
-    else if (!handleIfSessionExpired(result)) showError((result && result.message) || '同意投票失败');
-    syncWorld();
-  });
 }
 
 function hideVoteBar() {
@@ -3944,7 +4348,8 @@ function startSync() {
 
 async function initPlayer() {
   await ensureLoggedIn();
-  await initAnimationState();
+  await refresh();
+  await checkPendingInteractiveEvent();
   await syncWorld();
   startSync();
   connectWorldWebSocket();
@@ -4019,6 +4424,8 @@ window.PlanetBridge = {
   getRegionCenter,
   getGraphicsMode: () => graphicsMode,
   invalidateMapCache,
+  redrawMapOverlays,
+  setTimelapseActive: (flag) => { _timelapseActive = Boolean(flag); },
   refresh,
   showNotice,
   showError,
@@ -4027,17 +4434,17 @@ window.PlanetBridge = {
   registerMapOverlay,
   registerRegionDetailHook,
   registerWorldResetHook,
+  registerPeriodicSyncHook,
 };
 
-// 启动
+// 启动（统一单次初始化，避免首屏并发拉取 3~4 遍全量状态）
 applyGraphicsMode(graphicsMode, false);
 bind();
 startAutoRefresh();
 loadAiLevel();
 loadTerrains();
+loadClimates();
 refreshTechRingSilently();
-run(() => Promise.resolve());
-initAnimationState();
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initPlayer);

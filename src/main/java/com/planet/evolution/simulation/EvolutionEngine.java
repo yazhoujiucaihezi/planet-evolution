@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,8 +24,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.ai.NarrativeExecutor;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.ChronicleCouncilArenaService;
+import com.planet.evolution.gameplay.DiplomacyIntrigueService;
 import com.planet.evolution.gameplay.GameplayTickHook;
+import com.planet.evolution.gameplay.InteractiveEventService;
 import com.planet.evolution.mapper.WorldMapper;
+import com.planet.evolution.model.CivNameGenerator;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.Memory;
 import com.planet.evolution.model.Region;
@@ -61,7 +66,14 @@ public class EvolutionEngine {
     private static final long AI_EFFECT_LIMIT = 1_000_000L;
     public static final String RESEARCH_MODE_ACTIVE = "active";
     public static final String RESEARCH_MODE_PASSIVE = "passive";
-    private static final int RESEARCH_RARITY = AI_EVENT_RARITY;
+    public static final int RESEARCH_RARITY_PLAYER = AI_EVENT_RARITY;
+    private static final int RESEARCH_RARITY = 40;
+    private static final int AI_EMERGENT_RARITY_BACKGROUND = 45;
+    private static final int AI_EMERGENT_GLOBAL_COOLDOWN = 15;
+    private static final int EMERGENT_CD_CIVIL_WAR = 100;
+    private static final int EMERGENT_CD_CULTURE_BOOM = 120;
+    private static final int EMERGENT_CD_GREAT_PERSON = 120;
+    private static final int EMERGENT_CD_DIPLOMATIC_CRISIS = 90;
     private static final double FALLBACK_EVENT_FACTOR = 0.25;
     private static final double INITIAL_FOOD = 600.0;
     private static final double INITIAL_RESOURCES = 400.0;
@@ -71,13 +83,17 @@ public class EvolutionEngine {
     private static final String[] ERAS = Civilization.ERAS;
     private static final double[] ERA_THRESHOLDS = Civilization.ERA_THRESHOLDS;
 
-    public static final int GAME_MAX_YEAR = 1000;
+    public static final int GAME_MAX_YEAR = 3000;
 
     private int currentEraIndex = 0;
 
     private volatile boolean gameOver = false;
     private volatile String gameOverReason = null;
     private boolean gameOverByExtinction = false;
+    private volatile boolean endlessMode = false;
+    private final AtomicLong worldEpoch = new AtomicLong(1L);
+    private int lastGlobalAiEmergentYear = -100;
+    private final Map<Integer, Integer> lastDiplomacyYearByCiv = new ConcurrentHashMap<>();
 
     private String researchMode = RESEARCH_MODE_PASSIVE;
 
@@ -105,6 +121,47 @@ public class EvolutionEngine {
     private ObjectMapper objectMapper;
     @Autowired(required = false)
     private PlayerService playerService;
+    @Autowired(required = false)
+    private ObjectProvider<InteractiveEventService> interactiveEventServiceProvider;
+    private volatile InteractiveEventService interactiveEventServiceDirect;
+    @Autowired(required = false)
+    private ObjectProvider<DiplomacyIntrigueService> intrigueServiceProvider;
+    private volatile DiplomacyIntrigueService intrigueServiceDirect;
+    @Autowired(required = false)
+    private AiStrategist aiStrategist;
+    @Autowired(required = false)
+    private ObjectProvider<ChronicleCouncilArenaService> arenaServiceProvider;
+    private volatile ChronicleCouncilArenaService arenaServiceDirect;
+
+    public void setInteractiveEventService(InteractiveEventService s) { this.interactiveEventServiceDirect = s; }
+    public void setIntrigueService(DiplomacyIntrigueService s) { this.intrigueServiceDirect = s; }
+    public void setAiStrategist(AiStrategist s) { this.aiStrategist = s; }
+    public void setArenaService(ChronicleCouncilArenaService s) { this.arenaServiceDirect = s; }
+
+    private InteractiveEventService resolvedInteractiveEventService() {
+        if (interactiveEventServiceDirect != null) return interactiveEventServiceDirect;
+        ObjectProvider<InteractiveEventService> p = interactiveEventServiceProvider;
+        return p == null ? null : p.getIfAvailable();
+    }
+
+    private DiplomacyIntrigueService resolvedIntrigueService() {
+        if (intrigueServiceDirect != null) return intrigueServiceDirect;
+        ObjectProvider<DiplomacyIntrigueService> p = intrigueServiceProvider;
+        return p == null ? null : p.getIfAvailable();
+    }
+
+    private AiStrategist strategist() {
+        if (aiStrategist == null) {
+            aiStrategist = new AiStrategist();
+        }
+        return aiStrategist;
+    }
+
+    private ChronicleCouncilArenaService resolvedArenaService() {
+        if (arenaServiceDirect != null) return arenaServiceDirect;
+        ObjectProvider<ChronicleCouncilArenaService> p = arenaServiceProvider;
+        return p == null ? null : p.getIfAvailable();
+    }
     private volatile List<GameplayTickHook> tickHooks = List.of();
     private volatile ObjectProvider<GameplayTickHook> tickHookProvider;
     private volatile boolean hooksResolved = false;
@@ -161,6 +218,15 @@ public class EvolutionEngine {
     private record GoalReply(boolean refreshLong, String reply) {
     }
 
+    private static final int MEMORY_CONSOLIDATION_INTERVAL = 60;
+    private static final int CREDIBILITY_RECOVERY_INTERVAL = 20;
+    private static final int BG_AI_DECISION_RARITY = 45;
+
+    private final Queue<ConsolidationReply> pendingConsolidations = new ConcurrentLinkedQueue<>();
+
+    private record ConsolidationReply(long civId, int year, String summary) {
+    }
+
     private final World world;
     private final PlanetProfile profile;
     private final Random random;
@@ -180,7 +246,6 @@ public class EvolutionEngine {
     private double lastFoodProduction;
     private double foodBalance;
     private double foodRatio = 1.0;
-    private long nextCivilizationId = 1;
 
     public EvolutionEngine(World world, PlanetProfile profile, long seed) {
         this(world, profile, seed, new WorldStateLock());
@@ -203,13 +268,17 @@ public class EvolutionEngine {
         this.playerService = playerService;
     }
 
-    Set<Integer> playerControlledCivIds() {
+    public Set<Integer> playerControlledCivIds() {
+        ChronicleCouncilArenaService arena = resolvedArenaService();
+        if (arena != null && arena.isSpectateMode()) { return Set.of(); }
         if (playerService == null) { return Set.of((int) PLAYER_CIV_ID); }
         Set<Integer> ids = playerService.getControlledCivIds();
         return ids.isEmpty() ? Set.of((int) PLAYER_CIV_ID) : ids;
     }
 
     boolean isPlayerControlledCiv(long civId) {
+        ChronicleCouncilArenaService arena = resolvedArenaService();
+        if (arena != null && arena.isSpectateMode()) { return false; }
         return playerControlledCivIds().contains((int) civId);
     }
 
@@ -233,7 +302,7 @@ public class EvolutionEngine {
     }
 
     private void tickImpl() {
-        if (world.getYear() >= GAME_MAX_YEAR) {
+        if (!endlessMode && world.getYear() >= GAME_MAX_YEAR) {
             setGameOver("你的国家活到了第 " + GAME_MAX_YEAR + " 年");
             return;
         }
@@ -242,6 +311,12 @@ public class EvolutionEngine {
         applyPendingAiReplies();
         applyPendingSprouts();
         applyPendingGoals();
+        applyPendingConsolidations();
+        ClimateSystem.ClimateTickReport climateReport = ClimateSystem.tickGlobalClimate(world, world.getYear(), random);
+        if (climateReport != null && climateReport.eventText() != null) {
+            record(world.getYear(), climateReport.positive() ? EventType.AI_EVENT : EventType.DISASTER,
+                    climateReport.eventText(), climateReport.eventRarity());
+        }
         produce();
         int year = world.getYear();
         consume();
@@ -258,6 +333,8 @@ public class EvolutionEngine {
         tickResearch();
         tickSeeds(year);
         tickGoals(year);
+        if (year > 0 && year % MEMORY_CONSOLIDATION_INTERVAL == 0) { tickMemoryConsolidation(year); }
+        if (year > 0 && year % CREDIBILITY_RECOVERY_INTERVAL == 0) { recoverCredibility(); }
         world.tick();
         if (world.getYear() % 100 == 0 && world.getYear() > 0) { narrateCentury(); }
         if (world.getYear() > 0 && world.getYear() % aiTickInterval() == 0) { aiTick(); }
@@ -338,10 +415,55 @@ public class EvolutionEngine {
         return gameOverReason;
     }
 
+    public boolean isGameOverByExtinction() {
+        return gameOverByExtinction;
+    }
+
+    public boolean isEndlessMode() {
+        return endlessMode;
+    }
+
+    public void setEndlessMode(boolean endlessMode) {
+        this.endlessMode = endlessMode;
+    }
+
+    public boolean enableEndlessMode() {
+        return stateLock.withWriteLock(() -> {
+            if (gameOverByExtinction) return false;
+            endlessMode = true;
+            if (gameOver) {
+                gameOver = false;
+                gameOverReason = null;
+                record(world.getYear(), EventType.AI_EVENT, "【无尽纪元】跨越既定终局，文明史诗继续书写。", 75);
+            }
+            return true;
+        });
+    }
+
     public void restoreGameOver(boolean over, String reason) {
+        restoreGameOver(over, reason, over && reason != null && reason.contains("灭亡"));
+    }
+
+    public void restoreGameOver(boolean over, String reason, boolean byExtinction) {
         this.gameOver = over;
         this.gameOverReason = reason;
-        this.gameOverByExtinction = over;
+        this.gameOverByExtinction = over && byExtinction;
+    }
+
+    /** 供 SaveService.restore 调用：清空全部异步队列与跨局运行态，并递增 epoch 丢弃旧局回调。 */
+    public void clearAsyncQueuesAndRuntimeState() {
+        worldEpoch.incrementAndGet();
+        pendingAiReplies.clear();
+        pendingSprouts.clear();
+        pendingGoals.clear();
+        pendingConsolidations.clear();
+        pendingDiplomacyQueues.clear();
+        coalitionMembers.clear();
+        lastDiplomacyYearByCiv.clear();
+        playerPeaceYears = 0;
+        lastGlobalAiEmergentYear = -100;
+        chaosAccumulated = 0;
+        chaosAccumulatedReason = null;
     }
 
     private void checkEraPromotion() {
@@ -367,9 +489,11 @@ public class EvolutionEngine {
             final int storyYear = world.getYear();
             final String eraLabel = eraName;
             final String eraPrompt = prompt;
+            final long epoch = worldEpoch.get();
             narrativeExecutor.submit(() -> {
+                if (worldEpoch.get() != epoch) return;
                 String story = aiNarrator.narrate(eraPrompt);
-                if (story != null) {
+                if (story != null && worldEpoch.get() == epoch) {
                     System.out.println("[时代晋升] " + eraLabel + "：" + story);
                     worldMapper.insertEvent(new GameEvent(storyYear, EventType.AI_NARRATIVE, story, 80));
                 }
@@ -400,9 +524,11 @@ public class EvolutionEngine {
         if (narrativeExecutor == null) { return; }
         final int storyYear = endYear;
         final String centuryPrompt = prompt.toString();
+        final long epoch = worldEpoch.get();
         narrativeExecutor.submit(() -> {
+            if (worldEpoch.get() != epoch) return;
             String story = aiNarrator.narrate(centuryPrompt);
-            if (story == null) { return; }
+            if (story == null || worldEpoch.get() != epoch) { return; }
             System.out.println("[AI叙事] 第 " + storyYear + " 年：" + story);
             worldMapper.insertEvent(new GameEvent(storyYear, EventType.AI_NARRATIVE, story, AI_NARRATIVE_RARITY));
         });
@@ -435,26 +561,124 @@ public class EvolutionEngine {
     }
 
     private void aiTick() {
-        if (!narrateEnabled) { return; }
-        if (aiNarrator == null || narrativeExecutor == null || worldMapper == null || objectMapper == null) { return; }
         List<Civilization> targets = aiDecisionTargets();
         if (targets.isEmpty()) { return; }
-        for (int i = 0; i < targets.size(); i += AI_DECISION_BATCH) {
-            List<Civilization> batch = new ArrayList<>(
-                    targets.subList(i, Math.min(targets.size(), i + AI_DECISION_BATCH)));
-            final String prompt = buildAiTickPrompt(batch);
-            narrativeExecutor.submit(() -> {
-                try {
-                    String reply = aiNarrator.narrate(prompt);
-                    if (reply != null) { pendingAiReplies.add(reply); }
-                } catch (Exception e) {
-                }
-            });
+        int year = world.getYear();
+        int maxLlm = topActiveCount();
+        boolean useLlm = narrateEnabled && aiNarrator != null && narrativeExecutor != null && objectMapper != null;
+        Set<Integer> playerIds = new LinkedHashSet<>(playerControlledCivIds());
+        List<String> recentGlobalEvents = collectRecentGlobalEventTexts(year);
+        ChronicleCouncilArenaService arena = resolvedArenaService();
+
+        int llmCount = 0;
+        for (Civilization civ : targets) {
+            if (civ == null || civ.getPopulation() <= 0 || isPlayerControlledCiv(civ.getId())) { continue; }
+            TechNode affordable = pickResearch(civ);
+            AiStrategist.GeopoliticalBrief brief = strategist().buildBrief(
+                    world, civ, currentEraIndex, resolvedIntrigueService(), affordable);
+            if (useLlm && llmCount < maxLlm) {
+                llmCount++;
+                String sysPrompt = strategist().individualSystemPrompt();
+                String hint = resolveArenaHintForBatch(arena, List.of(civ));
+                String userPrompt = strategist().buildIndividualUserPrompt(
+                        brief, civ.recentMemories(MEMORY_IN_PROMPT), recentGlobalEvents, hint, playerIds);
+                final long epoch = worldEpoch.get();
+                narrativeExecutor.submit(() -> {
+                    if (worldEpoch.get() != epoch) return;
+                    try {
+                        String reply = aiNarrator.narrate(sysPrompt, userPrompt, AiNarrator.ModelTier.SMART, true);
+                        if (reply != null && worldEpoch.get() == epoch) {
+                            pendingAiReplies.add(reply);
+                        }
+                    } catch (Exception e) {
+                    }
+                });
+            } else {
+                // 非核心小国或无 API Key 模式下：零 Token 本地地缘战略决策
+                AiStrategist.ValidatedDecision local = strategist().chooseLocalStrategicAction(brief, civ, world, random);
+                applyValidatedDecision(year, civ, local, BG_AI_DECISION_RARITY);
+            }
         }
     }
 
-    private static final double DIPLOMACY_BASE_CHANCE = 0.01;
-    private static final double DIPLOMACY_EXTREME_EXTRA = 0.02;
+    private List<String> collectRecentGlobalEventTexts(int year) {
+        List<String> recent = new ArrayList<>();
+        List<GameEvent> all = worldMapper == null ? List.of() : worldMapper.selectEvents();
+        for (int i = all.size() - 1; i >= 0 && recent.size() < 6; i--) {
+            GameEvent e = all.get(i);
+            if (e == null || e.type() == EventType.AI_NARRATIVE) continue;
+            if (e.year() < year - aiTickInterval() * 2 || e.year() > year) continue;
+            recent.add("[" + e.year() + "] " + e.description());
+        }
+        return recent;
+    }
+
+    private void tickMemoryConsolidation(int year) {
+        boolean useLlm = narrateEnabled && aiNarrator != null && narrativeExecutor != null;
+        int count = 0;
+        for (Civilization c : world.aliveCivilizations()) {
+            if (isPlayerControlledCiv(c.getId())) continue;
+            if (c.getMemories().size() < 4 || year - c.getLastConsolidatedYear() < 50) continue;
+            if (useLlm && count < topActiveCount()) {
+                count++;
+                String sys = strategist().consolidationSystemPrompt();
+                DiplomacyIntrigueService intrigue = resolvedIntrigueService();
+                List<DiplomacyIntrigueService.DiaryEntry> diaryEntries = intrigue == null
+                        ? List.of() : intrigue.peekDiaryEntries(c.getId());
+                String usr = strategist().buildConsolidationUserPrompt(c, c.recentMemories(8), diaryEntries);
+                final long civId = c.getId();
+                final long epoch = worldEpoch.get();
+                narrativeExecutor.submit(() -> {
+                    if (worldEpoch.get() != epoch) return;
+                    try {
+                        String summary = aiNarrator.narrate(sys, usr, AiNarrator.ModelTier.FAST, false);
+                        if (summary != null && !summary.isBlank() && worldEpoch.get() == epoch) {
+                            pendingConsolidations.add(new ConsolidationReply(civId, year, truncate(summary.trim(), 140)));
+                        }
+                    } catch (Exception e) {
+                    }
+                });
+            } else {
+                c.setConsolidatedMemory(strategist().consolidateLocal(c, world));
+                c.setLastConsolidatedYear(year);
+            }
+        }
+    }
+
+    private void applyPendingConsolidations() {
+        ConsolidationReply item;
+        while ((item = pendingConsolidations.poll()) != null) {
+            Civilization c = findCivilization(item.civId());
+            if (c == null || c.getPopulation() <= 0) continue;
+            c.setConsolidatedMemory(item.summary());
+            c.setLastConsolidatedYear(item.year());
+        }
+    }
+
+    private void recoverCredibility() {
+        for (Civilization c : world.aliveCivilizations()) {
+            if (c.getCredibility() < 85) {
+                c.adjustCredibility(2);
+            }
+        }
+    }
+
+    private String resolveArenaHintForBatch(ChronicleCouncilArenaService arena, List<Civilization> batch) {
+        if (arena == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (Civilization c : batch) {
+            ChronicleCouncilArenaService.ArenaBinding b = arena.getBindingForCiv(c.getId());
+            if (b != null) {
+                if (sb.length() == 0) sb.append("【竞技场模型人设参考】");
+                sb.append(" ").append(c.getName()).append("->").append(b.provider()).append("/").append(b.model()).append("；");
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    private static final double DIPLOMACY_BASE_CHANCE = 0.035;
+    private static final double DIPLOMACY_EXTREME_EXTRA = 0.025;
+    private static final int DIPLOMACY_COOLDOWN_YEARS = 12;
     private static final int DIPLOMACY_ALLY_RELATION = 50;
     private static final int DIPLOMACY_RIVAL_RELATION = -50;
     private static final int DIPLOMACY_FRIEND_RELATION = 20;
@@ -547,19 +771,31 @@ public class EvolutionEngine {
         for (int targetCivId : playerControlledCivIds()) {
             Civilization player = world.findCivilization(targetCivId);
             if (player == null || player.getPopulation() <= 0) { continue; }
+            int lastYear = lastDiplomacyYearByCiv.getOrDefault(targetCivId, -100);
+            if (year - lastYear < DIPLOMACY_COOLDOWN_YEARS) { continue; }
             List<Civilization> neighbors = borderingCivilizations(player);
             if (neighbors.isEmpty()) { continue; }
-            Civilization envoy = neighbors.get(random.nextInt(neighbors.size()));
-            int relation = player.relationTo(envoy.getId());
-
-            double chance = DIPLOMACY_BASE_CHANCE;
-            if (relation > DIPLOMACY_ALLY_RELATION || relation < DIPLOMACY_RIVAL_RELATION) {
-                chance += DIPLOMACY_EXTREME_EXTRA;
+            // 态势驱动主动外交：只有存在明确战略动机时才遣使（替代纯掷骰子）
+            List<AiStrategist.ProactiveOffer> candidates = new ArrayList<>();
+            for (Civilization envoy : neighbors) {
+                AiStrategist.GeopoliticalBrief brief = strategist().buildBrief(
+                        world, envoy, currentEraIndex, resolvedIntrigueService(), null);
+                AiStrategist.ProactiveOffer offer = strategist().evaluateProactiveDiplomacy(
+                        envoy, player, brief, chaosLevel, random);
+                if (offer != null) {
+                    candidates.add(offer);
+                }
             }
-            if (random.nextDouble() >= chance) { continue; }
+            if (candidates.isEmpty() || random.nextDouble() >= 0.22) { continue; }
 
-            DiplomacyAction action = diplomacyActionFor(relation);
-            String message = diplomacyMessage(envoy.getName(), action);
+            AiStrategist.ProactiveOffer chosen = candidates.get(random.nextInt(candidates.size()));
+            Civilization envoy = findCivilization(chosen.envoyCivId());
+            if (envoy == null || envoy.getPopulation() <= 0) { continue; }
+            lastDiplomacyYearByCiv.put(targetCivId, year);
+            DiplomacyAction action = chosen.action();
+            String message = chosen.customMessage() == null || chosen.customMessage().isBlank()
+                    ? diplomacyMessage(envoy.getName(), action)
+                    : chosen.customMessage();
             record(year, EventType.AI_EVENT, message, action.getRarity());
             enqueueDiplomacy(targetCivId, new PendingDiplomacy(envoy.getId(), envoy.getName(), action.name(),
                     action.getLabel(), action.getSummary(), message, year));
@@ -605,12 +841,14 @@ public class EvolutionEngine {
         for (Civilization civilization : world.getCivilizations()) {
             if (civilization.getPopulation() <= 0) { continue; }
             TerrainCalculator.TerrainStats terrain = terrainStatsOf(civilization);
+            ClimateSystem.ClimateStats climate = ClimateSystem.climateStatsOf(world, civilization);
             double territory = civilization.getTerritory().size();
             double population = civilization.getPopulation();
             double tech = civilization.getTechLevel();
-            double foodMult = terrainYieldMultiplier(terrain.avgFood());
-            double prodMult = terrainYieldMultiplier(terrain.avgProduction());
-            double sciMult = terrainYieldMultiplier(terrain.avgScience());
+            double sabotageFactor = sabotageMultiplierOf(civilization);
+            double foodMult = terrainYieldMultiplier(terrain.avgFood()) * climate.avgFoodMult() * sabotageFactor;
+            double prodMult = terrainYieldMultiplier(terrain.avgProduction()) * climate.avgProdMult() * sabotageFactor;
+            double sciMult = terrainYieldMultiplier(terrain.avgScience()) * climate.avgSciMult() * sabotageFactor;
             addPoints(civilization, Civilization.POINT_FOOD,
                     (territory * 3 + population / 10000.0) * foodMult);
             addPoints(civilization, Civilization.POINT_PRODUCTION,
@@ -629,6 +867,19 @@ public class EvolutionEngine {
         }
     }
 
+    private double sabotageMultiplierOf(Civilization civ) {
+        DiplomacyIntrigueService intrigue = resolvedIntrigueService();
+        if (intrigue == null || civ == null || civ.getTerritory().isEmpty()) return 1.0;
+        int sabotaged = 0;
+        for (Integer rid : civ.getTerritory()) {
+            if (intrigue.isRegionSabotaged(rid)) sabotaged++;
+        }
+        if (sabotaged == 0) return 1.0;
+        double ratio = (double) sabotaged / civ.getTerritory().size();
+        // 被破坏区域减产 60%，按受灾比例折算到整体产出
+        return Math.max(0.4, 1.0 - 0.6 * ratio);
+    }
+
     private TerrainCalculator.TerrainStats terrainStatsOf(Civilization civilization) {
         return TerrainCalculator.terrainStatsOf(world, civilization);
     }
@@ -638,7 +889,10 @@ public class EvolutionEngine {
     }
 
     private double terrainGrowthMultiplier(Civilization civilization) {
-        return TerrainCalculator.terrainGrowthMultiplier(world, civilization);
+        double terrainMult = TerrainCalculator.terrainGrowthMultiplier(world, civilization);
+        ClimateSystem.ClimateStats climate = ClimateSystem.climateStatsOf(world, civilization);
+        double climateFactor = 0.55 * climate.avgHabMult() + 0.45 * climate.avgFoodMult();
+        return clamp(terrainMult * climateFactor, 0.70, 1.35);
     }
 
     private static void addPoints(Civilization civilization, String type, double raw) {
@@ -671,12 +925,12 @@ public class EvolutionEngine {
 
             boolean crowded = civilization.getPopulation() > capacityOf(civilization) * CROWDING_RATIO;
             int unrestDelta = 0;
-            if (civilization.getLastGrowthRate() > FAST_GROWTH_RATE) { unrestDelta += 1; }
-            if (!resourceEnough) { unrestDelta += 2; }
+            // 仅在真正资源匮乏/战争/超载/高混乱时增加民怨，取消“正常人口增长就涨民怨”的反直觉惩罚
+            if (!resourceEnough) { unrestDelta += 1; }
             if (atWar) {
-                unrestDelta += 3;
+                unrestDelta += 2;
             } else if (resourceEnough && !crowded) {
-                unrestDelta -= 1;
+                unrestDelta -= 2;
             }
             if (crowded) { civilization.addUnrestFractional(0.5); }
             if (chaosLevel > CHAOS_TIER_PANIC) { unrestDelta += 1; }
@@ -728,7 +982,7 @@ public class EvolutionEngine {
         if (civilization != null) { civilization.addPrestige(PRESTIGE_NEW_CITY); }
     }
 
-    private static final int UNREST_CIVIL_WAR = 60;
+    private static final int UNREST_CIVIL_WAR = 75;
     private static final int CULTURE_GOLDEN_AGE = 500;
     private static final int PRESTIGE_GREAT_PERSON = 300;
     private static final int TENSION_DIPLOMATIC_CRISIS = 90;
@@ -737,7 +991,7 @@ public class EvolutionEngine {
     private static final int RARITY_GREAT_PERSON = 75;
     private static final int RARITY_DIPLOMATIC_CRISIS = 80;
     private static final double CIVIL_WAR_POPULATION_LOSS = 0.30;
-    private static final int CIVIL_WAR_UNREST_RESET = 30;
+    private static final int CIVIL_WAR_UNREST_RESET = 5;
     private static final int CULTURE_BOOM_TECH_GAIN = 50;
     private static final int CULTURE_BOOM_CULTURE_COST = 300;
     private static final int GREAT_PERSON_PRESTIGE_COST = 200;
@@ -750,14 +1004,29 @@ public class EvolutionEngine {
     private void checkEmergentEvents(int year) {
         for (Civilization civilization : world.getCivilizations()) {
             if (civilization.getPopulation() <= 0) { continue; }
-            if (civilization.getUnrest() > UNREST_CIVIL_WAR) { triggerCivilWar(year, civilization); }
-            if (civilization.getCulture() > CULTURE_GOLDEN_AGE) { triggerCultureBoom(year, civilization); }
-            if (civilization.getPrestige() > PRESTIGE_GREAT_PERSON) { triggerGreatPerson(year, civilization); }
-            if (civilization.getTension() > TENSION_DIPLOMATIC_CRISIS) { triggerDiplomaticCrisis(year, civilization); }
+            if (civilization.getUnrest() >= UNREST_CIVIL_WAR && year >= civilization.getEmergentCooldownUntil("CIVIL_WAR")) {
+                triggerCivilWar(year, civilization);
+            }
+            if (civilization.getCulture() > CULTURE_GOLDEN_AGE && year >= civilization.getEmergentCooldownUntil("CULTURE_BOOM")) {
+                triggerCultureBoom(year, civilization);
+            }
+            if (civilization.getPrestige() > PRESTIGE_GREAT_PERSON && year >= civilization.getEmergentCooldownUntil("GREAT_PERSON")) {
+                triggerGreatPerson(year, civilization);
+            }
+            if (civilization.getTension() > TENSION_DIPLOMATIC_CRISIS && year >= civilization.getEmergentCooldownUntil("DIPLOMATIC_CRISIS")) {
+                triggerDiplomaticCrisis(year, civilization);
+            }
         }
     }
 
     private void triggerCivilWar(int year, Civilization civilization) {
+        civilization.setEmergentCooldownUntil("CIVIL_WAR", year + EMERGENT_CD_CIVIL_WAR);
+        InteractiveEventService iev = resolvedInteractiveEventService();
+        if (isPlayerControlledCiv(civilization.getId()) && iev != null
+                && iev.triggerForPlayer("UNREST", year)) {
+            civilization.setUnrest(35);
+            return;
+        }
         long after = Math.max(1L,
                 Math.round(civilization.getPopulation() * (1 - CIVIL_WAR_POPULATION_LOSS)));
         civilization.setPopulation(after);
@@ -767,42 +1036,79 @@ public class EvolutionEngine {
     }
 
     private void triggerCultureBoom(int year, Civilization civilization) {
+        civilization.setEmergentCooldownUntil("CULTURE_BOOM", year + EMERGENT_CD_CULTURE_BOOM);
         civilization.setTechLevel(civilization.getTechLevel() + CULTURE_BOOM_TECH_GAIN);
-        civilization.setCulture(civilization.getCulture() - CULTURE_BOOM_CULTURE_COST);
+        civilization.setCulture(Math.max(0, civilization.getCulture() - CULTURE_BOOM_CULTURE_COST));
+        InteractiveEventService iev = resolvedInteractiveEventService();
+        if (isPlayerControlledCiv(civilization.getId()) && iev != null) {
+            iev.triggerForPlayer("CULTURE", year);
+        }
         writeEmergentEvent(year, civilization, EmergentKind.CULTURE_BOOM,
                 "【" + civilization.getName() + "】的诗人、哲学家云集，这个时代被后世称为黄金时代。");
     }
 
     private void triggerGreatPerson(int year, Civilization civilization) {
-        civilization.setPrestige(civilization.getPrestige() - GREAT_PERSON_PRESTIGE_COST);
+        civilization.setEmergentCooldownUntil("GREAT_PERSON", year + EMERGENT_CD_GREAT_PERSON);
+        civilization.setPrestige(Math.max(0, civilization.getPrestige() - GREAT_PERSON_PRESTIGE_COST));
+        InteractiveEventService iev = resolvedInteractiveEventService();
+        if (isPlayerControlledCiv(civilization.getId()) && iev != null) {
+            iev.triggerForPlayer("SCHOLAR", year);
+        }
         writeEmergentEvent(year, civilization, EmergentKind.GREAT_PERSON,
                 "【" + civilization.getName() + "】出了一位天才学者，他的学说将改变世界。");
     }
 
     private void triggerDiplomaticCrisis(int year, Civilization civilization) {
-        civilization.setTension(civilization.getTension() - DIPLOMATIC_CRISIS_TENSION_RELIEF);
+        civilization.setEmergentCooldownUntil("DIPLOMATIC_CRISIS", year + EMERGENT_CD_DIPLOMATIC_CRISIS);
+        civilization.setTension(Math.max(0, civilization.getTension() - DIPLOMATIC_CRISIS_TENSION_RELIEF));
+        InteractiveEventService iev = resolvedInteractiveEventService();
+        if (isPlayerControlledCiv(civilization.getId()) && iev != null) {
+            iev.triggerForPlayer("BORDER", year);
+        }
         writeEmergentEvent(year, civilization, EmergentKind.DIPLOMATIC_CRISIS,
                 "【" + civilization.getName() + "】与邻国因边境争端剑拔弩张，一场外交危机就此爆发。");
     }
 
     private void writeEmergentEvent(int year, Civilization civilization, EmergentKind kind,
             String fallback) {
+        boolean isPlayerOrNear = isPlayerControlledCiv(civilization.getId()) || isNeighborOrAllyOfPlayer(civilization);
+        if (!isPlayerOrNear) {
+            if (year - lastGlobalAiEmergentYear < AI_EMERGENT_GLOBAL_COOLDOWN) {
+                return;
+            }
+            lastGlobalAiEmergentYear = year;
+        }
+        final int rarity = isPlayerOrNear ? rarityOf(kind) : AI_EMERGENT_RARITY_BACKGROUND;
         if (!narrateEnabled || aiNarrator == null || narrativeExecutor == null || worldMapper == null) {
-            record(year, EventType.AI_EVENT, fallback, rarityOf(kind));
+            record(year, EventType.AI_EVENT, fallback, rarity);
             return;
         }
         final String prompt = emergentPrompt(kind, civilization);
-        final int rarity = rarityOf(kind);
         final int eventYear = year;
+        final long epoch = worldEpoch.get();
         narrativeExecutor.submit(() -> {
+            if (worldEpoch.get() != epoch) return;
             String story = null;
             try {
                 story = aiNarrator.narrate(prompt);
             } catch (Exception e) {
             }
+            if (worldEpoch.get() != epoch) return;
             if (story == null || story.isBlank()) { story = fallback; }
             worldMapper.insertEvent(new GameEvent(eventYear, EventType.AI_EVENT, story.trim(), rarity));
         });
+    }
+
+    private boolean isNeighborOrAllyOfPlayer(Civilization civ) {
+        if (civ == null) return false;
+        for (int pid : playerControlledCivIds()) {
+            Civilization p = world.findCivilization(pid);
+            if (p == null || p.getPopulation() <= 0) continue;
+            if (p.isAlliedWith(civ.getId()) || world.borderRegionBetween(p, civ) != null || world.borderRegionBetween(civ, p) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int rarityOf(EmergentKind kind) {
@@ -911,9 +1217,14 @@ public class EvolutionEngine {
     }
 
     private void applyChaosEffects(int year) {
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        if (player == null || player.getPopulation() <= 0) { return; }
-        if (player.isWarThisYear()) {
+        List<Civilization> players = new ArrayList<>();
+        for (int pid : playerControlledCivIds()) {
+            Civilization c = world.findCivilization(pid);
+            if (c != null && c.getPopulation() > 0) players.add(c);
+        }
+        if (players.isEmpty()) { return; }
+        boolean anyWar = players.stream().anyMatch(Civilization::isWarThisYear);
+        if (anyWar) {
             playerPeaceYears = 0;
         } else {
             playerPeaceYears++;
@@ -921,25 +1232,27 @@ public class EvolutionEngine {
         if (playerPeaceYears > CHAOS_PEACE_GRACE_YEARS && playerPeaceYears % 10 == 0) { applyChaos(-2); }
         int chaos = chaosLevel;
 
-        if (chaos >= CHAOS_TIER_WARN) {
-            for (Civilization civilization : world.getCivilizations()) {
-                if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
-                    civilization.adjustRelation(player.getId(), -1);
+        for (Civilization player : players) {
+            if (chaos >= CHAOS_TIER_WARN) {
+                for (Civilization civilization : world.getCivilizations()) {
+                    if (civilization.getPopulation() > 0 && !isPlayerControlledCiv(civilization.getId())) {
+                        civilization.adjustRelation(player.getId(), -1);
+                    }
                 }
             }
-        }
-        if (chaos >= CHAOS_TIER_COLLAPSE) {
-            if (random.nextDouble() < CHAOS_ALLIANCE_CHANCE) { launchChaosWar(year, player, null); }
-        } else if (chaos >= CHAOS_TIER_PANIC) {
-            if (random.nextDouble() < CHAOS_COALITION_CHANCE) {
-                int size = CHAOS_COALITION_MIN
-                        + random.nextInt(CHAOS_COALITION_MAX - CHAOS_COALITION_MIN + 1);
-                launchChaosWar(year, player, pickCoalition(player, size));
+            if (chaos >= CHAOS_TIER_COLLAPSE) {
+                if (random.nextDouble() < CHAOS_ALLIANCE_CHANCE) { launchChaosWar(year, player, null); }
+            } else if (chaos >= CHAOS_TIER_PANIC) {
+                if (random.nextDouble() < CHAOS_COALITION_CHANCE) {
+                    int size = CHAOS_COALITION_MIN
+                            + random.nextInt(CHAOS_COALITION_MAX - CHAOS_COALITION_MIN + 1);
+                    launchChaosWar(year, player, pickCoalition(player, size));
+                }
             }
+            if (chaos > CHAOS_TIER_PANIC) { player.addUnrest(2); }
+            if (chaos > CHAOS_TIER_COLLAPSE) { revoltRegions(year, player); }
         }
         if (chaos < CHAOS_TIER_PANIC && !coalitionMembers.isEmpty()) { coalitionMembers.clear(); }
-        if (chaos > CHAOS_TIER_PANIC) { player.addUnrest(2); }
-        if (chaos > CHAOS_TIER_COLLAPSE) { revoltRegions(year, player); }
     }
 
     private List<Civilization> pickCoalition(Civilization player, int size) {
@@ -988,12 +1301,12 @@ public class EvolutionEngine {
             }
         }
         if (lost.isEmpty()) { return; }
-        StringBuilder names = new StringBuilder();
+        List<String> nameList = new ArrayList<>();
         for (Integer regionId : lost) {
             Region region = world.getRegionMap().get(regionId);
-            if (region != null) { names.append(region.getName()).append('、'); }
+            if (region != null) { nameList.add(region.getName()); }
         }
-        record(year, EventType.AI_EVENT, "【你】的领土爆发叛乱：" + names + "脱离了你的统治。",
+        record(year, EventType.AI_EVENT, "【你】的领土爆发叛乱：" + String.join("、", nameList) + "脱离了你的统治。",
                 RARITY_CHAOS_COALITION);
     }
 
@@ -1120,10 +1433,12 @@ public class EvolutionEngine {
                     targets.subList(i, Math.min(targets.size(), i + GOALS_PER_BATCH)));
             final String prompt = buildGoalPrompt(batch, refreshLong);
             final boolean withLong = refreshLong;
+            final long epoch = worldEpoch.get();
             narrativeExecutor.submit(() -> {
+                if (worldEpoch.get() != epoch) return;
                 try {
                     String reply = aiNarrator.narrate(prompt);
-                    if (reply != null) { pendingGoals.add(new GoalReply(withLong, reply)); }
+                    if (reply != null && worldEpoch.get() == epoch) { pendingGoals.add(new GoalReply(withLong, reply)); }
                 } catch (Exception e) {
                 }
             });
@@ -1168,7 +1483,7 @@ public class EvolutionEngine {
                 """.formatted(longField, GOALS_PER_BATCH, world.getYear(), ERAS[currentEraIndex]));
         for (Civilization c : batch) {
             sb.append("- ").append(describeCivBrief(c)).append('\n');
-            if (!c.getLongTermGoal().isBlank()) sb.append("  长期目标:").append(c.getLongTermGoal()).append('\n');
+            if (c.getLongTermGoal() != null && !c.getLongTermGoal().isBlank()) sb.append("  长期目标:").append(c.getLongTermGoal()).append('\n');
             StringBuilder rel = new StringBuilder();
             c.getRelations().forEach((id, v) -> rel.append("id=").append(id).append(':').append(v).append(' '));
             sb.append("  关系:").append(rel.length() == 0 ? "无" : rel.toString().trim()).append('\n');
@@ -1364,6 +1679,11 @@ public class EvolutionEngine {
     private void applyAiReply(String reply) throws Exception {
         JsonNode root = parseJsonObject(reply);
         int year = world.getYear();
+        // 兼容独立单文明第一人称 JSON（AI 大脑 2.0）
+        if (root.has("civId") && root.has("action") && !root.has("civDecisions")) {
+            applyCivDecision(year, root);
+            return;
+        }
         JsonNode worldEvents = root.path("worldEvents");
         if (worldEvents.isArray()) {
             for (JsonNode event : worldEvents) {
@@ -1424,113 +1744,137 @@ public class EvolutionEngine {
                 || civilization.getPopulation() <= 0) {
             return;
         }
-        String text = decision.path("decision").asText("").trim();
-        String action = decision.path("action").asText("").trim().toLowerCase();
-        JsonNode effects = decision.path("effects");
-        text = switch (action) {
-            case "attack" -> text.contains("攻打") || text.contains("进攻") ? text : "攻打" + text;
-            case "ally" -> "结盟";
-            case "betray" -> "背叛";
-            case "research" -> "研究";
-            case "expand" -> "扩张";
-            case "develop" -> "发展科技";
-            case "migrate" -> "迁徙";
-            case "nothing" -> "按兵不动";
-            default -> text;
-        };
-        boolean aggressive = text.contains("攻打") || text.contains("进攻")
-                || text.contains("扩张") || text.contains("占领");
-        if (aggressive && needsRepair(civilization)) {
-            repairPillar(civilization);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】内政告急，搁置"
-                            + (text.contains("扩张") ? "扩张" : "战事") + "，专注发展【"
-                            + goalDirection(civilization) + "】（" + civilization.personalityLabel() + "）。",
-                    AI_EVENT_RARITY);
-            return;
+        DiplomacyIntrigueService intrigue = resolvedIntrigueService();
+        TechNode affordable = pickResearch(civilization);
+        AiStrategist.GeopoliticalBrief brief = strategist().buildBrief(
+                world, civilization, currentEraIndex, intrigue, affordable);
+        Set<Integer> playerIds = new LinkedHashSet<>(playerControlledCivIds());
+        AiStrategist.ValidatedDecision validated = strategist().validateAndSanitize(
+                world, civilization, decision, brief, intrigue, playerIds);
+        applyValidatedDecision(year, civilization, validated, AI_EVENT_RARITY);
+    }
+
+    private void applyValidatedDecision(int year, Civilization civilization,
+            AiStrategist.ValidatedDecision v, int rarity) {
+        if (civilization == null || v == null || civilization.getPopulation() <= 0) { return; }
+        DiplomacyIntrigueService intrigue = resolvedIntrigueService();
+        // 把真实推演与密谋写入文明秘密日记（替代写死假模板）
+        if (!v.secretPlan().isBlank()) {
+            civilization.setSecretPlan(v.secretPlan());
         }
-        if (text.contains("修复") || text.contains("内政")) {
-            repairPillar(civilization);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】专注发展【" + goalDirection(civilization)
-                            + "】（" + civilization.personalityLabel() + "）。",
-                    AI_EVENT_RARITY);
-            return;
+        if (intrigue != null && (!v.thought().isBlank() || !v.secretPlan().isBlank())) {
+            String diaryThought = v.thought().isBlank() ? v.secretPlan() : v.thought();
+            String diaryIntent = v.secretPlan().isBlank() ? v.action() : v.secretPlan();
+            intrigue.recordStrategicDiary(civilization.getId(), year, diaryThought, diaryIntent);
         }
-        if (text.contains("结盟") || text.contains("同盟")) {
-            Civilization ally = resolveDecisionTarget(civilization, decision);
-            if (ally == null) {
-                record(year, EventType.AI_EVENT, civilization.getName() + "想结盟，但没找到对象", AI_EVENT_RARITY);
-                return;
-            }
-            remember(civilization, year, "结盟", ally, "与" + ally.getName() + "结盟", 0.7);
-            remember(ally, year, "结盟", civilization, "与" + civilization.getName() + "结盟", 0.7);
-            Civilization rival = worstRivalOf(civilization, ally, null);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】与【" + ally.getName() + "】缔结同盟"
-                            + (rival == null ? "。" : "，共同对抗【" + rival.getName() + "】。"),
-                    AI_EVENT_RARITY);
-            return;
-        }
-        if (text.contains("背叛") || text.contains("毁约")) {
-            Civilization victim = resolveDecisionTarget(civilization, decision);
-            if (victim == null) {
-                record(year, EventType.AI_EVENT, civilization.getName() + "想背叛谁，但没找到对象", AI_EVENT_RARITY);
-                return;
-            }
-            remember(victim, year, "背叛", civilization, civilization.getName() + "背叛了我们", -1.0);
-            remember(civilization, year, "背叛", victim, "我们背弃了" + victim.getName(), -0.5);
-            record(year, EventType.AI_EVENT,
-                    civilization.getName() + "背弃了与" + victim.getName() + "的约定", AI_EVENT_RARITY);
-            return;
-        }
-        if (text.contains("攻打") || text.contains("进攻")) {
-            aiAttack(year, civilization, decision);
-            return;
-        }
-        if (text.contains("扩张") || text.contains("占领")) {
-            bumpPillars(civilization, 0, -4, 4, 0);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】向外扩张" + expandOne(civilization)
-                            + "（" + civilization.personalityLabel() + "）。",
-                    AI_EVENT_RARITY);
-            return;
-        }
-        if (text.contains("研究")) {
-            TechNode node = pickResearch(civilization);
-            if (node == null) {
+
+        String thoughtNote = v.thought().isBlank() ? "" : "（" + truncate(v.thought(), 26) + "）";
+        switch (v.action()) {
+            case "repair" -> {
+                repairPillar(civilization);
                 record(year, EventType.AI_EVENT,
-                        civilization.getName() + "在积累科技点，暂时没有研究得起的项目", AI_EVENT_RARITY);
-            } else {
-                unlockNode(year, civilization, node);
+                        "【" + civilization.getName() + "】专注修复内政【" + goalDirection(civilization) + "】"
+                                + thoughtNote, rarity);
             }
-            return;
+            case "ally" -> {
+                Civilization ally = findCivilization(v.targetCivId());
+                if (ally == null || ally.getPopulation() <= 0 || ally.getId() == civilization.getId()) { return; }
+                civilization.formAlliance(ally.getId());
+                ally.formAlliance(civilization.getId());
+                civilization.adjustCredibility(3);
+                remember(civilization, year, "结盟", ally, "与" + ally.getName() + "结盟", 0.7);
+                remember(ally, year, "结盟", civilization, "与" + civilization.getName() + "结盟", 0.7);
+                Civilization rival = worstRivalOf(civilization, ally, null);
+                record(year, EventType.AI_EVENT,
+                        "【" + civilization.getName() + "】与【" + ally.getName() + "】缔结同盟"
+                                + (rival == null ? "。" : "，共同对抗【" + rival.getName() + "】。")
+                                + thoughtNote, rarity);
+            }
+            case "betray" -> {
+                Civilization victim = findCivilization(v.targetCivId());
+                if (victim == null || victim.getPopulation() <= 0) { return; }
+                civilization.breakAlliance(victim.getId());
+                victim.breakAlliance(civilization.getId());
+                if (intrigue != null) {
+                    intrigue.breakNonAggression(civilization.getId(), victim.getId());
+                }
+                civilization.adjustCredibility(-25);
+                remember(victim, year, "背叛", civilization, civilization.getName() + "背叛了我们", -1.0);
+                remember(civilization, year, "背叛", victim, "我们背弃了" + victim.getName(), -0.5);
+                record(year, EventType.AI_EVENT,
+                        "【背盟】" + civilization.getName() + "背弃了与" + victim.getName()
+                                + "的盟约（国际信誉 -25）！" + thoughtNote, Math.max(rarity, 75));
+            }
+            case "attack" -> {
+                Civilization target = findCivilization(v.targetCivId());
+                if (target == null || target.getPopulation() <= 0 || target.getId() == civilization.getId()) { return; }
+                if (v.treatyBreach()) {
+                    civilization.breakAlliance(target.getId());
+                    target.breakAlliance(civilization.getId());
+                    if (intrigue != null) {
+                        intrigue.breakNonAggression(civilization.getId(), target.getId());
+                    }
+                    civilization.adjustCredibility(-25);
+                    remember(target, year, "背叛", civilization, civilization.getName() + "撕毁条约突袭我们", -1.0);
+                    record(year, EventType.WAR,
+                            "【违约突袭】" + civilization.getName() + "撕毁与" + target.getName()
+                                    + "的条约发动突袭（信誉 -25）！", 82);
+                }
+                String detail = resolveWar(year, civilization, target);
+                int jitter = random.nextInt(MajorEventRules.WAR_RARITY_JITTER + 1);
+                record(year, EventType.WAR,
+                        "【" + civilization.getName() + "】（" + backgroundOf(civilization, target) + "）向【"
+                                + target.getName() + "】宣战（" + detail + "）。",
+                        MajorEventRules.warRarity(totalTech(), jitter));
+                if (intrigue != null && target.getPopulation() > 0) {
+                    intrigue.onPlayerAttack(civilization.getId(), target.getId());
+                }
+                considerSeed((int) civilization.getId(),
+                        "战争：" + civilization.getName() + "攻打" + target.getName() + "（目标 id=" + target.getId() + "）");
+            }
+            case "expand" -> {
+                bumpPillars(civilization, 0, -4, 4, 0);
+                record(year, EventType.AI_EVENT,
+                        "【" + civilization.getName() + "】向外扩张" + expandOne(civilization)
+                                + thoughtNote, rarity);
+            }
+            case "research" -> {
+                TechNode node = pickResearch(civilization);
+                if (node != null) {
+                    unlockNode(year, civilization, node);
+                }
+            }
+            case "secret_pact" -> {
+                if (intrigue != null) {
+                    intrigue.formAiSecretPact(civilization.getId(), v.targetCivId(), v.thirdCivId());
+                }
+            }
+            case "envoy_player" -> {
+                int targetPid = (int) v.targetCivId();
+                int lastYear = lastDiplomacyYearByCiv.getOrDefault(targetPid, -100);
+                if (isPlayerControlledCiv(targetPid) && year - lastYear >= DIPLOMACY_COOLDOWN_YEARS) {
+                    lastDiplomacyYearByCiv.put(targetPid, year);
+                    String msg = v.diplomaticMessage().isBlank()
+                            ? "【" + civilization.getName() + "】遣使前来商讨两国局势。"
+                            : "【" + civilization.getName() + "】使节：" + v.diplomaticMessage();
+                    record(year, EventType.AI_EVENT, msg, DiplomacyAction.REQUEST.getRarity());
+                    enqueueDiplomacy(targetPid, new PendingDiplomacy(civilization.getId(), civilization.getName(),
+                            DiplomacyAction.REQUEST.name(), "外交来使", v.decisionText(), msg, year));
+                }
+            }
+            case "nothing" -> {
+                // 静默蓄力，不刷屏
+            }
+            default -> {
+                applyEffects(year, civilization, 0, AI_DECISION_TECH_GAIN);
+                bumpPillars(civilization, 4, 0, -2, 0);
+                if (rarity >= AI_EVENT_RARITY) {
+                    record(year, EventType.AI_EVENT,
+                            "【" + civilization.getName() + "】专注发展【科技】（+" + AI_DECISION_TECH_GAIN + "）"
+                                    + thoughtNote, rarity);
+                }
+            }
         }
-        if (text.contains("迁徙")) {
-            bumpPillars(civilization, 0, 2, -2, 0);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】举族迁徙" + expandOne(civilization)
-                            + "（" + civilization.personalityLabel() + "）。",
-                    AI_EVENT_RARITY);
-            return;
-        }
-        if (text.contains("按兵不动") || text.contains("观望")) { return; }
-        if (text.contains("科技")) {
-            int gain = (int) clamp(effects.path("tech").asLong(AI_DECISION_TECH_GAIN),
-                    -AI_EFFECT_LIMIT, AI_EFFECT_LIMIT);
-            applyEffects(year, civilization, 0, gain);
-            bumpPillars(civilization, 6, 0, -4, 0);
-            record(year, EventType.AI_EVENT,
-                    "【" + civilization.getName() + "】专注发展【科技】（" + civilization.personalityLabel()
-                            + "，科技 +" + gain + "）。",
-                    AI_EVENT_RARITY);
-            return;
-        }
-        applyEffects(year, civilization,
-                clamp(effects.path("population").asLong(0), -AI_EFFECT_LIMIT, AI_EFFECT_LIMIT),
-                (int) clamp(effects.path("tech").asLong(0), -AI_EFFECT_LIMIT, AI_EFFECT_LIMIT));
-        record(year, EventType.AI_EVENT, civilization.getName() + "的决策：" + (text.isEmpty() ? "调整" : text),
-                AI_EVENT_RARITY);
     }
 
     private Civilization resolveDecisionTarget(Civilization actor, JsonNode decision) {
@@ -1568,7 +1912,7 @@ public class EvolutionEngine {
         if (next < profile.extinctionPopulation()) {
             record(year, EventType.EXTINCTION, civilization.getName() + "人口凋零，文明灭亡",
                     MajorEventRules.extinctionRarity());
-            civilization.setPopulation(0L);
+            world.extinguishCivilization(civilization);
             return;
         }
         civilization.setPopulation(Math.min(MAX_POPULATION, next));
@@ -1619,7 +1963,9 @@ public class EvolutionEngine {
             balance = "攻方吃亏";
         }
         double attrition = TerrainCalculator.moveAttrition(moveCost);
-        if (attrition > 0.0) { attackerLossRate = clamp(attackerLossRate + attrition, 0.0, 0.90); }
+        double climateAttr = contested == null ? 0.0 : contested.climateMoveAttrition(world.getPlanet().getTemperature());
+        double totalAttr = attrition + climateAttr;
+        if (totalAttr > 0.0) { attackerLossRate = clamp(attackerLossRate + totalAttr, 0.0, 0.90); }
         noteWar(attacker, defender);
         attacker.breakAlliance(defender.getId());
         defender.breakAlliance(attacker.getId());
@@ -1647,6 +1993,9 @@ public class EvolutionEngine {
         String terrainNote = (contested != null && defenseBonus >= 20)
                 ? "，依托" + contested.getTerrainLabel() + "(+" + defenseBonus + "%防御)"
                 : "";
+        if (contested != null && climateAttr >= 0.05) {
+            terrainNote += "，受" + contested.getClimateLabel() + "气候损耗";
+        }
         return balance + terrainNote + "：攻方损失约 " + Math.round(attackerLossRate * 100)
                 + "% 人口，守方损失约 " + Math.round(defenderLossRate * 100) + "% 人口";
     }
@@ -1832,10 +2181,12 @@ public class EvolutionEngine {
         }
         for (Seed seed : due) {
             final String prompt = buildSproutPrompt(seed, year);
+            final long epoch = worldEpoch.get();
             narrativeExecutor.submit(() -> {
+                if (worldEpoch.get() != epoch) return;
                 try {
                     String reply = aiNarrator.narrate(prompt);
-                    if (reply != null) { pendingSprouts.add(new SproutReply(seed, reply)); }
+                    if (reply != null && worldEpoch.get() == epoch) { pendingSprouts.add(new SproutReply(seed, reply)); }
                 } catch (Exception e) {
                     System.out.println("[因果种子] 发芽请求失败：" + e.getMessage());
                 }
@@ -1965,22 +2316,37 @@ public class EvolutionEngine {
         String fromEra = ERAS[currentEraIndex];
         String toEra = ERAS[targetEraIndex];
         double fromThreshold = ERA_THRESHOLDS[currentEraIndex];
-        double scale = fromThreshold <= 0 ? 1.0 : ERA_THRESHOLDS[targetEraIndex] / fromThreshold;
+        double toThreshold = ERA_THRESHOLDS[targetEraIndex];
+        double scale = fromThreshold <= 0 ? Math.max(1.0, toThreshold) : toThreshold / fromThreshold;
 
-        Civilization player = world.findCivilization(PLAYER_CIV_ID);
-        if (player != null && player.getPopulation() > 0) {
-            long tech = Math.round(player.getTechLevel() * scale);
-            player.setTechLevel((int) Math.min(Integer.MAX_VALUE, tech));
-            for (String type : Civilization.POINT_TYPES) {
-                long points = Math.round((long) player.getPoints(type) * scale);
-                player.setPoints(type, (int) Math.min(Integer.MAX_VALUE, points));
+        Set<Integer> targetIds = new LinkedHashSet<>(playerControlledCivIds());
+        if (targetIds.isEmpty()) targetIds.add((int) PLAYER_CIV_ID);
+        for (int pid : targetIds) {
+            Civilization player = world.findCivilization(pid);
+            if (player == null || player.getPopulation() <= 0) continue;
+            if (fromThreshold <= 0) {
+                int targetTech = Math.max(player.getTechLevel(), (int) Math.round(toThreshold));
+                player.setTechLevel(targetTech);
+                int basePts = Math.max(20, targetEraIndex * 60);
+                for (String type : Civilization.POINT_TYPES) {
+                    player.setPoints(type, Math.max(player.getPoints(type), basePts));
+                }
+            } else {
+                long tech = Math.round(Math.max(1, player.getTechLevel()) * scale);
+                player.setTechLevel((int) Math.min(Integer.MAX_VALUE, Math.max(tech, Math.round(toThreshold))));
+                for (String type : Civilization.POINT_TYPES) {
+                    long points = Math.round((long) player.getPoints(type) * scale);
+                    player.setPoints(type, (int) Math.min(Integer.MAX_VALUE, points));
+                }
             }
         }
         currentEraIndex = targetEraIndex;
 
         narrateEraSkip(fromEra, toEra, scale);
-        return "你的文明跨过漫长岁月，从" + fromEra + "进入了" + toEra
-                + "（你的科技与五种资源点 ×" + String.format("%.2f", scale) + "）";
+        return fromThreshold <= 0
+                ? "你的文明跨过漫长岁月，从" + fromEra + "进入了" + toEra + "（科技跃升至 " + Math.round(toThreshold) + " 并补足各系资源点）"
+                : "你的文明跨过漫长岁月，从" + fromEra + "进入了" + toEra
+                        + "（你的科技与五种资源点 ×" + String.format("%.2f", scale) + "）";
     }
 
     private void narrateEraSkip(String fromEra, String toEra, double scale) {
@@ -2021,32 +2387,26 @@ public class EvolutionEngine {
     }
 
     private void clearWorldState() {
+        world.resetRegionMap();
         world.clearCivilizations();
         world.setYear(0);
         currentEraIndex = 0;
         gameOver = false;
         gameOverReason = null;
+        gameOverByExtinction = false;
+        endlessMode = false;
         food = INITIAL_FOOD;
         resources = INITIAL_RESOURCES;
         lastFoodProduction = 0;
         foodBalance = 0;
         foodRatio = 1.0;
-        world.getPlanet().setTemperature(INITIAL_TEMPERATURE);
-        world.getPlanet().setHabitability(INITIAL_HABITABILITY);
+        world.getPlanet().resetClimate();
         stateLock.withWriteLock(events::clear);
         if (worldMapper != null) worldMapper.clearEvents();
-        pendingAiReplies.clear();
-        pendingSprouts.clear();
-        pendingGoals.clear();
+        clearAsyncQueuesAndRuntimeState();
         stateLock.withWriteLock(seeds::clear);
-        nextCivilizationId = 1;
         world.resetCivilizationIdCounter();
         chaosLevel = 0;
-        chaosAccumulated = 0;
-        chaosAccumulatedReason = null;
-        playerPeaceYears = 0;
-        coalitionMembers.clear();
-        stateLock.withWriteLock(pendingDiplomacyQueues::clear);
         for (GameplayTickHook hook : resolvedHooks()) { hook.onReset(); }
     }
 
@@ -2097,8 +2457,13 @@ public class EvolutionEngine {
         resetWorldImpl();   // 已持有写锁，直接复用 resetWorldImpl
 
         int total = cfg.minCivs() + random.nextInt(cfg.maxCivs() - cfg.minCivs() + 1);
+        Set<String> usedNames = new LinkedHashSet<>();
+        for (Civilization existing : world.getCivilizations()) {
+            if (existing.getName() != null) usedNames.add(existing.getName());
+        }
         for (int i = 2; i <= total; i++) {
-            world.spawnCivilization("文明-" + i, 1000L);
+            String civName = CivNameGenerator.pickUniqueName(usedNames, random);
+            world.spawnCivilization(civName, 1000L);
         }
 
         int eraThreshold = (int) ERA_THRESHOLDS[
@@ -2203,7 +2568,7 @@ public class EvolutionEngine {
             if (grown < profile.extinctionPopulation()) {
                 record(year, EventType.EXTINCTION, civilization.getName() + "人口凋零，文明灭亡",
                         MajorEventRules.extinctionRarity());
-                civilization.setPopulation(0L);
+                world.extinguishCivilization(civilization);
                 continue;
             }
             civilization.setPopulation(Math.min(MAX_POPULATION, grown));
@@ -2292,6 +2657,18 @@ public class EvolutionEngine {
         return civilization.getId() % 2 == 0;
     }
 
+    /** 供玩家主动研究（WorldController/ChatController）统一调用，补齐文化 +10、威望 +15。 */
+    public void unlockNodeForPlayer(int year, Civilization civilization, TechNode node) {
+        TechTree.pay(civilization, node);
+        TechTree.unlock(civilization, node);
+        civilization.setTechLevel(civilization.getTechLevel() + node.techBonus());
+        civilization.addCulture(CULTURE_ON_TECH_BREAKTHROUGH);
+        civilization.addPrestige(PRESTIGE_ON_TECH_BREAKTHROUGH);
+        record(year, EventType.PLAYER_COMMAND,
+                "【" + civilization.getName() + "】解锁了科技【" + node.name() + "】（科技 +" + node.techBonus() + "）。",
+                RESEARCH_RARITY_PLAYER);
+    }
+
     private void unlockNode(int year, Civilization civilization, TechNode node) {
         TechTree.pay(civilization, node);
         TechTree.unlock(civilization, node);
@@ -2302,7 +2679,7 @@ public class EvolutionEngine {
                 "【" + civilization.getName() + "】的学者发明了【" + node.name() + "】，举国欢庆"
                         + ("（" + civilization.personalityLabel() + "，科技 +" + node.techBonus() + "）")
                         + "。",
-                RESEARCH_RARITY);
+                isPlayerControlledCiv(civilization.getId()) ? RESEARCH_RARITY_PLAYER : RESEARCH_RARITY);
     }
 
     private String disasterName(double tech) {
@@ -2315,11 +2692,13 @@ public class EvolutionEngine {
     }
 
     private void checkDisaster(int year) {
-        if (random.nextDouble() >= profile.disasterChance() * FALLBACK_EVENT_FACTOR) { return; }
+        double climateDisasterMult = ClimateSystem.disasterChanceMultiplier(world.getPlanet());
+        if (random.nextDouble() >= profile.disasterChance() * FALLBACK_EVENT_FACTOR * climateDisasterMult) { return; }
         Civilization civilization = randomAliveCivilization();
         if (civilization == null) { return; }
         double tech = totalTech();
-        String name = disasterName(tech);
+        String regional = ClimateSystem.pickRegionalDisaster(world, civilization, random);
+        String name = regional != null ? regional : disasterName(tech);
         double baseSeverity = 0.1 + random.nextDouble() * 0.25;
         double techFactor = Math.max(0.05, 1.0 - tech / 22000.0);
         double severity = baseSeverity * techFactor;
@@ -2327,7 +2706,7 @@ public class EvolutionEngine {
         if (left < profile.extinctionPopulation()) {
             record(year, EventType.EXTINCTION, civilization.getName() + "人口凋零，文明灭亡",
                     MajorEventRules.extinctionRarity());
-            civilization.setPopulation(0L);
+            world.extinguishCivilization(civilization);
         } else {
             civilization.setPopulation(left);
         }
@@ -2347,6 +2726,8 @@ public class EvolutionEngine {
         if (random.nextDouble() >= 0.04 * FALLBACK_EVENT_FACTOR * warChanceFactor(a)) { return; }
         Civilization b = randomAliveCivilization();
         if (a == null || b == null || a == b) { return; }
+        DiplomacyIntrigueService intrigue = resolvedIntrigueService();
+        if (intrigue != null && intrigue.hasNonAggression(a.getId(), b.getId())) { return; }
         String detail = resolveWar(year, a, b);
         int jitter = random.nextInt(MajorEventRules.WAR_RARITY_JITTER + 1);
         record(year, EventType.WAR,
@@ -2361,7 +2742,7 @@ public class EvolutionEngine {
         if (left < profile.extinctionPopulation()) {
             record(year, EventType.EXTINCTION, civilization.getName() + "人口凋零，文明灭亡",
                     MajorEventRules.extinctionRarity());
-            civilization.setPopulation(0L);
+            world.extinguishCivilization(civilization);
             return;
         }
         civilization.setPopulation(left);
@@ -2393,7 +2774,11 @@ public class EvolutionEngine {
         long split = splitPopulation(source);
         if (split <= 0) { return; }
         source.setPopulation(source.getPopulation() - split);
-        String name = "文明-" + nextCivilizationId++;
+        Set<String> usedNames = new LinkedHashSet<>();
+        for (Civilization existing : world.getCivilizations()) {
+            if (existing.getName() != null) usedNames.add(existing.getName());
+        }
+        String name = CivNameGenerator.pickSplitName(source.getName(), usedNames, random);
         Civilization civilization = world.spawnCivilization(name, split);
         record(year, EventType.CIVILIZATION_BIRTH, civilization.getName() + "从" + source.getName()
                 + "分裂诞生，分裂人口 " + split, MajorEventRules.civilizationBirthRarity());

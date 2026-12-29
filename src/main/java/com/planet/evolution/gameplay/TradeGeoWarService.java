@@ -16,10 +16,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
+import com.planet.evolution.model.Planet;
 import com.planet.evolution.model.Region;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.PlayerService;
+import com.planet.evolution.simulation.ClimateSystem;
 import com.planet.evolution.simulation.EventType;
+import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.GameEvent;
 
 /** Wave 2 商路、气候工程与多回合战争系统：丝绸之路(#11)、变暖/核冬天/超级工程(#12)、围城战役(#13)。 */
@@ -40,7 +43,17 @@ public class TradeGeoWarService implements GameplayTickHook {
     public record GeoProject(String id, String type, int regionId, String regionName,
             Integer targetRegionId, String targetRegionName, long ownerCivId, int builtYear, String summary) {}
     public record GeoState(boolean ok, int globalWarmingIndex, int nuclearWinterYears,
-            List<GeoProject> projects, List<Integer> bridgedRegions, String statusNote) {}
+            List<GeoProject> projects, List<Integer> bridgedRegions, String statusNote,
+            double temperature, double habitability, double carbonLevel,
+            String climatePhase, String climatePhaseLabel, String activeAnomaly, int anomalyYearsLeft) {
+        /** 向后兼容旧 6 参构造器。 */
+        public GeoState(boolean ok, int globalWarmingIndex, int nuclearWinterYears,
+                List<GeoProject> projects, List<Integer> bridgedRegions, String statusNote) {
+            this(ok, globalWarmingIndex, nuclearWinterYears, projects, bridgedRegions, statusNote,
+                    Planet.DEFAULT_TEMPERATURE, Planet.DEFAULT_HABITABILITY, Planet.DEFAULT_CARBON_LEVEL,
+                    "STABLE", "气候温和", "", 0);
+        }
+    }
     public record ProjectResult(boolean ok, GeoProject project, String message) {}
 
     public record Campaign(String id, long attackerCivId, String attackerName,
@@ -103,6 +116,8 @@ public class TradeGeoWarService implements GameplayTickHook {
     private final PlayerService playerService;
     private volatile ObjectProvider<ChronicleCouncilArenaService> councilProvider;
     private volatile ChronicleCouncilArenaService directCouncil;
+    @Autowired(required = false) private CreationForgeService creationForge;
+    @Autowired(required = false) private EvolutionEngine engine;
 
     @Autowired(required = false)
     public void setCouncilProvider(ObjectProvider<ChronicleCouncilArenaService> provider) {
@@ -159,6 +174,8 @@ public class TradeGeoWarService implements GameplayTickHook {
             nuclearWinterYears = 0;
             stage60Done = false;
             stage85Done = false;
+            world.getPlanet().setNuclearWinterActive(false);
+            world.getPlanet().setCleanEnergyProjects(0);
         });
     }
 
@@ -234,7 +251,20 @@ public class TradeGeoWarService implements GameplayTickHook {
             nuclearWinterYears = Math.max(0, snap.nuclearWinterYears());
             stage60Done = snap.stage60Done();
             stage85Done = snap.stage85Done();
+            syncPlanetFlagsLocked();
         });
+    }
+
+    private void syncPlanetFlagsLocked() {
+        Planet planet = world.getPlanet();
+        if (planet == null) return;
+        planet.setNuclearWinterActive(nuclearWinterYears > 0);
+        planet.setClimateAccordActive(hasPolicy("CLIMATE_ACCORD"));
+        int cleanCount = 0;
+        for (GeoProject gp : projects) {
+            if ("CLEAN_ENERGY".equals(gp.type())) cleanCount++;
+        }
+        planet.setCleanEnergyProjects(cleanCount);
     }
 
     // ==================== #11 丝绸之路商路 ====================
@@ -361,12 +391,16 @@ public class TradeGeoWarService implements GameplayTickHook {
 
     public GeoState getGeoState() {
         return stateLock.withReadLock(() -> {
+            Planet p = world.getPlanet();
             int idx = (int) Math.round(globalWarmingIndex);
             String note = nuclearWinterYears > 0
                     ? ("核冬天持续中（剩余 " + nuclearWinterYears + " 年），全球农业严重减产！")
                     : (idx >= 85 ? "极危：草原荒漠化风险爆发！" : (idx >= 60 ? "警示：冻土融化，气候剧变。" : "气候整体平稳。"));
             return new GeoState(true, idx, nuclearWinterYears, List.copyOf(projects),
-                    List.copyOf(bridgedRegions), note);
+                    List.copyOf(bridgedRegions), note,
+                    p.getTemperature(), p.getHabitability(), p.getCarbonLevel(),
+                    p.getClimatePhase(), p.climatePhaseLabel(),
+                    p.getActiveClimateAnomaly(), p.getAnomalyYearsLeft());
         });
     }
 
@@ -374,6 +408,7 @@ public class TradeGeoWarService implements GameplayTickHook {
         if (years <= 0) return;
         stateLock.withWriteLock(() -> {
             nuclearWinterYears += years;
+            world.getPlanet().setNuclearWinterActive(true);
             emitEvent(world.getYear(), EventType.DISASTER, 85,
                     "核冬阴云笼罩行星！预计持续 " + nuclearWinterYears + " 年，各地粮食骤减。", null);
         });
@@ -433,22 +468,68 @@ public class TradeGeoWarService implements GameplayTickHook {
                     }
                     owner.addPoints(Civilization.POINT_PRODUCTION, -15);
                     bridgedRegions.add(regionId);
+                    String extra = "";
+                    if (targetRegionId != null && targetRegionId > 0 && targetRegionId != regionId
+                            && world.getRegionMap().get(targetRegionId) != null) {
+                        world.getRegionMap().addBidirectionalNeighbor(regionId, targetRegionId);
+                        extra = "，并打通至「" + world.getRegionMap().get(targetRegionId).getName() + "」通道";
+                    }
                     GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
-                            "BRIDGE", regionId, r.getName(), null, null, pid, world.getYear(),
-                            "「" + r.getName() + "」跨海大桥/铁路竣工，行军消耗减半并提升年产");
+                            "BRIDGE", regionId, r.getName(), targetRegionId, null, pid, world.getYear(),
+                            "「" + r.getName() + "」跨海大桥/铁路竣工" + extra + "，行军消耗减半并提升年产");
                     projects.add(gp);
                     emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
                     yield new ProjectResult(true, gp, gp.summary());
                 }
-                default -> new ProjectResult(false, null, "未知工程类型，可选 CANAL / GREENING / BRIDGE");
+                case "REFOREST" -> {
+                    String terr = r.getTerrain() == null ? "" : r.getTerrain().toLowerCase();
+                    if (!Set.of("plains", "desert", "mountain", "tundra").contains(terr)) {
+                        yield new ProjectResult(false, null, "生态造林仅可建于平原/沙漠/山地/苔原区域");
+                    }
+                    if (owner.getPoints(Civilization.POINT_PRODUCTION) < 12) {
+                        yield new ProjectResult(false, null, "生态造林需要 12 工业点");
+                    }
+                    owner.addPoints(Civilization.POINT_PRODUCTION, -12);
+                    r.setFertility(r.getFertility() + 15);
+                    Planet planet = world.getPlanet();
+                    planet.setCarbonLevel(planet.getCarbonLevel() - 25.0);
+                    globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 10.0);
+                    GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                            "REFOREST", regionId, r.getName(), null, null, pid, world.getYear(),
+                            "「" + r.getName() + "」完成生态造林，土壤肥力 +15，大气 CO₂ -25ppm");
+                    projects.add(gp);
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
+                    yield new ProjectResult(true, gp, gp.summary());
+                }
+                case "CLEAN_ENERGY" -> {
+                    if (owner.getPoints(Civilization.POINT_PRODUCTION) < 18
+                            || owner.getPoints(Civilization.POINT_SCIENCE) < 10) {
+                        yield new ProjectResult(false, null, "清洁能源网需要 18 工业点与 10 科研点");
+                    }
+                    owner.addPoints(Civilization.POINT_PRODUCTION, -18);
+                    owner.addPoints(Civilization.POINT_SCIENCE, -10);
+                    Planet planet = world.getPlanet();
+                    planet.setCarbonLevel(planet.getCarbonLevel() - 40.0);
+                    globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 18.0);
+                    GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                            "CLEAN_ENERGY", regionId, r.getName(), null, null, pid, world.getYear(),
+                            "「" + r.getName() + "」建成清洁能源网，大气 CO₂ -40ppm 并永久降低排放");
+                    projects.add(gp);
+                    syncPlanetFlagsLocked();
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GEO, gp.summary(), regionId);
+                    yield new ProjectResult(true, gp, gp.summary());
+                }
+                default -> new ProjectResult(false, null, "未知工程类型，可选 CANAL / GREENING / BRIDGE / REFOREST / CLEAN_ENERGY");
             };
         });
     }
 
     private void tickClimate(int year) {
+        syncPlanetFlagsLocked();
         if (nuclearWinterYears > 0) {
             nuclearWinterYears--;
             globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 2.0);
+            world.getPlanet().setNuclearWinterActive(nuclearWinterYears > 0);
             for (Civilization c : world.aliveCivilizations()) {
                 c.addPoints(Civilization.POINT_FOOD, -1);
             }
@@ -466,6 +547,10 @@ public class TradeGeoWarService implements GameplayTickHook {
             double delta = Math.min(1.0, (avgTech - 2400) / 3000.0);
             if (hasPolicy("CLIMATE_ACCORD")) delta *= 0.5;
             globalWarmingIndex = Math.min(100.0, globalWarmingIndex + delta);
+        }
+        double planetWarming = ClimateSystem.warmingIndexFromPlanet(world.getPlanet());
+        if (world.getPlanet().getCarbonLevel() > 280.0) {
+            globalWarmingIndex = Math.max(globalWarmingIndex, planetWarming);
         }
         if (!stage60Done && globalWarmingIndex >= 60.0) {
             stage60Done = true;
@@ -524,6 +609,25 @@ public class TradeGeoWarService implements GameplayTickHook {
             if (target.getOwnerCivId() == pid) return new CampaignActionResult(false, null, "目标区域已属己方");
             if (!from.getNeighbors().contains(targetRegionId)) {
                 return new CampaignActionResult(false, null, "两区域不接壤（可先修筑运河打通）");
+            }
+            boolean dup = campaigns.stream().anyMatch(c -> "ACTIVE".equals(c.status) && c.targetRegionId == targetRegionId && c.attackerCivId == pid);
+            if (dup) {
+                return new CampaignActionResult(false, null, "对该区域已有一场进行中的围城战役");
+            }
+            if (att.getPoints(Civilization.POINT_MILITARY) < 10 && att.totalPoints() < 10) {
+                return new CampaignActionResult(false, null, "发起围城战役需要至少 10 军事点或总资源点");
+            }
+            if (att.getPoints(Civilization.POINT_MILITARY) >= 10) att.addPoints(Civilization.POINT_MILITARY, -10);
+            else att.addPoints(Civilization.POINT_FOOD, -Math.min(att.getPoints(Civilization.POINT_FOOD), 10));
+            if (target.getOwnerCivId() > 0) {
+                Civilization def = world.findCivilization(target.getOwnerCivId());
+                if (def != null && def.getPopulation() > 0) {
+                    att.breakAlliance(def.getId());
+                    def.breakAlliance(att.getId());
+                    att.adjustRelation(def.getId(), -20);
+                    def.adjustRelation(att.getId(), -20);
+                    if (engine != null) engine.noteWar(att, def);
+                }
             }
             CampaignState cs = new CampaignState("CMP-" + UUID.randomUUID().toString().substring(0, 6),
                     pid, Math.max(0L, target.getOwnerCivId()), fromRegionId, targetRegionId, world.getYear());
@@ -618,14 +722,21 @@ public class TradeGeoWarService implements GameplayTickHook {
         Civilization att = world.findCivilization(cs.attackerCivId);
         if (target == null || att == null) return "战役结束";
         int oldOwnerId = target.getOwnerCivId();
+        Civilization def = null;
         if (oldOwnerId > 0 && oldOwnerId != att.getId()) {
-            Civilization def = world.findCivilization(oldOwnerId);
+            def = world.findCivilization(oldOwnerId);
             if (def != null) def.removeRegion(target.getId());
         }
         target.setOwnerCivId((int) att.getId());
         att.addRegion(target.getId());
+        if (creationForge != null) creationForge.transferWondersInRegion(target.getId(), att.getId());
         world.exploreAround(att);
         String msg = att.getName() + " 围城破城，正式占领「" + target.getName() + "」！";
+        if (def != null && def.getTerritory().isEmpty() && def.getPopulation() > 0) {
+            world.extinguishCivilization(def);
+            msg += " " + def.getName() + " 丧失最后一块领土，正式灭亡！";
+            emitEvent(year, EventType.EXTINCTION, 85, def.getName() + " 丧失全部领土，文明灭亡。", target.getId());
+        }
         emitEvent(year, EventType.PLAYER_COMMAND, RARITY_WAR + 10, msg, target.getId());
         return msg;
     }

@@ -53,13 +53,59 @@ public class SaveService {
             int civilizationCount, long fileSize) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record DynamicRegionSave(int id, String name, int ownerCivId, List<Integer> neighbors,
+            String terrain, int elevation, int fertility, String strategicResource) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record WorldSave(int year, String planetName, double temperature, double habitability,
             double food, double resources, int currentEraIndex,
             List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
             String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
             Map<Integer, String> regionTerrains, Integer chaosLevel,
             Map<Integer, Set<Integer>> civExploredRegions,
-            Map<String, JsonNode> gameplayStates) {
+            Map<String, JsonNode> gameplayStates,
+            List<DynamicRegionSave> dynamicRegions,
+            Map<Integer, Integer> regionFertilities,
+            Boolean gameOverByExtinction,
+            Boolean endlessMode,
+            Double carbonLevel,
+            String climatePhase,
+            String activeClimateAnomaly,
+            Integer anomalyYearsLeft,
+            Double anomalyTempDelta) {
+
+        /** 兼容旧 22 参构造。 */
+        public WorldSave(int year, String planetName, double temperature, double habitability,
+                double food, double resources, int currentEraIndex,
+                List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
+                String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
+                Map<Integer, String> regionTerrains, Integer chaosLevel,
+                Map<Integer, Set<Integer>> civExploredRegions,
+                Map<String, JsonNode> gameplayStates,
+                List<DynamicRegionSave> dynamicRegions,
+                Map<Integer, Integer> regionFertilities,
+                Boolean gameOverByExtinction,
+                Boolean endlessMode) {
+            this(year, planetName, temperature, habitability, food, resources, currentEraIndex,
+                    civilizations, events, exploredRegionIds, researchMode, seeds, gameOver, gameOverReason,
+                    regionTerrains, chaosLevel, civExploredRegions, gameplayStates, dynamicRegions,
+                    regionFertilities, gameOverByExtinction, endlessMode,
+                    null, null, null, null, null);
+        }
+
+        /** 兼容旧 18 参构造。 */
+        public WorldSave(int year, String planetName, double temperature, double habitability,
+                double food, double resources, int currentEraIndex,
+                List<CivilizationSave> civilizations, List<GameEvent> events, List<Integer> exploredRegionIds,
+                String researchMode, List<Seed> seeds, boolean gameOver, String gameOverReason,
+                Map<Integer, String> regionTerrains, Integer chaosLevel,
+                Map<Integer, Set<Integer>> civExploredRegions,
+                Map<String, JsonNode> gameplayStates) {
+            this(year, planetName, temperature, habitability, food, resources, currentEraIndex,
+                    civilizations, events, exploredRegionIds, researchMode, seeds, gameOver, gameOverReason,
+                    regionTerrains, chaosLevel, civExploredRegions, gameplayStates, null, null, null, null,
+                    null, null, null, null, null);
+        }
 
         /** 兼容旧 17 参构造。 */
         public WorldSave(int year, String planetName, double temperature, double habitability,
@@ -70,22 +116,40 @@ public class SaveService {
                 Map<Integer, Set<Integer>> civExploredRegions) {
             this(year, planetName, temperature, habitability, food, resources, currentEraIndex,
                     civilizations, events, exploredRegionIds, researchMode, seeds, gameOver, gameOverReason,
-                    regionTerrains, chaosLevel, civExploredRegions, null);
+                    regionTerrains, chaosLevel, civExploredRegions, null, null, null, null, null,
+                    null, null, null, null, null);
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record CivilizationSave(long id, String name, int foundedYear, long population, int techLevel,
             List<Integer> territory, Integer science, Integer welfare, Integer resource, Integer military,
             List<String> unlockedTechs, String personality, Map<String, Integer> relations,
             List<Memory> memories, String shortTermGoal, String longTermGoal, Integer goalProgress,
             Map<String, Integer> points, Map<String, Double> multipliers, Integer peaceYears,
-            Integer unrest, Integer culture, Integer prestige, Integer tension, Set<Long> allies) {}
+            Integer unrest, Integer culture, Integer prestige, Integer tension, Set<Long> allies,
+            Integer credibility, String consolidatedMemory, String secretPlan, Integer lastConsolidatedYear) {
+
+        /** 兼容旧 25 参构造。 */
+        public CivilizationSave(long id, String name, int foundedYear, long population, int techLevel,
+                List<Integer> territory, Integer science, Integer welfare, Integer resource, Integer military,
+                List<String> unlockedTechs, String personality, Map<String, Integer> relations,
+                List<Memory> memories, String shortTermGoal, String longTermGoal, Integer goalProgress,
+                Map<String, Integer> points, Map<String, Double> multipliers, Integer peaceYears,
+                Integer unrest, Integer culture, Integer prestige, Integer tension, Set<Long> allies) {
+            this(id, name, foundedYear, population, techLevel, territory, science, welfare, resource, military,
+                    unlockedTechs, personality, relations, memories, shortTermGoal, longTermGoal, goalProgress,
+                    points, multipliers, peaceYears, unrest, culture, prestige, tension, allies,
+                    null, null, null, null);
+        }
+    }
 
     private final World world;
     private final EvolutionEngine engine;
     private final WorldMapper worldMapper;
     private final ObjectMapper objectMapper;
     private final WorldStateLock stateLock;
+    private final Object fileWriteLock = new Object();
     private volatile List<GameplayTickHook> directHooks = List.of();
     private volatile ObjectProvider<GameplayTickHook> hookProvider;
 
@@ -147,21 +211,23 @@ public class SaveService {
     public void save() { saveWithResult(); }
 
     public String saveWithResult() {
-        File tmp = new File(SAVE_TMP_PATH);
-        try {
-            WorldSave save = snapshot();
-            File file = new File(SAVE_PATH);
-            File parent = file.getParentFile();
-            if (parent != null && !parent.isDirectory()) parent.mkdirs();
-            objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp, save);
-            replaceFile(tmp, file);
-            log.info("世界已存档到 {}（年份 {}，文明 {} 个，事件 {} 条）",
-                    SAVE_PATH, save.year(), save.civilizations().size(), save.events().size());
-            return null;
-        } catch (Exception e) {
-            if (tmp.isFile()) tmp.delete();
-            log.error("写入存档失败，已忽略：{}", e.getMessage(), e);
-            return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        synchronized (fileWriteLock) {
+            File tmp = new File(SAVE_TMP_PATH);
+            try {
+                WorldSave save = snapshot();
+                File file = new File(SAVE_PATH);
+                File parent = file.getParentFile();
+                if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp, save);
+                replaceFile(tmp, file);
+                log.info("世界已存档到 {}（年份 {}，文明 {} 个，事件 {} 条）",
+                        SAVE_PATH, save.year(), save.civilizations().size(), save.events().size());
+                return null;
+            } catch (Exception e) {
+                if (tmp.isFile()) tmp.delete();
+                log.error("写入存档失败，已忽略：{}", e.getMessage(), e);
+                return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
         }
     }
 
@@ -222,13 +288,24 @@ public class SaveService {
                         c.getShortTermGoal(), c.getLongTermGoal(), c.getGoalProgress(),
                         new LinkedHashMap<>(c.pointMap()), mults, c.getPeaceYears(),
                         c.getUnrest(), c.getCulture(), c.getPrestige(), c.getTension(),
-                        new LinkedHashSet<>(c.getAllies())));
+                        new LinkedHashSet<>(c.getAllies()),
+                        c.getCredibility(), c.getConsolidatedMemory(), c.getSecretPlan(), c.getLastConsolidatedYear()));
                 civExplored.put((int) c.getId(), new LinkedHashSet<>(c.getExploredRegions()));
             }
             List<GameEvent> events = new ArrayList<>();
             for (GameEvent e : worldMapper.selectEvents()) if (e != null) events.add(e);
             Map<Integer, String> terrains = new LinkedHashMap<>();
-            for (Region r : world.getRegionMap().all()) terrains.put(r.getId(), r.getTerrain());
+            Map<Integer, Integer> fertilities = new LinkedHashMap<>();
+            List<DynamicRegionSave> dynamicRegions = new ArrayList<>();
+            for (Region r : world.getRegionMap().all()) {
+                terrains.put(r.getId(), r.getTerrain());
+                fertilities.put(r.getId(), r.getFertility());
+                if (r.getId() > 30) {
+                    dynamicRegions.add(new DynamicRegionSave(r.getId(), r.getName(), r.getOwnerCivId(),
+                            new ArrayList<>(r.getNeighbors()), r.getTerrain(), r.getElevation(),
+                            r.getFertility(), r.getStrategicResource()));
+                }
+            }
             Map<String, JsonNode> gameplayStates = new LinkedHashMap<>();
             for (GameplayTickHook hook : resolvedHooks()) {
                 String key = hook.stateKey();
@@ -240,7 +317,10 @@ public class SaveService {
                     engine.getFood(), engine.getResources(), engine.currentEraIndex(), civs, events,
                     world.exploredRegionIds(), engine.getResearchMode(), engine.getSeeds(),
                     engine.isGameOver(), engine.getGameOverReason(), terrains, engine.getChaosLevel(),
-                    civExplored, gameplayStates);
+                    civExplored, gameplayStates, dynamicRegions, fertilities,
+                    engine.isGameOverByExtinction(), engine.isEndlessMode(),
+                    p.getCarbonLevel(), p.getClimatePhase(), p.getActiveClimateAnomaly(),
+                    p.getAnomalyYearsLeft(), p.getAnomalyTempDelta());
         });
     }
 
@@ -250,7 +330,21 @@ public class SaveService {
             if (save.planetName() != null) p.setName(save.planetName());
             p.setTemperature(save.temperature());
             p.setHabitability(save.habitability());
+            p.setCarbonLevel(save.carbonLevel() == null ? Planet.DEFAULT_CARBON_LEVEL : save.carbonLevel());
+            p.setClimatePhase(save.climatePhase() == null ? "STABLE" : save.climatePhase());
+            p.setActiveClimateAnomaly(save.activeClimateAnomaly() == null ? "" : save.activeClimateAnomaly());
+            p.setAnomalyYearsLeft(save.anomalyYearsLeft() == null ? 0 : save.anomalyYearsLeft());
+            p.setAnomalyTempDelta(save.anomalyTempDelta() == null ? 0.0 : save.anomalyTempDelta());
 
+            world.resetRegionMap();
+            engine.clearAsyncQueuesAndRuntimeState();
+            if (save.dynamicRegions() != null) {
+                for (DynamicRegionSave dr : save.dynamicRegions()) {
+                    if (dr == null) continue;
+                    world.getRegionMap().restoreDynamicRegion(dr.id(), dr.name(), dr.ownerCivId(),
+                            dr.neighbors(), dr.terrain(), dr.elevation(), dr.fertility(), dr.strategicResource());
+                }
+            }
             world.clearCivilizations();
             if (save.civilizations() != null) {
                 for (CivilizationSave c : save.civilizations()) {
@@ -272,9 +366,14 @@ public class SaveService {
                     civ.replaceMemories(c.memories());
                     civ.replaceGoals(c.shortTermGoal(), c.longTermGoal(), c.goalProgress());
                     civ.replaceAllies(c.allies());
+                    civ.setCredibility(c.credibility() == null ? Civilization.CREDIBILITY_INITIAL : c.credibility());
+                    civ.setConsolidatedMemory(c.consolidatedMemory());
+                    civ.setSecretPlan(c.secretPlan());
+                    civ.setLastConsolidatedYear(c.lastConsolidatedYear() == null ? 0 : c.lastConsolidatedYear());
                     world.restoreCivilization(civ);
                 }
             }
+            world.syncCivIdCounter();
             world.setYear(save.year());
             world.restoreExploration(save.exploredRegionIds(), PLAYER_CIV_ID);
             if (save.civExploredRegions() != null) {
@@ -290,13 +389,23 @@ public class SaveService {
                     if (r != null && t != null) r.setTerrain(t);
                 });
             }
+            if (save.regionFertilities() != null) {
+                save.regionFertilities().forEach((id, f) -> {
+                    Region r = world.getRegionMap().get(id);
+                    if (r != null && f != null) r.setFertility(f);
+                });
+            }
             List<GameEvent> events = new ArrayList<>();
             if (save.events() != null) for (GameEvent e : save.events()) if (e != null) events.add(e);
             worldMapper.replaceEvents(events);
             engine.restoreState(save.food(), save.resources(), save.currentEraIndex());
             if (save.researchMode() != null) engine.setResearchMode(save.researchMode());
             engine.replaceSeeds(save.seeds());
-            engine.restoreGameOver(save.gameOver(), save.gameOverReason());
+            boolean byExt = save.gameOverByExtinction() != null
+                    ? save.gameOverByExtinction()
+                    : (save.gameOverReason() != null && save.gameOverReason().contains("灭亡"));
+            engine.restoreGameOver(save.gameOver(), save.gameOverReason(), byExt);
+            engine.setEndlessMode(Boolean.TRUE.equals(save.endlessMode()));
             engine.setChaosLevel(save.chaosLevel() == null ? 0 : save.chaosLevel());
             List<GameplayTickHook> hooks = resolvedHooks();
             for (GameplayTickHook hook : hooks) {

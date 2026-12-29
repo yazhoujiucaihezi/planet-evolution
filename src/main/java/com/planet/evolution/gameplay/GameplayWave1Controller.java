@@ -29,17 +29,20 @@ public class GameplayWave1Controller {
     }
 
     @PostMapping("/api/intrigue/negotiate")
-    public DiplomacyIntrigueService.NegotiateResult negotiate(@RequestBody NegotiateReq req) {
+    public DiplomacyIntrigueService.NegotiateResult negotiate(@RequestBody(required = false) NegotiateReq req) {
+        if (req == null) return new DiplomacyIntrigueService.NegotiateResult(false, 0, "", "", "NEUTRAL", 0, null, "请求体不能为空");
         return intrigue.negotiate(req.sessionId(), req.targetCivId(), req.message());
     }
 
     @PostMapping("/api/intrigue/treaty/sign")
-    public DiplomacyIntrigueService.TreatySignResult signTreaty(@RequestBody SignTreatyReq req) {
+    public DiplomacyIntrigueService.TreatySignResult signTreaty(@RequestBody(required = false) SignTreatyReq req) {
+        if (req == null) return new DiplomacyIntrigueService.TreatySignResult(false, "请求体不能为空", null);
         return intrigue.signTreaty(req.sessionId(), req.offerId());
     }
 
     @PostMapping("/api/intrigue/secret-pact")
-    public DiplomacyIntrigueService.PactResult secretPact(@RequestBody SecretPactReq req) {
+    public DiplomacyIntrigueService.PactResult secretPact(@RequestBody(required = false) SecretPactReq req) {
+        if (req == null) return new DiplomacyIntrigueService.PactResult(false, "请求体不能为空", null);
         return intrigue.formSecretPact(req.sessionId(), req.allyCivId(), req.victimCivId());
     }
 
@@ -51,7 +54,8 @@ public class GameplayWave1Controller {
     }
 
     @PostMapping("/api/intrigue/espionage")
-    public DiplomacyIntrigueService.EspionageResult espionage(@RequestBody EspionageReq req) {
+    public DiplomacyIntrigueService.EspionageResult espionage(@RequestBody(required = false) EspionageReq req) {
+        if (req == null) return new DiplomacyIntrigueService.EspionageResult(false, false, false, "", 0, "", 0, 0, "请求体不能为空");
         return intrigue.runEspionage(req.sessionId(), req.targetCivId(), req.missionType(), req.regionId(), req.thirdCivId());
     }
 
@@ -63,17 +67,20 @@ public class GameplayWave1Controller {
     }
 
     @PostMapping("/api/creations/wonder")
-    public CreationForgeService.ForgeWonderResult forgeWonder(@RequestBody WonderReq req) {
+    public CreationForgeService.ForgeWonderResult forgeWonder(@RequestBody(required = false) WonderReq req) {
+        if (req == null) return new CreationForgeService.ForgeWonderResult(false, null, "请求体不能为空");
         return forge.forgeWonder(req.sessionId(), req.regionId(), req.name(), req.description());
     }
 
     @PostMapping("/api/creations/doctrine")
-    public CreationForgeService.ForgeDoctrineResult forgeDoctrine(@RequestBody DoctrineReq req) {
+    public CreationForgeService.ForgeDoctrineResult forgeDoctrine(@RequestBody(required = false) DoctrineReq req) {
+        if (req == null) return new CreationForgeService.ForgeDoctrineResult(false, null, "请求体不能为空");
         return forge.forgeDoctrine(req.sessionId(), req.kind(), req.name(), req.tenet());
     }
 
     @PostMapping("/api/creations/unit")
-    public CreationForgeService.ForgeUnitResult forgeUnit(@RequestBody UnitReq req) {
+    public CreationForgeService.ForgeUnitResult forgeUnit(@RequestBody(required = false) UnitReq req) {
+        if (req == null) return new CreationForgeService.ForgeUnitResult(false, null, "请求体不能为空");
         return forge.forgeUnit(req.sessionId(), req.name(), req.concept());
     }
 

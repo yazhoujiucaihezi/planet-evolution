@@ -11,12 +11,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
 
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Region;
 import com.planet.evolution.model.RegionMap;
 import com.planet.evolution.simulation.GameEvent;
+import com.planet.evolution.ws.WorldBroadcaster;
 
 /**
  * 有界内存实现：时间倍率、暂停标记、环形缓冲历史事件列表 + 按区域轻量索引。
@@ -41,17 +43,24 @@ public class WorldMapperImpl implements WorldMapper {
 
     /** 事件环形队列（旧 -> 新）。所有对 events / regionIndex 的读写均持 events 监视器。 */
     private final Deque<GameEvent> events = new ArrayDeque<>();
-    /** 静态区域 id -> 名称（用于插入时 O(30) 快速建索引，零正则开销）。 */
-    private final Map<Integer, String> staticRegions;
+    /** 静态区域 id -> 名称（按名称长度倒序，避免「东南亚」误命中「南亚」）。 */
+    private final List<Map.Entry<Integer, String>> staticRegionsByLen;
     /** 区域 id -> 最近事件（旧 -> 新，上限 MAX_EVENTS_PER_REGION）。 */
     private final Map<Integer, Deque<GameEvent>> regionIndex = new LinkedHashMap<>();
+    @Autowired(required = false)
+    private volatile WorldBroadcaster broadcaster;
+
+    public void setBroadcaster(WorldBroadcaster broadcaster) {
+        this.broadcaster = broadcaster;
+    }
 
     public WorldMapperImpl() {
-        Map<Integer, String> map = new LinkedHashMap<>();
+        List<Map.Entry<Integer, String>> list = new ArrayList<>();
         for (Region region : new RegionMap().all()) {
-            map.put(region.getId(), region.getName());
+            list.add(Map.entry(region.getId(), region.getName()));
         }
-        this.staticRegions = Map.copyOf(map);
+        list.sort((a, b) -> Integer.compare(b.getValue().length(), a.getValue().length()));
+        this.staticRegionsByLen = List.copyOf(list);
     }
 
     @Override
@@ -69,18 +78,15 @@ public class WorldMapperImpl implements WorldMapper {
         if (event == null) {
             return;
         }
-        synchronized (events) {
-            GameEvent stored = assignIdLocked(event);
-            events.addLast(stored);
-            while (events.size() > MAX_EVENTS) {
-                events.pollFirst();
-            }
-            indexEventLocked(stored);
+        GameEvent stored = insertAndReturnQuiet(event);
+        WorldBroadcaster b = this.broadcaster;
+        if (b != null && stored != null) {
+            b.broadcastEvents(List.of(stored));
         }
     }
 
-    /** 插入并返回带单调递增 id 的事件，供广播使用。 */
-    public GameEvent insertAndReturn(GameEvent event) {
+    /** 插入并返回带单调递增 id 的事件（不自动广播，供 WorldServiceImpl 批量广播使用，避免重复推送）。 */
+    public GameEvent insertAndReturnQuiet(GameEvent event) {
         if (event == null) {
             return null;
         }
@@ -93,6 +99,11 @@ public class WorldMapperImpl implements WorldMapper {
             indexEventLocked(stored);
             return stored;
         }
+    }
+
+    /** 插入并返回带单调递增 id 的事件，供广播使用。 */
+    public GameEvent insertAndReturn(GameEvent event) {
+        return insertAndReturnQuiet(event);
     }
 
     private GameEvent assignIdLocked(GameEvent event) {
@@ -108,13 +119,16 @@ public class WorldMapperImpl implements WorldMapper {
         if (desc == null || desc.isEmpty()) {
             return;
         }
-        for (Map.Entry<Integer, String> entry : staticRegions.entrySet()) {
-            if (desc.contains(entry.getValue())) {
+        String remaining = desc;
+        for (Map.Entry<Integer, String> entry : staticRegionsByLen) {
+            String name = entry.getValue();
+            if (remaining.contains(name)) {
                 Deque<GameEvent> bucket = regionIndex.computeIfAbsent(entry.getKey(), k -> new ArrayDeque<>());
                 bucket.addLast(event);
                 while (bucket.size() > MAX_EVENTS_PER_REGION) {
                     bucket.pollFirst();
                 }
+                remaining = remaining.replace(name, "\0");
             }
         }
     }
@@ -176,6 +190,10 @@ public class WorldMapperImpl implements WorldMapper {
                     result.add(descIt.next());
                 }
                 return result;
+            }
+            // 静态 30 区域已做长地名优先索引（避免「东南亚」串入「南亚」），桶空直接返回空列表
+            if (regionId <= 30) {
+                return List.of();
             }
             // 动态区域（不在静态 30 区域内）回退按名称倒序扫
             if (regionName == null || regionName.isBlank()) {

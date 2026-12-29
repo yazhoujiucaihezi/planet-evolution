@@ -46,6 +46,37 @@ public class World {
     public Planet getPlanet() { return planet; }
     public List<Civilization> getCivilizations() { return Collections.unmodifiableList(civilizations); }
     public void resetCivilizationIdCounter() { nextCivilizationId = 1; }
+    public long peekNextCivilizationId() { return nextCivilizationId; }
+    public void resetRegionMap() { regionMap.resetToDefault(); }
+
+    /** 统一灭国处理：人口归零、释放全部领土为无主地（避免死国僵尸地）并解除双向同盟。 */
+    public List<Integer> extinguishCivilization(Civilization civ) {
+        if (civ == null) return List.of();
+        civ.setPopulation(0L);
+        List<Integer> released = new ArrayList<>(civ.getTerritory());
+        for (Integer rid : released) {
+            Region r = regionMap.get(rid);
+            if (r != null && r.getOwnerCivId() == (int) civ.getId()) {
+                r.setOwnerCivId(Region.UNOWNED);
+            }
+            civ.removeRegion(rid);
+        }
+        for (Civilization other : civilizations) {
+            if (other.getId() != civ.getId()) {
+                other.breakAlliance(civ.getId());
+                civ.breakAlliance(other.getId());
+            }
+        }
+        return released;
+    }
+
+    public void syncCivIdCounter() {
+        long max = 0;
+        for (Civilization c : civilizations) {
+            if (c != null && c.getId() > max) max = c.getId();
+        }
+        nextCivilizationId = max + 1;
+    }
 
     public List<Civilization> aliveCivilizations() {
         List<Civilization> alive = new ArrayList<>();

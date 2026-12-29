@@ -215,12 +215,18 @@
       } else {
         for (const h of history) {
           const role = String(h.role || h.speaker || '').toLowerCase();
-          const isPlayer = role === 'player' || role === 'user';
+          const myName = civNameById(B.getPlayerCivId ? B.getPlayerCivId() : null);
+          const isPlayer = h.fromPlayer === true
+            || (h.speakerCivId && B.getPlayerCivId && Number(h.speakerCivId) === Number(B.getPlayerCivId()))
+            || role === 'player' || role === 'user'
+            || (myName && h.speaker === myName);
           const div = document.createElement('div');
           div.className = 'exp-msg ' + (isPlayer ? 'player' : 'ai');
           const rl = document.createElement('div');
           rl.className = 'exp-msg-role';
-          rl.textContent = isPlayer ? '我方使节' : (civNameById($('negTargetCiv')?.value) + (h.mood ? ` · ${h.mood}` : ''));
+          rl.textContent = isPlayer
+            ? (`${h.speaker || '我方使节'}`)
+            : (`${h.speaker || civNameById($('negTargetCiv')?.value)}${h.mood ? ` · ${h.mood}` : ''}`);
           const body = document.createElement('div');
           body.textContent = String(h.content || h.text || h.message || '');
           div.appendChild(rl);
@@ -243,7 +249,7 @@
             treatiesEl,
             `${t.type || '条约'} · ${t.summary || ''}`,
             t.expiresYear ? `有效期至 Y${t.expiresYear}` : '永久生效',
-            t.partyNames || ''
+            t.partyNames || `${civNameById(t.civA)} ⇄ ${civNameById(t.civB)}`
           );
         }
       }
@@ -260,7 +266,7 @@
           appendCard(
             pactEl,
             `密约：联手【${p.allyName || civNameById(p.allyCivId)}】背刺【${p.victimName || civNameById(p.victimCivId)}】`,
-            p.createdYear ? `Y${p.createdYear}` : '',
+            (p.formedYear ?? p.createdYear) ? `Y${p.formedYear ?? p.createdYear}` : '',
             p.triggered ? '已触发' : '潜伏待机'
           );
         }
@@ -379,9 +385,21 @@
     try {
       const res = await B.api(B.withSession(`/api/intrigue/diary/${encodeURIComponent(civId)}`), { cache: 'no-store' });
       if (res && res.ok) {
-        if (status) status.textContent = `已解锁【${civNameById(civId)}】秘密日记`;
+        const cred = typeof res.credibility === 'number' ? res.credibility : null;
+        const credTag = cred === null ? '' : ` · 国际信誉 ${cred}/100`;
+        if (status) {
+          status.textContent = `已解锁【${civNameById(civId)}】秘密日记${credTag}`;
+          if (cred !== null) {
+            status.style.color = cred >= 75 ? '#73d18d' : (cred >= 45 ? '#e8be6b' : '#ff6b6b');
+          } else {
+            status.style.color = '';
+          }
+        }
+        if (res.consolidatedMemory && String(res.consolidatedMemory).trim()) {
+          appendCard(list, '📜 长期战略档案', '记忆压缩', String(res.consolidatedMemory).trim());
+        }
         const entries = Array.isArray(res.entries) ? res.entries : [];
-        if (entries.length === 0) setListEmpty(list, '对方暂无秘密日记记录');
+        if (entries.length === 0 && !res.consolidatedMemory) setListEmpty(list, '对方暂无秘密日记记录');
         for (const e of entries) {
           appendCard(list, `Y${e.year ?? '?'} · ${e.intent || '独白'}`, '', e.thought || '');
         }
@@ -864,7 +882,7 @@
   function syncGeoFields() {
     const t = $('geoProjectType')?.value || 'CANAL';
     const wrap = $('geoTargetWrap');
-    if (wrap) wrap.hidden = t === 'GREENING';
+    if (wrap) wrap.hidden = (t === 'GREENING' || t === 'REFOREST' || t === 'CLEAN_ENERGY');
   }
 
   function renderTradeRoutesOnMap() {
@@ -1020,6 +1038,20 @@
       const txt = $('geoWarmingText');
       if (bar) bar.style.width = `${warming}%`;
       if (txt) txt.textContent = `${warming} / 100`;
+      const tEl = $('geoTempText');
+      if (tEl) tEl.textContent = `${Number(data && typeof data.temperature === 'number' ? data.temperature : 15.0).toFixed(1)}°C`;
+      const pEl = $('geoPhaseBadge');
+      if (pEl) pEl.textContent = (data && data.climatePhaseLabel) || '气候温和';
+      const cEl = $('geoCarbonText');
+      if (cEl) cEl.textContent = `${Math.round(Number(data && typeof data.carbonLevel === 'number' ? data.carbonLevel : 280))} ppm`;
+      const hEl = $('geoHabText');
+      if (hEl) hEl.textContent = Number(data && typeof data.habitability === 'number' ? data.habitability : 1.0).toFixed(2);
+      const aEl = $('geoAnomalyBadge');
+      if (aEl) {
+        const anom = (data && data.activeAnomaly) || '';
+        const left = Number(data && data.anomalyYearsLeft) || 0;
+        aEl.textContent = anom ? `活跃异象：${anom}${left > 0 ? `（剩余 ${left} 年）` : ''}` : '当前无自然气候异象';
+      }
       const wb = $('geoWinterBadge');
       if (wb) {
         const yrs = Number(data && data.nuclearWinterYears) || 0;
@@ -1045,9 +1077,10 @@
   async function buildGeoProject() {
     const projectType = $('geoProjectType')?.value || 'CANAL';
     const regionId = Number($('geoRegionId')?.value || 0);
-    const targetRegionId = projectType === 'GREENING' ? null : Number($('geoTargetRegionId')?.value || 0);
+    const singleRegion = projectType === 'GREENING' || projectType === 'REFOREST' || projectType === 'CLEAN_ENERGY';
+    const targetRegionId = singleRegion ? null : Number($('geoTargetRegionId')?.value || 0);
     if (!regionId) { B.showError('请选择工程区域'); return; }
-    if (projectType !== 'GREENING' && (!targetRegionId || targetRegionId === regionId)) {
+    if (!singleRegion && (!targetRegionId || targetRegionId === regionId)) {
       B.showError('运河/跨海大桥需要两个不同区域');
       return;
     }
@@ -1228,8 +1261,8 @@
       ]);
       if (td) _routesCache = Array.isArray(td) ? td : ((td.routes) || []);
       if (wd) _campaignsCache = Array.isArray(wd) ? wd : ((wd.campaigns) || []);
-      renderTradeRoutesOnMap();
-      renderCampaignsOnMap();
+      if (B.redrawMapOverlays) B.redrawMapOverlays();
+      else { renderTradeRoutesOnMap(); renderCampaignsOnMap(); }
     } catch (e) { /* ignore */ }
   }
 
@@ -1249,6 +1282,7 @@
     $('courtModal')?.addEventListener('click', (e) => { if (e.target === $('courtModal')) $('courtModal').hidden = true; });
 
     $('openTradeGeoModal')?.addEventListener('click', () => openTradeGeoModal('trade'));
+    $('climateHudStat')?.addEventListener('click', () => openTradeGeoModal('geo'));
     $('closeTradeGeoModal')?.addEventListener('click', () => { $('tradeGeoModal').hidden = true; });
     $('tradeGeoModal')?.addEventListener('click', (e) => { if (e.target === $('tradeGeoModal')) $('tradeGeoModal').hidden = true; });
 
@@ -1478,7 +1512,7 @@
 
   async function respondCrisis(response) {
     if (response === 'BETRAY_HUMANITY') {
-      const ok = await B.openConfirmModal('投靠外星舰队', '确认背叛全人类成为“球奸”？全文明关系将暴跌 -80，世界混乱度 +40！', '悍然投敌', '再想想');
+      const ok = await B.openConfirmModal('投靠外星舰队', '确认背叛全人类成为“球奸”？全文明关系将暴跌 -80，本国民怨 +40！', '悍然投敌', '再想想');
       if (!ok) return;
     }
     try {
@@ -1632,6 +1666,9 @@
     const bar = $('timelapseBar');
     if (!bar) return;
     bar.hidden = false;
+    if (B.setTimelapseActive) B.setTimelapseActive(true);
+    const borderLayer = $('mapBorderLayer');
+    if (borderLayer) borderLayer.style.opacity = '0.15';
     try {
       const data = await B.api('/api/history/timeline', { cache: 'no-store' });
       _tlFrames = (data && Array.isArray(data.frames)) ? data.frames : [];
@@ -1652,6 +1689,9 @@
     stopTimelapsePlay();
     const bar = $('timelapseBar');
     if (bar) bar.hidden = true;
+    if (B.setTimelapseActive) B.setTimelapseActive(false);
+    const borderLayer = $('mapBorderLayer');
+    if (borderLayer) borderLayer.style.opacity = '';
     if (B.invalidateMapCache) B.invalidateMapCache();
     B.refresh().catch(() => {});
   }
@@ -1730,7 +1770,7 @@
       if (policies.length === 0) setListEmpty(polEl, '尚无已通过的全球法案');
       for (const p of policies) {
         const title = typeof p === 'string' ? (COUNCIL_CODE_LABELS[p] || p) : (COUNCIL_CODE_LABELS[p.code] || p.title || p.code);
-        const body = typeof p === 'string' ? '' : (p.summary || p.description || '');
+        const body = typeof p === 'string' ? '' : (p.summary || p.description || (p.targetName ? `目标文明：${p.targetName}` : ''));
         appendCard(polEl, `✓ ${title}`, (p && p.passedYear) ? `Y${p.passedYear}` : '生效中', body);
       }
     }
@@ -1986,14 +2026,8 @@
     $('arenaModal')?.addEventListener('click', (e) => { if (e.target === $('arenaModal')) $('arenaModal').hidden = true; });
     $('arenaSpectateBtn')?.addEventListener('click', toggleArenaSpectate);
 
-    document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
-      for (const id of ['arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal', 'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal']) {
-        const el = $(id);
-        if (el && !el.hidden) { el.hidden = true; return; }
-      }
-      if ($('timelapseBar') && !$('timelapseBar').hidden) closeTimelapseBar();
-    });
+    // ESC 统一由 app.js 弹窗栈管理（避免嵌套弹窗被连关两层）
+    window.PlanetCloseTimelapse = closeTimelapseBar;
 
     // 自我迭代：地区详情扩展徽章卡 + 读档/新局全状态同步 + 天道神迹扩散特效
     let _heroesCache = [];
@@ -2121,6 +2155,8 @@
     B.registerMapOverlay(renderCampaignsOnMap);
     if (B.registerRegionDetailHook) B.registerRegionDetailHook(renderRegionExpansionBadges);
     if (B.registerWorldResetHook) B.registerWorldResetHook(syncAllExpansionStates);
+    if (B.registerPeriodicSyncHook) B.registerPeriodicSyncHook(syncAllExpansionStates);
+    window.PlanetOpenIntrigue = (tab, targetId) => openIntrigueModal(tab || 'neg', targetId || null);
     syncAllExpansionStates();
   }
 
