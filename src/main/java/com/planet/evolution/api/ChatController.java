@@ -35,6 +35,7 @@ import com.planet.evolution.gameplay.GlobalMarketService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.PublicOpinionMediaService;
+import com.planet.evolution.gameplay.MilitaryDoctrineService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -110,6 +111,12 @@ public class ChatController {
             "^(?:举行|发起|召开)(减税|国防|绿色转型|宪政改革)公投$");
     private static final Pattern WORLD_EXPO_PATTERN = Pattern.compile(
             "^(?:举办|召开)(?:世界博览会|国际文化节|世博会)$");
+    private static final Pattern MIL_DOCTRINE_PATTERN = Pattern.compile(
+            "^(?:国防|军事)(?:学说|战略)?(?:切换为|设为|改为)(本土防御|机械化突击|蓝水投送|无人机网电)$");
+    private static final Pattern MIL_CONSCRIPTION_PATTERN = Pattern.compile(
+            "^(?:兵役|征兵)(?:制度)?(?:切换为|设为|改为)(职业志愿兵|混合义务兵|战时总动员)$");
+    private static final Pattern MIL_EXERCISE_PATTERN = Pattern.compile(
+            "^(?:举行|开展|启动)(三军联合演习|联合军演|战略巡航|远洋巡航)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -178,6 +185,7 @@ public class ChatController {
     @Autowired(required = false) private StrategicProgramService strategicProgramService;
     @Autowired(required = false) private RegionalGovernanceService regionalGovernanceService;
     @Autowired(required = false) private PublicOpinionMediaService publicOpinionMediaService;
+    @Autowired(required = false) private MilitaryDoctrineService militaryDoctrineService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -196,6 +204,7 @@ public class ChatController {
     public void setStrategicProgramService(StrategicProgramService s) { this.strategicProgramService = s; }
     public void setRegionalGovernanceService(RegionalGovernanceService r) { this.regionalGovernanceService = r; }
     public void setPublicOpinionMediaService(PublicOpinionMediaService p) { this.publicOpinionMediaService = p; }
+    public void setMilitaryDoctrineService(MilitaryDoctrineService m) { this.militaryDoctrineService = m; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -577,6 +586,37 @@ public class ChatController {
             }
             if (WORLD_EXPO_PATTERN.matcher(compact).matches()) {
                 var res = publicOpinionMediaService.launchSoftPower(sessionId, PublicOpinionMediaService.SOFT_EXPO, null);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+        }
+        if (militaryDoctrineService != null) {
+            Matcher mdm = MIL_DOCTRINE_PATTERN.matcher(compact);
+            if (mdm.matches()) {
+                String doc = switch (mdm.group(1)) {
+                    case "机械化突击" -> MilitaryDoctrineService.DOC_BLITZ;
+                    case "蓝水投送" -> MilitaryDoctrineService.DOC_BLUE_WATER;
+                    case "无人机网电" -> MilitaryDoctrineService.DOC_DRONE_CYBER;
+                    default -> MilitaryDoctrineService.DOC_DEFENSE;
+                };
+                var res = militaryDoctrineService.setDoctrine(sessionId, doc);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            Matcher mcm = MIL_CONSCRIPTION_PATTERN.matcher(compact);
+            if (mcm.matches()) {
+                String law = switch (mcm.group(1)) {
+                    case "混合义务兵" -> MilitaryDoctrineService.LAW_SELECTIVE;
+                    case "战时总动员" -> MilitaryDoctrineService.LAW_TOTAL;
+                    default -> MilitaryDoctrineService.LAW_VOLUNTEER;
+                };
+                var res = militaryDoctrineService.setConscription(sessionId, law);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            Matcher mem = MIL_EXERCISE_PATTERN.matcher(compact);
+            if (mem.matches()) {
+                String kind = mem.group(1).contains("巡航")
+                        ? MilitaryDoctrineService.EX_FONOP
+                        : MilitaryDoctrineService.EX_WARGAME;
+                var res = militaryDoctrineService.conductExercise(sessionId, kind);
                 return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
             }
         }

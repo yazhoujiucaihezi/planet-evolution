@@ -22,6 +22,7 @@ import com.planet.evolution.gameplay.BlocAndIntelService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.PublicOpinionMediaService;
+import com.planet.evolution.gameplay.MilitaryDoctrineService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -80,6 +81,8 @@ public class WorldController {
     private RegionalGovernanceService regionalGovernanceService;
     @Autowired(required = false)
     private PublicOpinionMediaService publicOpinionMediaService;
+    @Autowired(required = false)
+    private MilitaryDoctrineService militaryDoctrineService;
 
     public void setTradeGeoWarService(TradeGeoWarService tradeGeoWarService) {
         this.tradeGeoWarService = tradeGeoWarService;
@@ -107,6 +110,10 @@ public class WorldController {
 
     public void setPublicOpinionMediaService(PublicOpinionMediaService publicOpinionMediaService) {
         this.publicOpinionMediaService = publicOpinionMediaService;
+    }
+
+    public void setMilitaryDoctrineService(MilitaryDoctrineService militaryDoctrineService) {
+        this.militaryDoctrineService = militaryDoctrineService;
     }
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
@@ -491,18 +498,21 @@ public class WorldController {
             PublicOpinionMediaService.MediaBonusSummary mediaB = publicOpinionMediaService != null
                     ? publicOpinionMediaService.estimateAnnualBonus(civ.getId())
                     : PublicOpinionMediaService.MediaBonusSummary.ZERO;
+            MilitaryDoctrineService.MilitaryBonusSummary milB = militaryDoctrineService != null
+                    ? militaryDoctrineService.estimateAnnualBonus(civ.getId())
+                    : MilitaryDoctrineService.MilitaryBonusSummary.ZERO;
 
             List<YieldRow> yields = new ArrayList<>(5);
             yields.add(buildYieldRow(civ, Civilization.POINT_FOOD,
-                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear(), gov.foodPerYear() + bloc.foodPerYear() + prog.foodPerYear() + regB.foodPerYear() + mediaB.foodPerYear()));
+                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear(), gov.foodPerYear() + bloc.foodPerYear() + prog.foodPerYear() + regB.foodPerYear() + mediaB.foodPerYear() + milB.foodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_PRODUCTION,
-                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear(), gov.prodPerYear() + bloc.prodPerYear() + prog.prodPerYear() + regB.prodPerYear() + mediaB.prodPerYear()));
+                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear(), gov.prodPerYear() + bloc.prodPerYear() + prog.prodPerYear() + regB.prodPerYear() + mediaB.prodPerYear() + milB.prodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_SCIENCE,
-                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0, gov.sciPerYear() + bloc.sciPerYear() + prog.sciPerYear() + regB.sciPerYear() + mediaB.sciPerYear()));
+                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0, gov.sciPerYear() + bloc.sciPerYear() + prog.sciPerYear() + regB.sciPerYear() + mediaB.sciPerYear() + milB.sciPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_MILITARY,
-                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0, gov.milPerYear() + bloc.milPerYear() + prog.milPerYear() + regB.milPerYear() + mediaB.milPerYear()));
+                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0, gov.milPerYear() + bloc.milPerYear() + prog.milPerYear() + regB.milPerYear() + mediaB.milPerYear() + milB.milPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_CULTURE,
-                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear(), gov.culPerYear() + bloc.culPerYear() + prog.culPerYear() + regB.culPerYear() + mediaB.culPerYear()));
+                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear(), gov.culPerYear() + bloc.culPerYear() + prog.culPerYear() + regB.culPerYear() + mediaB.culPerYear() + milB.culPerYear()));
 
             List<String> resources = new ArrayList<>();
             for (int rid : civ.getTerritory()) {

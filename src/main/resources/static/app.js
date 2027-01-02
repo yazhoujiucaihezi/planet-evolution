@@ -3881,6 +3881,37 @@ function initMapEvents() {
   $('mediaReliefBtn')?.addEventListener('click', () => runMediaAction('/api/media/soft-power', {
     sessionId: sessionId || '', kind: 'HUMANITARIAN_RELIEF', targetCivId: Number($('mediaSoftTarget')?.value || 0),
   }));
+  document.querySelectorAll('[data-mil-doctrine]').forEach((btn) => {
+    btn.addEventListener('click', () => runMilitaryAction('/api/military/doctrine', {
+      sessionId: sessionId || '', doctrine: btn.dataset.milDoctrine || 'TERRITORIAL_DEFENSE',
+    }));
+  });
+  document.querySelectorAll('[data-mil-law]').forEach((btn) => {
+    btn.addEventListener('click', () => runMilitaryAction('/api/military/conscription', {
+      sessionId: sessionId || '', law: btn.dataset.milLaw || 'VOLUNTEER_PRO',
+    }));
+  });
+  $('milWargameBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/exercise', {
+    sessionId: sessionId || '', kind: 'JOINT_WARGAME',
+  }));
+  $('milFonopBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/exercise', {
+    sessionId: sessionId || '', kind: 'FREEDOM_OF_NAV',
+  }));
+  $('milExportLightBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/arms-export', {
+    sessionId: sessionId || '', targetCivId: Number($('milTargetSelect')?.value || 0), tier: 'LIGHT_ARMS',
+  }));
+  $('milExportHeavyBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/arms-export', {
+    sessionId: sessionId || '', targetCivId: Number($('milTargetSelect')?.value || 0), tier: 'HEAVY_SYSTEMS',
+  }));
+  $('milPeacekeepBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/expedition', {
+    sessionId: sessionId || '', kind: 'PEACEKEEPING', targetCivId: Number($('milTargetSelect')?.value || 0),
+  }));
+  $('milAdvisorBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/expedition', {
+    sessionId: sessionId || '', kind: 'MILITARY_ADVISORS', targetCivId: Number($('milTargetSelect')?.value || 0),
+  }));
+  $('milBaseBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/expedition', {
+    sessionId: sessionId || '', kind: 'DETERRENCE_BASE', targetCivId: Number($('milTargetSelect')?.value || 0),
+  }));
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5651,10 +5682,11 @@ let _marketState = null;
 let _summitState = null;
 let _programState = null;
 let _mediaState = null;
+let _militaryState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget', 'media'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget', 'media', 'military'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5670,6 +5702,7 @@ function switchGovTab(tab) {
     summit: $('govPaneSummit'),
     budget: $('govPaneBudget'),
     media: $('govPaneMedia'),
+    military: $('govPaneMilitary'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
@@ -5686,6 +5719,8 @@ function switchGovTab(tab) {
     loadProgramState();
   } else if (_govTab === 'media') {
     loadMediaState();
+  } else if (_govTab === 'military') {
+    loadMilitaryState();
   }
 }
 
@@ -5695,7 +5730,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
 }
 
 function closeGovernanceModal() {
@@ -7145,6 +7180,102 @@ function renderMediaPane() {
         div.className = 'summit-hist-item ok';
         div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.category)}]</b><div>${escapeHtml(h.summary)}</div>`;
         hBox.appendChild(div);
+      }
+    }
+  }
+}
+
+async function loadMilitaryState() {
+  try {
+    const data = await api(withSession('/api/military'), { cache: 'no-store' });
+    _militaryState = data;
+    renderMilitaryPane();
+  } catch (err) {
+    showError('读取国防与军工状态失败：' + err.message);
+  }
+}
+
+async function runMilitaryAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _militaryState = res.state;
+      renderMilitaryPane();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '国防指令已执行', 4500);
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('操作失败：' + err.message);
+  }
+}
+
+function renderMilitaryPane() {
+  const st = _militaryState;
+  if (!st || !st.ok) return;
+  if ($('milReadinessVal')) $('milReadinessVal').textContent = String(st.readiness ?? 55);
+  if ($('milTreasuryVal')) $('milTreasuryVal').textContent = Math.round(st.treasury || 0);
+  if ($('milExportRevVal')) $('milExportRevVal').textContent = Math.round(st.armsExportRevenue || 0);
+  const basesEl = $('milBasesSummary');
+  if (basesEl) {
+    const bases = Array.isArray(st.overseasBaseNames) ? st.overseasBaseNames : [];
+    basesEl.textContent = bases.length > 0
+      ? `已部署海外联防基地（${bases.length}/3）：${bases.join('、')}`
+      : '当前无海外联防基地（上限 3 处）。';
+  }
+  document.querySelectorAll('[data-mil-doctrine]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.milDoctrine === st.doctrine);
+  });
+  document.querySelectorAll('[data-mil-law]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.milLaw === st.conscription);
+  });
+  const exCd = st.exerciseCooldownLeft || 0;
+  if ($('milWargameBtn')) $('milWargameBtn').disabled = exCd > 0;
+  if ($('milFonopBtn')) $('milFonopBtn').disabled = exCd > 0;
+  if ($('milExerciseCooldown')) {
+    $('milExerciseCooldown').textContent = exCd > 0
+      ? `战略演训冷却中：还需 ${exCd} 年`
+      : '可立即开展联合军演或远洋自由航行巡航。';
+  }
+  const sel = $('milTargetSelect');
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+  const exportCd = st.exportCooldownLeft || 0;
+  const expCd = st.expeditionCooldownLeft || 0;
+  if ($('milExportLightBtn')) $('milExportLightBtn').disabled = exportCd > 0;
+  if ($('milExportHeavyBtn')) $('milExportHeavyBtn').disabled = exportCd > 0;
+  if ($('milPeacekeepBtn')) $('milPeacekeepBtn').disabled = expCd > 0;
+  if ($('milAdvisorBtn')) $('milAdvisorBtn').disabled = expCd > 0;
+  if ($('milBaseBtn')) $('milBaseBtn').disabled = expCd > 0;
+  if ($('milExpCooldown')) {
+    const discount = st.doctrine === 'BLUE_WATER_PROJECTION' ? '（蓝水投送享 75 折）' : '';
+    $('milExpCooldown').textContent = `军工出口冷却：${exportCd}y · 远征投送冷却：${expCd}y ${discount}`;
+  }
+  const logBox = $('milOpsLogList');
+  if (logBox) {
+    logBox.textContent = '';
+    const list = Array.isArray(st.opsLog) ? st.opsLog : [];
+    if (list.length === 0) {
+      logBox.innerHTML = '<div class="exp-hint">暂无国防与远征行动记录。</div>';
+    } else {
+      for (const h of list) {
+        const div = document.createElement('div');
+        div.className = 'summit-hist-item ok';
+        div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.category)}]</b><div>${escapeHtml(h.summary)}</div>`;
+        logBox.appendChild(div);
       }
     }
   }
