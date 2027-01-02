@@ -2192,9 +2192,11 @@ function renderLedgerModal() {
     const relText = isSelf ? '—' : `${e.relation >= 0 ? '+' : ''}${e.relation} · ${stanceLabel}`;
     const vassalTag = (e.suzerainCivId && Number(e.suzerainCivId) > 0)
       ? ' <span class="vassal-badge">⛓ 附庸</span>' : '';
+    const regimeTag = e.regimeLabel ? ` <span class="regime-badge">${escapeHtml(e.regimeLabel)}</span>` : '';
+    const blocTag = e.blocName ? ` <span class="bloc-badge">🌐 ${escapeHtml(e.blocName)}</span>` : '';
     tr.innerHTML =
       `<td>${e.rank}</td>` +
-      `<td><b>${escapeHtml(e.name)}</b>${vassalTag} <span style="opacity:0.7;font-size:11px;">(${escapeHtml(e.personality || '-')})</span></td>` +
+      `<td><b>${escapeHtml(e.name)}</b>${vassalTag}${regimeTag}${blocTag} <span style="opacity:0.7;font-size:11px;">(${escapeHtml(e.personality || '-')})</span></td>` +
       `<td>${escapeHtml(e.era || '-')}</td>` +
       `<td>${num(e.population)}</td>` +
       `<td>${num(e.techLevel)}</td>` +
@@ -2895,7 +2897,7 @@ function computeMapSignature(regions) {
     for (let i = 0; i < regions.length; i++) {
       const r = regions[i];
       if (!r) continue;
-      sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}:${r.fortBonus || 0}:${r.infraLevel || 0}:${r.isCapital ? 1 : 0}:${r.suzerainCivId || 0}`;
+      sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}:${r.fortBonus || 0}:${r.infraLevel || 0}:${r.isCapital ? 1 : 0}:${r.suzerainCivId || 0}:${r.blocId || ''}`;
       if (currentLens === 'climate') {
         sig += `:${r.climate || ''}:${Math.round(Number(r.localTemp) || 0)}`;
       } else if (currentLens === 'diplomacy') {
@@ -3291,14 +3293,38 @@ function renderStrategicOverlay(regions) {
   if (list.length === 0) return;
 
   const capByCiv = new Map();
+  const blocCaps = new Map();
   for (const r of list) {
     if (r && r.explored !== false && r.ownerCivId > 0 && r.isCapital) {
       const c = REGION_CENTERS[r.id];
-      if (c) capByCiv.set(Number(r.ownerCivId), { x: c.x, y: c.y, suzerainCivId: Number(r.suzerainCivId || 0) });
+      if (c) {
+        capByCiv.set(Number(r.ownerCivId), { x: c.x, y: c.y, suzerainCivId: Number(r.suzerainCivId || 0) });
+        if (r.blocId) {
+          if (!blocCaps.has(r.blocId)) blocCaps.set(r.blocId, []);
+          blocCaps.get(r.blocId).push({ x: c.x, y: c.y });
+        }
+      }
     }
   }
 
   const frag = document.createDocumentFragment();
+  // 外交视图：同国际集团成员首都青色虚线连线（零 SVG filter）
+  if (currentLens === 'diplomacy') {
+    for (const members of blocCaps.values()) {
+      for (let i = 0; i < members.length; i++) {
+        for (let j = i + 1; j < members.length; j++) {
+          const a = members[i];
+          const b = members[j];
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2 - 18;
+          const bp = document.createElementNS(SVG_NS, 'path');
+          bp.setAttribute('d', `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`);
+          bp.setAttribute('class', 'strategic-bloc-link');
+          frag.appendChild(bp);
+        }
+      }
+    }
+  }
   // 附庸-宗主金色虚线（零 SVG filter 保丝滑）
   for (const [cid, info] of capByCiv.entries()) {
     if (info.suzerainCivId > 0 && info.suzerainCivId !== cid) {
@@ -3372,10 +3398,11 @@ function renderCivLabels(regions) {
     if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
     let g = groups.get(r.ownerCivId);
     if (!g) {
-      g = { id: r.ownerCivId, name: r.ownerCivName || ('文明-' + r.ownerCivId), sumX: 0, sumY: 0, count: 0, isVassal: false };
+      g = { id: r.ownerCivId, name: r.ownerCivName || ('文明-' + r.ownerCivId), sumX: 0, sumY: 0, count: 0, isVassal: false, blocName: '' };
       groups.set(r.ownerCivId, g);
     }
     if (Number(r.suzerainCivId || 0) > 0) g.isVassal = true;
+    if (r.blocName) g.blocName = r.blocName;
     g.sumX += c.x;
     g.sumY += c.y;
     g.count += 1;
@@ -3394,7 +3421,8 @@ function renderCivLabels(regions) {
     txt.setAttribute('font-size', fontSize.toFixed(1));
     txt.setAttribute('class', isPlayer ? 'civ-map-label self' : 'civ-map-label');
     const icon = g.isVassal ? '⛓ ' : (isPlayer ? '♛ ' : '★ ');
-    txt.textContent = `${icon}${g.name}`;
+    const bShort = g.blocName ? ` [${g.blocName.slice(0, 4)}]` : '';
+    txt.textContent = `${icon}${g.name}${bShort}`;
     frag.appendChild(txt);
   }
   layer.appendChild(frag);
@@ -3712,6 +3740,17 @@ function initMapEvents() {
   $('customCivCount')?.addEventListener('input', syncCustomCivSliderUi);
   $('startDefaultEraBtn')?.addEventListener('click', () => startNewGame(_selectedStartEra || 'ancient'));
   $('startCustomGameBtn')?.addEventListener('click', startCustomNewGame);
+
+  // Wave 2：情报暗战与导演沙盒按钮绑定
+  $('govIntelStealBtn')?.addEventListener('click', () => runGovCovertOp('STEAL_TECH'));
+  $('govIntelRebelBtn')?.addEventListener('click', () => runGovCovertOp('FOMENT_REBELLION'));
+  $('govIntelSabotageBtn')?.addEventListener('click', () => runGovCovertOp('CYBER_SABOTAGE'));
+  $('govIntelPropBtn')?.addEventListener('click', () => runGovCovertOp('PROPAGANDA_CAMPAIGN'));
+  $('sbSpawnBtn')?.addEventListener('click', runSandboxSpawn);
+  $('sbEventBtn')?.addEventListener('click', runSandboxEvent);
+  $('sbClimateBtn')?.addEventListener('click', runSandboxClimate);
+  $('sbGrantBtn')?.addEventListener('click', runSandboxGrant);
+  $('sbTransferBtn')?.addEventListener('click', runSandboxTransfer);
 
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
@@ -5497,10 +5536,11 @@ function showNoCivNotice(aliveCivCount) {
 
 // ==================== 国家执政台控制器（真国执政 & 自由国策） ====================
 let _govState = null;
+let _blocState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5509,10 +5549,15 @@ function switchGovTab(tab) {
     decrees: $('govPaneDecrees'),
     factions: $('govPaneFactions'),
     foreign: $('govPaneForeign'),
+    bloc: $('govPaneBloc'),
+    sandbox: $('govPaneSandbox'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
   });
+  if (_govTab === 'bloc' || _govTab === 'sandbox') {
+    loadBlocIntelState();
+  }
 }
 
 async function openGovernanceModal() {
@@ -5521,7 +5566,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await loadGovernanceState();
+  await Promise.all([loadGovernanceState(), loadBlocIntelState()]);
 }
 
 function closeGovernanceModal() {
@@ -5544,15 +5589,31 @@ function renderGovernanceModal() {
   if (!st || !st.ok) return;
   if ($('govNationName')) $('govNationName').textContent = st.civName || '-';
   if ($('govMottoPreview')) {
+    const regTxt = st.regimeLabel ? `政体：${st.regimeLabel} · ` : '';
     $('govMottoPreview').textContent = st.motto
-      ? `国训：「${st.motto}」 · 首都：${st.capitalRegionName || '-'}`
-      : `主权在我 · 首都：${st.capitalRegionName || '-'}`;
+      ? `${regTxt}国训：「${st.motto}」 · 首都：${st.capitalRegionName || '-'}`
+      : `${regTxt}主权在我 · 首都：${st.capitalRegionName || '-'}`;
   }
   if ($('govRenameInput') && document.activeElement !== $('govRenameInput')) {
     $('govRenameInput').value = st.civName || '';
   }
   if ($('govMottoInput') && document.activeElement !== $('govMottoInput')) {
     $('govMottoInput').value = st.motto || '';
+  }
+
+  // 五种宪制政体改革条
+  const regBar = $('govRegimeBar');
+  if (regBar) {
+    regBar.textContent = '';
+    const regimes = Array.isArray(st.regimeCatalog) ? st.regimeCatalog : [];
+    for (const r of regimes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gov-regime-btn' + (st.regime === r.id ? ' active' : '');
+      btn.innerHTML = `<b>${escapeHtml(r.label)}</b><span>${escapeHtml(r.hint)}</span>`;
+      btn.addEventListener('click', () => changeGovRegime(r.id));
+      regBar.appendChild(btn);
+    }
   }
 
   // 年度综合加成条
@@ -6002,6 +6063,283 @@ async function runGovIndependence() {
   } catch (err) {
     showError('独立宣言失败：' + err.message);
   }
+}
+
+async function changeGovRegime(regime) {
+  try {
+    const res = await post('/api/governance/regime', { sessionId: sessionId || '', regime });
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '修宪改制完成！', 4000);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '修宪改制失败');
+    }
+  } catch (err) {
+    showError('修宪改制失败：' + err.message);
+  }
+}
+
+async function loadBlocIntelState() {
+  try {
+    const data = await api(withSession('/api/bloc-intel'), { cache: 'no-store' });
+    _blocState = data;
+    renderBlocIntelPanes();
+  } catch (err) {
+    showError('读取国际集团与情报台失败：' + err.message);
+  }
+}
+
+function renderBlocIntelPanes() {
+  const st = _blocState;
+  if (!st || !st.ok) return;
+
+  // 国际集团面板
+  const sec = $('govBlocSection');
+  if (sec) {
+    sec.textContent = '';
+    if (!st.playerBlocId) {
+      const form = document.createElement('div');
+      form.className = 'gov-bloc-create';
+      form.innerHTML =
+        `<input id="blocCreateName" type="text" maxlength="20" placeholder="创立集团名称，如：星辰防务公约">` +
+        `<select id="blocCreateType">` +
+          `<option value="DEFENSE_PACT">防务公约（军+1.2 · 联合军演）</option>` +
+          `<option value="TRADE_UNION">经贸同盟（产+1.4 粮+1.0 科+0.6）</option>` +
+          `<option value="TECH_ALLIANCE">科研联盟（科+1.8 文+0.8）</option>` +
+          `<option value="AXIS_HEGEMONY">霸权轴心（盟主按成员数获军+产）</option>` +
+        `</select>` +
+        `<button id="blocCreateBtn" class="btn-primary-gold" type="button">创立国际集团</button>`;
+      sec.appendChild(form);
+      form.querySelector('#blocCreateBtn')?.addEventListener('click', runCreateBloc);
+    }
+
+    const blocs = Array.isArray(st.blocs) ? st.blocs : [];
+    const title = document.createElement('div');
+    title.className = 'exp-section-title';
+    title.textContent = `当前世界国际集团（${blocs.length}）`;
+    sec.appendChild(title);
+    if (blocs.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'opacity:0.7;font-size:12px;padding:4px 0;';
+      empty.textContent = '尚未诞生国际集团，率先创立属于你的多边联盟吧！';
+      sec.appendChild(empty);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'gov-bloc-list';
+      for (const b of blocs) {
+        const card = document.createElement('div');
+        card.className = 'gov-bloc-card' + (b.isPlayerMember ? ' is-mine' : '');
+        const memHtml = (b.members || []).map((m) =>
+          `<span class="bloc-badge">${escapeHtml(m.name)}${m.civId === b.leaderCivId ? '★' : ''}</span>`
+        ).join('');
+        card.innerHTML =
+          `<div class="gov-bloc-head"><span>🌐 ${escapeHtml(b.name)}（${escapeHtml(b.typeLabel)}）</span><span>${b.memberCount} 国</span></div>` +
+          `<div style="opacity:0.8;font-size:11px;">${escapeHtml(b.bonusHint)}</div>` +
+          `<div class="gov-bloc-members">${memHtml}</div>`;
+        if (b.isPlayerMember) {
+          const ops = document.createElement('div');
+          ops.className = 'gov-vassal-card-ops';
+          if (b.isPlayerLeader) {
+            const invSel = document.createElement('select');
+            invSel.style.cssText = 'flex:1.2;font-size:11px;padding:3px 6px;border-radius:5px;background:#0a1828;color:#eaf3fb;border:1px solid #35587a;';
+            for (const c of st.otherCivs || []) {
+              const op = document.createElement('option');
+              op.value = String(c.civId);
+              op.textContent = `${c.name}(${c.relation >= 0 ? '+' : ''}${c.relation})`;
+              invSel.appendChild(op);
+            }
+            const invBtn = document.createElement('button');
+            invBtn.type = 'button';
+            invBtn.className = 'btn-primary-gold';
+            invBtn.textContent = '邀约';
+            invBtn.addEventListener('click', () => runInviteBloc(Number(invSel.value || 0)));
+
+            const exBtn = document.createElement('button');
+            exBtn.type = 'button';
+            exBtn.className = 'btn-war-sm';
+            exBtn.disabled = Number(b.exerciseCooldownLeft || 0) > 0;
+            exBtn.textContent = b.exerciseCooldownLeft > 0 ? `军演冷却(${b.exerciseCooldownLeft}y)` : '联合军演';
+            exBtn.addEventListener('click', runJointExercise);
+            ops.appendChild(invSel);
+            ops.appendChild(invBtn);
+            ops.appendChild(exBtn);
+          }
+          const lvBtn = document.createElement('button');
+          lvBtn.type = 'button';
+          lvBtn.textContent = b.isPlayerLeader && b.memberCount <= 1 ? '解散' : '退盟';
+          lvBtn.addEventListener('click', runLeaveBloc);
+          ops.appendChild(lvBtn);
+          card.appendChild(ops);
+        }
+        list.appendChild(card);
+      }
+      sec.appendChild(list);
+    }
+  }
+
+  // 情报暗战目标下拉
+  const others = Array.isArray(st.otherCivs) ? st.otherCivs : [];
+  ['govIntelStealTarget', 'govIntelRebelTarget', 'govIntelSabotageTarget'].forEach((id) => {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    if (others.length === 0) {
+      const op = document.createElement('option');
+      op.value = '';
+      op.textContent = '（暂无存活他国）';
+      sel.appendChild(op);
+      return;
+    }
+    others.forEach((c) => {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（${c.territoryCount}省 · 关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    });
+    if (prev && others.some((c) => String(c.civId) === prev)) sel.value = prev;
+  });
+
+  // 导演沙盒面板填充
+  if ($('sbClimateStatus')) {
+    $('sbClimateStatus').textContent = `当前均温 ${Number(st.globalTemp || 15).toFixed(1)}°C · CO₂ ${Math.round(Number(st.carbonLevel || 280))} ppm`;
+  }
+  const spawnReg = $('sbSpawnRegion');
+  if (spawnReg) {
+    spawnReg.textContent = '';
+    const unowned = Array.isArray(st.unownedRegions) ? st.unownedRegions : [];
+    if (unowned.length === 0) {
+      const op = document.createElement('option');
+      op.value = '';
+      op.textContent = '（暂无无主行省）';
+      spawnReg.appendChild(op);
+    } else {
+      unowned.forEach((r) => {
+        const op = document.createElement('option');
+        op.value = String(r.id);
+        op.textContent = `${r.name}（${r.terrainLabel}）`;
+        spawnReg.appendChild(op);
+      });
+    }
+  }
+  const grantSel = $('sbGrantTarget');
+  if (grantSel) {
+    grantSel.textContent = '';
+    const selfOp = document.createElement('option');
+    selfOp.value = String(st.playerCivId || 0);
+    selfOp.textContent = '我国（当前执政）';
+    grantSel.appendChild(selfOp);
+    others.forEach((c) => {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = c.name;
+      grantSel.appendChild(op);
+    });
+  }
+  const trReg = $('sbTransferRegion');
+  if (trReg) {
+    const prev = trReg.value;
+    trReg.textContent = '';
+    (st.allRegions || []).forEach((r) => {
+      const op = document.createElement('option');
+      op.value = String(r.id);
+      op.textContent = `${r.name}（现属：${r.ownerName}）`;
+      trReg.appendChild(op);
+    });
+    if (prev) trReg.value = prev;
+  }
+  const trOwn = $('sbTransferOwner');
+  if (trOwn) {
+    trOwn.textContent = '';
+    const unOp = document.createElement('option');
+    unOp.value = '0';
+    unOp.textContent = '无主地';
+    trOwn.appendChild(unOp);
+    const selfOp = document.createElement('option');
+    selfOp.value = String(st.playerCivId || 0);
+    selfOp.textContent = '我国（当前执政）';
+    trOwn.appendChild(selfOp);
+    others.forEach((c) => {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = c.name;
+      trOwn.appendChild(op);
+    });
+  }
+}
+
+async function runBlocAction(url, body, isWar = false) {
+  try {
+    const res = await post(url, body);
+    if (res && res.ok) {
+      if (isWar) SoundFX.war(); else SoundFX.expand();
+      showNotice(res.message || '操作已完成', 4200);
+      if (res.state) { _blocState = res.state; renderBlocIntelPanes(); }
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('操作失败：' + err.message);
+  }
+}
+
+function runCreateBloc() {
+  const name = $('blocCreateName')?.value?.trim() || '';
+  const type = $('blocCreateType')?.value || 'DEFENSE_PACT';
+  return runBlocAction('/api/bloc-intel/bloc/create', { sessionId: sessionId || '', name, type });
+}
+function runInviteBloc(targetCivId) {
+  if (!targetCivId) { showError('请先选择受邀国'); return; }
+  return runBlocAction('/api/bloc-intel/bloc/invite', { sessionId: sessionId || '', targetCivId });
+}
+function runJointExercise() {
+  return runBlocAction('/api/bloc-intel/bloc/exercise', { sessionId: sessionId || '' }, true);
+}
+function runLeaveBloc() {
+  return runBlocAction('/api/bloc-intel/bloc/leave', { sessionId: sessionId || '' });
+}
+function runGovCovertOp(opType) {
+  let targetCivId = 0;
+  if (opType === 'STEAL_TECH') targetCivId = Number($('govIntelStealTarget')?.value || 0);
+  else if (opType === 'FOMENT_REBELLION') targetCivId = Number($('govIntelRebelTarget')?.value || 0);
+  else if (opType === 'CYBER_SABOTAGE') targetCivId = Number($('govIntelSabotageTarget')?.value || 0);
+  if (opType !== 'PROPAGANDA_CAMPAIGN' && !targetCivId) {
+    showError('请先选择有效的外国情报目标');
+    return;
+  }
+  return runBlocAction('/api/bloc-intel/covert', { sessionId: sessionId || '', opType, targetCivId }, opType !== 'PROPAGANDA_CAMPAIGN');
+}
+function runSandboxSpawn() {
+  const name = $('sbSpawnName')?.value?.trim() || '';
+  const ridRaw = $('sbSpawnRegion')?.value || '';
+  const pts = Number($('sbSpawnPoints')?.value || 40);
+  return runBlocAction('/api/bloc-intel/sandbox/spawn-nation', {
+    sessionId: sessionId || '', name, regionId: ridRaw ? Number(ridRaw) : null, techLevel: null, startingPoints: pts,
+  });
+}
+function runSandboxEvent() {
+  const category = $('sbEventCategory')?.value || 'GOLDEN_OPPORTUNITY';
+  return runBlocAction('/api/bloc-intel/sandbox/trigger-event', { sessionId: sessionId || '', category }).then(() => {
+    checkPendingInteractiveEvent();
+  });
+}
+function runSandboxClimate() {
+  const carbonDelta = Number($('sbCarbonDelta')?.value || 0);
+  const tempDelta = Number($('sbTempDelta')?.value || 0);
+  return runBlocAction('/api/bloc-intel/sandbox/climate', { sessionId: sessionId || '', carbonDelta, tempDelta });
+}
+function runSandboxGrant() {
+  const targetCivId = Number($('sbGrantTarget')?.value || 0);
+  return runBlocAction('/api/bloc-intel/sandbox/grant', { sessionId: sessionId || '', targetCivId, amount: 50 });
+}
+function runSandboxTransfer() {
+  const regionId = Number($('sbTransferRegion')?.value || 0);
+  const newOwnerCivId = Number($('sbTransferOwner')?.value || 0);
+  return runBlocAction('/api/bloc-intel/sandbox/transfer-region', { sessionId: sessionId || '', regionId, newOwnerCivId });
 }
 
 // 供 expansion.js 扩展模块安全接入（不污染核心逻辑）

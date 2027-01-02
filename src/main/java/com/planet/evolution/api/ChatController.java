@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.ai.AiNarrator;
 import com.planet.evolution.config.WorldStateLock;
+import com.planet.evolution.gameplay.BlocAndIntelService;
 import com.planet.evolution.gameplay.ChronicleCouncilArenaService;
 import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
@@ -69,6 +70,13 @@ public class ChatController {
     private static final Pattern MARTIAL_LAW_PATTERN = Pattern.compile("^(?:宣布|开启|解除)?全国戒严$");
     private static final Pattern ULTIMATUM_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:向|对)([^\\s，,。！!]{1,16}?)(?:发出最后通牒|逼迫称臣|通牒割地|勒索纳贡)(.*)$");
+    private static final Pattern REGIME_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:修宪|改制为|实行|改为)(议会共和制|共和制|联邦制|中央帝国制|帝国制|技术官僚制|人民公社制|公社制)$");
+    private static final Pattern CREATE_BLOC_PATTERN = Pattern.compile(
+            "^(?:成立|创建|建立)(防务|贸易|科研|霸权)?(?:集团|同盟|公约)[:：\\s]+(.{2,20})$");
+    private static final Pattern JOINT_EXERCISE_PATTERN = Pattern.compile("^(?:举行|开展|发起)?联合军演$");
+    private static final Pattern COVERT_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:对|向)([^\\s，,。！!]{1,16}?)(窃取科技|策动内乱|颜色革命|网络破坏|瘫痪设施).*$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -130,6 +138,7 @@ public class ChatController {
     @Autowired(required = false) private ChronicleCouncilArenaService councilService;
     @Autowired(required = false) private CourtHeroService courtHeroService;
     @Autowired(required = false) private GovernanceService governanceService;
+    @Autowired(required = false) private BlocAndIntelService blocAndIntelService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -141,6 +150,7 @@ public class ChatController {
     public void setCouncilService(ChronicleCouncilArenaService c) { this.councilService = c; }
     public void setCourtHeroService(CourtHeroService h) { this.courtHeroService = h; }
     public void setGovernanceService(GovernanceService g) { this.governanceService = g; }
+    public void setBlocAndIntelService(BlocAndIntelService b) { this.blocAndIntelService = b; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -265,6 +275,19 @@ public class ChatController {
                 var r = governanceService.emergencyAction(sessionId, "MARTIAL_LAW");
                 return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
             }
+            Matcher regM = REGIME_FAST_PATH_PATTERN.matcher(compact);
+            if (regM.matches()) {
+                String lbl = regM.group(1);
+                String regId = switch (lbl) {
+                    case "联邦制" -> GovernanceService.REGIME_FEDERATION;
+                    case "中央帝国制", "帝国制" -> GovernanceService.REGIME_EMPIRE;
+                    case "技术官僚制" -> GovernanceService.REGIME_TECHNOCRACY;
+                    case "人民公社制", "公社制" -> GovernanceService.REGIME_COMMUNE;
+                    default -> GovernanceService.REGIME_REPUBLIC;
+                };
+                var r = governanceService.changeRegime(sessionId, regId);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
             Matcher um = ULTIMATUM_FAST_PATH_PATTERN.matcher(compact);
             if (um.matches()) {
                 String rawTarget = um.group(1).trim();
@@ -299,6 +322,42 @@ public class ChatController {
                 int parsed = Integer.parseInt(sm.group(1) != null ? sm.group(1) : sm.group(2));
                 int applied = clockService.setSpeed(Math.max(0, Math.min(100, parsed)));
                 return new CommandResult("速度已设为 " + (applied == 0 ? "0.5×" : applied + "×") + "。", null);
+            }
+        }
+        if (blocAndIntelService != null) {
+            Matcher bm = CREATE_BLOC_PATTERN.matcher(rawText.trim());
+            if (bm.matches()) {
+                String kind = bm.group(1) == null ? "防务" : bm.group(1);
+                String bType = switch (kind) {
+                    case "贸易" -> BlocAndIntelService.TYPE_TRADE;
+                    case "科研" -> BlocAndIntelService.TYPE_TECH;
+                    case "霸权" -> BlocAndIntelService.TYPE_HEGEMONY;
+                    default -> BlocAndIntelService.TYPE_DEFENSE;
+                };
+                var br = blocAndIntelService.createBloc(sessionId, bm.group(2).trim(), bType);
+                return new CommandResult(br.ok() ? br.message() : null, br.ok() ? null : br.message());
+            }
+            if (JOINT_EXERCISE_PATTERN.matcher(compact).matches()) {
+                var er = blocAndIntelService.jointExercise(sessionId);
+                return new CommandResult(er.ok() ? er.message() : null, er.ok() ? null : er.message());
+            }
+            Matcher covM = COVERT_FAST_PATH_PATTERN.matcher(compact);
+            if (covM.matches()) {
+                String rawTarget = covM.group(1).trim();
+                String verb = covM.group(2);
+                String opType = verb.contains("窃取") ? "STEAL_TECH"
+                        : ((verb.contains("网络") || verb.contains("瘫痪")) ? "CYBER_SABOTAGE" : "FOMENT_REBELLION");
+                Long targetId = stateLock.withReadLock(() -> {
+                    Civilization p = playerCivilization(sessionId);
+                    if (p == null) return null;
+                    List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != p.getId()).toList();
+                    List<Long> ids = resolveOneTarget(rawTarget, p.getId(), others);
+                    return ids.isEmpty() ? null : ids.get(0);
+                });
+                if (targetId != null) {
+                    var cr = blocAndIntelService.covertOp(sessionId, opType, targetId);
+                    return new CommandResult(cr.ok() ? cr.message() : null, cr.ok() ? null : cr.message());
+                }
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);

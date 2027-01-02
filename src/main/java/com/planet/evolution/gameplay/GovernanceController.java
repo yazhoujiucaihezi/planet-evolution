@@ -29,6 +29,7 @@ public class GovernanceController {
     public record ReleaseVassalReq(String sessionId, String name) {}
     public record UltimatumReq(String sessionId, long targetCivId, String demandType, Integer regionId) {}
     public record EmergencyReq(String sessionId, String action) {}
+    public record RegimeReq(String sessionId, String regime) {}
 
     @GetMapping
     public GovernanceService.GovernanceState getState(@RequestParam(required = false) String sessionId) {
@@ -137,5 +138,11 @@ public class GovernanceController {
     public GovernanceService.ActionResult emergencyAction(@RequestBody(required = false) EmergencyReq req) {
         if (req == null) return new GovernanceService.ActionResult(false, "请求体不能为空", null);
         return governanceService.emergencyAction(req.sessionId(), req.action());
+    }
+
+    @PostMapping("/regime")
+    public GovernanceService.ActionResult changeRegime(@RequestBody(required = false) RegimeReq req) {
+        if (req == null) return new GovernanceService.ActionResult(false, "请求体不能为空", null);
+        return governanceService.changeRegime(req.sessionId(), req.regime());
     }
 }

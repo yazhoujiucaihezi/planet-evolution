@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=17">
+  <link rel="stylesheet" href="/styles.css?v=18">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1250,6 +1250,8 @@
           <button type="button" class="gov-tab" data-gov-tab="decrees">自由政令</button>
           <button type="button" class="gov-tab" data-gov-tab="factions">国内民意</button>
           <button type="button" class="gov-tab" data-gov-tab="foreign">强权外交与附庸</button>
+          <button type="button" class="gov-tab" data-gov-tab="bloc">国际集团与情报</button>
+          <button type="button" class="gov-tab" data-gov-tab="sandbox">导演沙盒</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1263,6 +1265,7 @@
             </label>
             <button id="govSaveIdentityBtn" class="btn-primary-gold" type="button">保存身份</button>
           </div>
+          <div id="govRegimeBar" class="gov-regime-bar"></div>
           <div id="govBonusPreview" class="gov-bonus-preview"></div>
           <div id="govEmergencyBar" class="gov-emergency-bar"></div>
           <div id="govLeversGrid" class="gov-levers-grid"></div>
@@ -1346,6 +1349,88 @@
             </div>
           </div>
         </div>
+
+        <!-- 页签 5：多边国际集团与隐秘情报暗战 -->
+        <div id="govPaneBloc" class="gov-pane" hidden>
+          <div id="govBlocSection" class="gov-bloc-section"></div>
+          <div class="exp-section-title" style="margin-top:12px;">隐秘情报暗战局</div>
+          <div class="gov-foreign-grid">
+            <div class="gov-foreign-card">
+              <h3>🕵 工业窃密</h3>
+              <p class="exp-hint">耗费 12 科/文潜入他国窃取技术（科技+25~45 科+15），35% 概率暴露。</p>
+              <select id="govIntelStealTarget"></select>
+              <button id="govIntelStealBtn" class="btn-primary-gold" type="button">潜入窃密</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>🔥 颜色革命裂土</h3>
+              <p class="exp-hint">耗费 14 文/军煽动内乱（民怨+22）；对方民怨 ≥65 且有多省将直接分裂出亲我独立邦！</p>
+              <select id="govIntelRebelTarget"></select>
+              <button id="govIntelRebelBtn" class="btn-war-sm" type="button">策动内乱</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>⚡ 设施瘫痪打击</h3>
+              <p class="exp-hint">耗费 14 科/军打击敌军工与要塞（要塞防御 -10%、产≤15、军≤12）。</p>
+              <select id="govIntelSabotageTarget"></select>
+              <button id="govIntelSabotageBtn" class="btn-war-sm" type="button">瘫痪设施</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>📢 全球大外宣</h3>
+              <p class="exp-hint">耗费 12 文化展开全球舆论攻势：各国关系 +6、威望 +15、信誉 +6、民怨 -6。</p>
+              <button id="govIntelPropBtn" class="btn-primary-gold" type="button">发起全球大外宣</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 页签 6：世界导演沙盒（创世级自由度） -->
+        <div id="govPaneSandbox" class="gov-pane" hidden>
+          <div class="sandbox-grid">
+            <div class="sandbox-card">
+              <h3>🌍 无主地凭空建国</h3>
+              <p class="exp-hint">在任意无主行省自由降生一个新主权国家，打造属于你的多极世界剧本。</p>
+              <input id="sbSpawnName" type="text" maxlength="20" placeholder="新国家名称（留空自动生成）">
+              <select id="sbSpawnRegion"></select>
+              <input id="sbSpawnPoints" type="number" min="0" max="500" value="40" placeholder="初始五维点数 (0-500)">
+              <button id="sbSpawnBtn" class="btn-primary-gold" type="button">立即建国</button>
+            </div>
+            <div class="sandbox-card">
+              <h3>🎭 自由触发历史/危机事件</h3>
+              <p class="exp-hint">随时亲自导演一场国内危机、气候异常或盛世机遇的互动抉择。</p>
+              <select id="sbEventCategory">
+                <option value="DOMESTIC_SEPARATISM">边疆分离公投危机</option>
+                <option value="DOMESTIC_COUP">总参将领干政危机</option>
+                <option value="DOMESTIC_STRIKE">全国总罢工与金融挤兑</option>
+                <option value="GOLDEN_OPPORTUNITY">盛世良机</option>
+                <option value="CLIMATE_HEAT">热浪炙烤</option>
+                <option value="CLIMATE_COLD">严冬寒潮</option>
+                <option value="SCHOLAR">奇才来投</option>
+                <option value="WAR_EXHAUSTION">厌战思潮</option>
+              </select>
+              <button id="sbEventBtn" class="btn-primary-gold" type="button">立即触发抉择卡</button>
+            </div>
+            <div class="sandbox-card">
+              <h3>🌡 自由调控星球气候</h3>
+              <p id="sbClimateStatus" class="exp-hint">当前全球均温与 CO₂ 浓度实时可调。</p>
+              <div class="gov-instigate-row">
+                <input id="sbCarbonDelta" type="number" min="-200" max="200" step="10" value="-30" title="CO₂ 变化(ppm)">
+                <input id="sbTempDelta" type="number" min="-8" max="8" step="0.5" value="0" title="气温变化(°C)">
+              </div>
+              <button id="sbClimateBtn" class="btn-primary-gold" type="button">改写气候</button>
+            </div>
+            <div class="sandbox-card">
+              <h3>🎁 物资空投 &amp; 疆界划拨</h3>
+              <p class="exp-hint">向任意国家空投五维资源点，或直接划拨任意行省归属。</p>
+              <div class="gov-instigate-row">
+                <select id="sbGrantTarget"></select>
+                <button id="sbGrantBtn" class="btn-primary-gold" type="button">空投 +50</button>
+              </div>
+              <div class="gov-instigate-row">
+                <select id="sbTransferRegion"></select>
+                <select id="sbTransferOwner"></select>
+              </div>
+              <button id="sbTransferBtn" class="btn-war-sm" type="button">改写疆界归属</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1412,7 +1497,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=17"></script>
-  <script src="/expansion.js?v=17"></script>
+  <script src="/app.js?v=18"></script>
+  <script src="/expansion.js?v=18"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
+import com.planet.evolution.gameplay.BlocAndIntelService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
@@ -65,6 +66,8 @@ public class WorldController {
     private TradeGeoWarService tradeGeoWarService;
     @Autowired(required = false)
     private GovernanceService governanceService;
+    @Autowired(required = false)
+    private BlocAndIntelService blocAndIntelService;
 
     public void setTradeGeoWarService(TradeGeoWarService tradeGeoWarService) {
         this.tradeGeoWarService = tradeGeoWarService;
@@ -72,6 +75,10 @@ public class WorldController {
 
     public void setGovernanceService(GovernanceService governanceService) {
         this.governanceService = governanceService;
+    }
+
+    public void setBlocAndIntelService(BlocAndIntelService blocAndIntelService) {
+        this.blocAndIntelService = blocAndIntelService;
     }
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
@@ -303,6 +310,8 @@ public class WorldController {
                 Civilization owner = ownerId == Region.UNOWNED ? null : world.findCivilization(ownerId);
                 boolean isCap = owner != null && !owner.getTerritory().isEmpty() && owner.getTerritory().get(0) == r.getId();
                 long suzerainId = (governanceService != null && ownerId > 0) ? governanceService.getSuzerainId(ownerId) : 0L;
+                String blocId = (blocAndIntelService != null && ownerId > 0) ? blocAndIntelService.getBlocIdOf(ownerId) : "";
+                String blocName = (blocAndIntelService != null && ownerId > 0) ? blocAndIntelService.getBlocNameOf(ownerId) : "";
                 views.add(new RegionView(r.getId(), r.getName(), ownerId, ownerNameOf(ownerId),
                         visible.contains(r.getId()), r.getTerrain(), r.getTerrainLabel(),
                         r.getFoodYield(), r.getProductionYield(), r.getScienceYield(),
@@ -312,7 +321,7 @@ public class WorldController {
                         r.getClimateCode(), r.getClimateLabel(),
                         r.effectiveTemperature(globalTemp), r.effectiveRainfall(globalTemp),
                         r.climateFoodMultiplier(globalTemp), r.climateMoveAttrition(globalTemp),
-                        r.getFortBonus(), r.getInfraLevel(), isCap, suzerainId));
+                        r.getFortBonus(), r.getInfraLevel(), isCap, suzerainId, blocId, blocName));
             }
             return views;
         });
@@ -395,10 +404,12 @@ public class WorldController {
                         : (rel >= 25 ? "friendly" : "neutral")));
                 Integer capitalId = c.getTerritory().isEmpty() ? null : c.getTerritory().get(0);
                 long suzerainId = governanceService != null ? governanceService.getSuzerainId(c.getId()) : 0L;
+                String regimeLabel = governanceService != null ? governanceService.getRegimeLabel(c.getId()) : "议会共和制";
+                String blocName = blocAndIntelService != null ? blocAndIntelService.getBlocNameOf(c.getId()) : "";
                 raw.add(new CivLedgerEntry(0, c.getId(), c.getName(), c.personalityLabel(),
                         c.currentEra(), c.getEraIndex(), c.getPopulation(), c.getTechLevel(),
                         c.getTerritory().size(), c.getCredibility(), c.getPrestige(), c.getCulture(),
-                        powerScore, rel, allied, stance, capitalId, suzerainId));
+                        powerScore, rel, allied, stance, capitalId, suzerainId, regimeLabel, blocName));
             }
             raw.sort((a, b) -> Long.compare(b.powerScore(), a.powerScore()));
             List<CivLedgerEntry> ranked = new ArrayList<>(raw.size());
@@ -407,7 +418,8 @@ public class WorldController {
                 ranked.add(new CivLedgerEntry(i + 1, e.civId(), e.name(), e.personality(),
                         e.era(), e.eraIndex(), e.population(), e.techLevel(), e.territoryCount(),
                         e.credibility(), e.prestige(), e.culture(), e.powerScore(),
-                        e.relation(), e.allied(), e.stance(), e.capitalRegionId(), e.suzerainCivId()));
+                        e.relation(), e.allied(), e.stance(), e.capitalRegionId(), e.suzerainCivId(),
+                        e.regimeLabel(), e.blocName()));
             }
             return new LedgerResponse(world.getYear(), pid, ranked);
         });
@@ -439,18 +451,21 @@ public class WorldController {
             GovernanceService.GovBonusSummary gov = governanceService != null
                     ? governanceService.estimateAnnualBonus(civ.getId())
                     : GovernanceService.GovBonusSummary.ZERO;
+            BlocAndIntelService.BlocBonusSummary bloc = blocAndIntelService != null
+                    ? blocAndIntelService.estimateAnnualBonus(civ.getId())
+                    : BlocAndIntelService.BlocBonusSummary.ZERO;
 
             List<YieldRow> yields = new ArrayList<>(5);
             yields.add(buildYieldRow(civ, Civilization.POINT_FOOD,
-                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear(), gov.foodPerYear()));
+                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear(), gov.foodPerYear() + bloc.foodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_PRODUCTION,
-                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear(), gov.prodPerYear()));
+                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear(), gov.prodPerYear() + bloc.prodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_SCIENCE,
-                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0, gov.sciPerYear()));
+                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0, gov.sciPerYear() + bloc.sciPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_MILITARY,
-                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0, gov.milPerYear()));
+                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0, gov.milPerYear() + bloc.milPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_CULTURE,
-                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear(), gov.culPerYear()));
+                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear(), gov.culPerYear() + bloc.culPerYear()));
 
             List<String> resources = new ArrayList<>();
             for (int rid : civ.getTerritory()) {
@@ -726,7 +741,15 @@ public class WorldController {
     public record CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
             long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
             long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId,
-            long suzerainCivId) {
+            long suzerainCivId, String regimeLabel, String blocName) {
+        public CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
+                long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
+                long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId,
+                long suzerainCivId) {
+            this(rank, civId, name, personality, era, eraIndex, population, techLevel, territoryCount,
+                    credibility, prestige, culture, powerScore, relation, allied, stance, capitalRegionId,
+                    suzerainCivId, "议会共和制", "");
+        }
         public CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
                 long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
                 long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId) {

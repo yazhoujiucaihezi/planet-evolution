@@ -134,13 +134,30 @@ public class GovernanceService implements GameplayTickHook {
         public static final EmergencyView IDLE = new EmergencyView(0, 0, false);
     }
 
+    public record RegimeOption(String id, String label, String hint) {}
+
+    public static final String REGIME_REPUBLIC = "REPUBLIC";
+    public static final String REGIME_FEDERATION = "FEDERATION";
+    public static final String REGIME_EMPIRE = "EMPIRE";
+    public static final String REGIME_TECHNOCRACY = "TECHNOCRACY";
+    public static final String REGIME_COMMUNE = "PEOPLE_COMMUNE";
+
+    public static final List<RegimeOption> REGIME_CATALOG = List.of(
+            new RegimeOption(REGIME_REPUBLIC, "议会共和制", "科+0.6 文+0.6 平民+4 学界+4"),
+            new RegimeOption(REGIME_FEDERATION, "联邦制", "基建收益+25% 附庸岁贡+30% 民怨-1/5y"),
+            new RegimeOption(REGIME_EMPIRE, "中央帝国制", "军+1.2 通牒威慑+15% · 平民-6"),
+            new RegimeOption(REGIME_TECHNOCRACY, "技术官僚制", "科+1.5 产+0.8 学界+12 · 保守派-10"),
+            new RegimeOption(REGIME_COMMUNE, "人民公社制", "粮+1.4 产+1.0 平民+12 · 商界-12")
+    );
+
     public record GovernanceState(boolean ok, long civId, String civName, String motto,
             Integer capitalRegionId, String capitalRegionName,
             Map<String, String> policies, Map<String, String> leverLabels,
             Map<String, List<PolicyOption>> policyCatalog,
             List<ActiveDecree> decrees, List<FactionView> factions,
             int avgApproval, GovBonusSummary annualBonus, List<ForeignCivBrief> otherCivs,
-            long suzerainCivId, String suzerainName, List<VassalView> vassals, EmergencyView emergency) {}
+            long suzerainCivId, String suzerainName, List<VassalView> vassals, EmergencyView emergency,
+            String regime, String regimeLabel, List<RegimeOption> regimeCatalog) {}
 
     public record ActionResult(boolean ok, String message, GovernanceState state) {}
     public record DecreeResult(boolean ok, String message, ActiveDecree decree, GovernanceState state) {}
@@ -164,6 +181,7 @@ public class GovernanceService implements GameplayTickHook {
         public int mobilizationYearsLeft = 0;
         public boolean martialLawActive = false;
         public int lastCrisisYear = -100;
+        public String regime = REGIME_REPUBLIC;
 
         public Map<String, String> policyMap() {
             Map<String, String> m = new LinkedHashMap<>();
@@ -393,6 +411,7 @@ public class GovernanceService implements GameplayTickHook {
                 c.mobilizationYearsLeft = gs.mobilizationYearsLeft;
                 c.martialLawActive = gs.martialLawActive;
                 c.lastCrisisYear = gs.lastCrisisYear;
+                c.regime = gs.regime == null || gs.regime.isBlank() ? REGIME_REPUBLIC : gs.regime;
                 copy.put(cid, c);
             });
             Map<Integer, Integer> forts = new LinkedHashMap<>();
@@ -424,6 +443,7 @@ public class GovernanceService implements GameplayTickHook {
                     gs.emergencyBondYearsLeft = Math.max(0, gs.emergencyBondYearsLeft);
                     gs.mobilizationYearsLeft = Math.max(0, gs.mobilizationYearsLeft);
                     if (gs.suzerainCivId < 0) gs.suzerainCivId = 0L;
+                    if (gs.regime == null || gs.regime.isBlank()) gs.regime = REGIME_REPUBLIC;
                     statesByCiv.put(cid, gs);
                 });
             }
@@ -932,18 +952,21 @@ public class GovernanceService implements GameplayTickHook {
             }
             switch (arch) {
                 case "INDUSTRY_HEGEMON" -> {
+                    gs.regime = REGIME_COMMUNE;
                     gs.spendingFocus = "INDUSTRY";
                     gs.environmentPolicy = "COAL_BOOM";
                     gs.tradeOpenness = "PROTECTIONISM";
                     civ.addPoints(Civilization.POINT_PRODUCTION, 20);
                 }
                 case "TECH_CITYSTATE" -> {
+                    gs.regime = REGIME_TECHNOCRACY;
                     gs.spendingFocus = "EDUCATION";
                     gs.mediaPolicy = "FREE_PRESS";
                     gs.militaryPosture = "DISARMED";
                     civ.addPoints(Civilization.POINT_SCIENCE, 22);
                 }
                 case "TRADE_FEDERATION" -> {
+                    gs.regime = REGIME_FEDERATION;
                     gs.tradeOpenness = "FREE_TRADE";
                     gs.taxPolicy = "LOW";
                     gs.mediaPolicy = "FREE_PRESS";
@@ -951,6 +974,7 @@ public class GovernanceService implements GameplayTickHook {
                     civ.addPoints(Civilization.POINT_FOOD, 15);
                 }
                 case "MILITARY_EMPIRE" -> {
+                    gs.regime = REGIME_EMPIRE;
                     gs.militaryPosture = "CONSCRIPTION";
                     gs.spendingFocus = "MILITARY_FIRST";
                     gs.taxPolicy = "HIGH";
@@ -961,6 +985,7 @@ public class GovernanceService implements GameplayTickHook {
                     }
                 }
                 case "ECO_UTOPIA" -> {
+                    gs.regime = REGIME_REPUBLIC;
                     gs.environmentPolicy = "GREEN_NEW_DEAL";
                     gs.spendingFocus = "WELFARE";
                     gs.taxPolicy = "LOW";
@@ -968,10 +993,55 @@ public class GovernanceService implements GameplayTickHook {
                     civ.addPoints(Civilization.POINT_SCIENCE, 12);
                 }
                 default -> {
+                    gs.regime = REGIME_REPUBLIC;
                     gs.spendingFocus = "BALANCED";
                     gs.taxPolicy = "NORMAL";
                 }
             }
+        });
+    }
+
+    public String getRegimeLabel(long civId) {
+        CivGovState gs = statesByCiv.get(civId);
+        String id = (gs == null || gs.regime == null || gs.regime.isBlank()) ? REGIME_REPUBLIC : gs.regime;
+        return regimeLabelOf(id);
+    }
+
+    private static String regimeLabelOf(String id) {
+        for (RegimeOption r : REGIME_CATALOG) {
+            if (r.id().equalsIgnoreCase(id)) return r.label();
+        }
+        return "议会共和制";
+    }
+
+    public ActionResult changeRegime(String sessionId, String rawRegime) {
+        String wanted = rawRegime == null ? "" : rawRegime.trim().toUpperCase();
+        RegimeOption target = REGIME_CATALOG.stream()
+                .filter(r -> r.id().equals(wanted))
+                .findFirst().orElse(null);
+        if (target == null) return new ActionResult(false, "未知宪制政体：" + rawRegime, null);
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization civ = world.findCivilization(pid);
+            if (civ == null || civ.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            CivGovState gs = statesByCiv.computeIfAbsent(pid, id -> new CivGovState());
+            String oldId = (gs.regime == null || gs.regime.isBlank()) ? REGIME_REPUBLIC : gs.regime;
+            if (oldId.equals(target.id())) {
+                return new ActionResult(false, "当前已处于「" + target.label() + "」", buildStateLocked(pid));
+            }
+            String costNote;
+            if (civ.getPoints(Civilization.POINT_CULTURE) >= 15) {
+                civ.addPoints(Civilization.POINT_CULTURE, -15);
+                costNote = "消耗 15 文化点";
+            } else {
+                civ.addUnrest(6);
+                costNote = "文化点不足，强行修宪致民怨 +6";
+            }
+            gs.regime = target.id();
+            String msg = "已修宪改制为「" + target.label() + "」（" + target.hint() + "；" + costNote + "）。";
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_DECREE,
+                    "【修宪改制】" + civ.getName() + " 由「" + regimeLabelOf(oldId) + "」改制为「" + target.label() + "」！");
+            return new ActionResult(true, msg, buildStateLocked(pid));
         });
     }
 
@@ -1155,6 +1225,10 @@ public class GovernanceService implements GameplayTickHook {
             }
 
             double actorPower = militaryPowerOf(actor);
+            CivGovState actorGs = statesByCiv.get(pid);
+            if (actorGs != null && REGIME_EMPIRE.equals(actorGs.regime)) {
+                actorPower *= 1.15;
+            }
             double targetPower = Math.max(1.0, militaryPowerOf(target));
             boolean hasStrongAlly = target.getAllies().stream()
                     .filter(id -> id != null && id != pid)
@@ -1335,7 +1409,7 @@ public class GovernanceService implements GameplayTickHook {
         if (civ == null || civ.getPopulation() <= 0) {
             return new GovernanceState(false, -1L, "", "", null, "", Map.of(), LEVER_LABELS,
                     POLICY_CATALOG, List.of(), List.of(), 0, GovBonusSummary.ZERO, List.of(),
-                    0L, "", List.of(), EmergencyView.IDLE);
+                    0L, "", List.of(), EmergencyView.IDLE, REGIME_REPUBLIC, regimeLabelOf(REGIME_REPUBLIC), REGIME_CATALOG);
         }
         CivGovState gs = statesByCiv.getOrDefault(civId, new CivGovState());
         Integer capId = civ.getTerritory().isEmpty() ? null : civ.getTerritory().get(0);
@@ -1364,10 +1438,12 @@ public class GovernanceService implements GameplayTickHook {
             if (sc != null) suzName = sc.getName();
         }
         EmergencyView emergency = new EmergencyView(gs.emergencyBondYearsLeft, gs.mobilizationYearsLeft, gs.martialLawActive);
+        String regimeId = (gs.regime == null || gs.regime.isBlank()) ? REGIME_REPUBLIC : gs.regime;
         return new GovernanceState(true, civId, civ.getName(), gs.motto == null ? "" : gs.motto,
                 capId, capName, gs.policyMap(), LEVER_LABELS, POLICY_CATALOG,
                 List.copyOf(gs.decrees == null ? List.of() : gs.decrees),
-                factions, bonus.avgApproval(), bonus, others, suzId, suzName, vassals, emergency);
+                factions, bonus.avgApproval(), bonus, others, suzId, suzName, vassals, emergency,
+                regimeId, regimeLabelOf(regimeId), REGIME_CATALOG);
     }
 
     private List<FactionView> computeFactionsLocked(Civilization civ, CivGovState gs, int year) {
@@ -1446,6 +1522,14 @@ public class GovernanceService implements GameplayTickHook {
             add(scores, notes, FACTION_ACADEMIA, -15, "戒严管制");
             add(scores, notes, FACTION_MILITARY, 10, "军管扩权");
         }
+        String regimeId = (gs.regime == null || gs.regime.isBlank()) ? REGIME_REPUBLIC : gs.regime;
+        switch (regimeId) {
+            case REGIME_EMPIRE -> add(scores, notes, FACTION_CITIZENS, -6, "中央集权");
+            case REGIME_TECHNOCRACY -> { add(scores, notes, FACTION_ACADEMIA, 12, "技术官僚"); add(scores, notes, FACTION_CONSERVATIVES, -10, "打破旧礼"); }
+            case REGIME_COMMUNE -> { add(scores, notes, FACTION_CITIZENS, 12, "公社保障"); add(scores, notes, FACTION_MERCHANTS, -12, "抑制资本"); }
+            case REGIME_FEDERATION -> add(scores, notes, FACTION_CONSERVATIVES, 8, "地方自治");
+            default -> add(scores, notes, FACTION_CITIZENS, 3, "代议制");
+        }
 
         List<FactionView> out = new ArrayList<>(5);
         for (String fid : FACTION_ORDER) {
@@ -1513,22 +1597,34 @@ public class GovernanceService implements GameplayTickHook {
             }
         }
 
+        String regimeId = (gs.regime == null || gs.regime.isBlank()) ? REGIME_REPUBLIC : gs.regime;
+        boolean isFed = REGIME_FEDERATION.equals(regimeId);
+        switch (regimeId) {
+            case REGIME_FEDERATION -> unrest -= 1;
+            case REGIME_EMPIRE -> mil += 1.2;
+            case REGIME_TECHNOCRACY -> { sci += 1.5; prod += 0.8; }
+            case REGIME_COMMUNE -> { food += 1.4; prod += 1.0; }
+            default -> { sci += 0.6; cul += 0.6; }
+        }
+
         for (int rid : civ.getTerritory()) {
             Region r = world.getRegionMap().get(rid);
             if (r == null || r.getInfraLevel() <= 0) continue;
             int lv = r.getInfraLevel();
-            food += lv * 0.6;
-            prod += lv * 0.6;
-            sci += lv * 0.4;
+            double infraMult = isFed ? 1.25 : 1.0;
+            food += lv * 0.6 * infraMult;
+            prod += lv * 0.6 * infraMult;
+            sci += lv * 0.4 * infraMult;
         }
 
         // 附庸国岁贡收入
         long cid = civ.getId();
+        double tribMult = isFed ? 1.30 : 1.0;
         for (Civilization other : world.aliveCivilizations()) {
             if (other.getId() != cid && getSuzerainId(other.getId()) == cid) {
-                food += 1.2;
-                prod += 1.2;
-                mil += 0.8;
+                food += 1.2 * tribMult;
+                prod += 1.2 * tribMult;
+                mil += 0.8 * tribMult;
             }
         }
         if (gs.emergencyBondYearsLeft > 0) {

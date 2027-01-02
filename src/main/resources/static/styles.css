@@ -2866,3 +2866,134 @@ body.gfx-smooth .miracle-core-anim {
   border-color: rgba(232, 186, 86, 0.65);
   color: #f7d98c;
 }
+
+/* ==================== Wave 2：宪制政体 / 国际集团 / 情报暗战 / 导演沙盒 ==================== */
+.gov-regime-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.gov-regime-btn {
+  flex: 1 1 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(130, 168, 204, 0.3);
+  background: rgba(12, 26, 42, 0.85);
+  color: #d6e4f2;
+  text-align: left;
+  cursor: pointer;
+}
+.gov-regime-btn b { font-size: 12px; color: #f1d99b; }
+.gov-regime-btn span { font-size: 10.5px; opacity: 0.78; }
+.gov-regime-btn.active {
+  border-color: #f0c869;
+  background: linear-gradient(180deg, rgba(72, 56, 26, 0.92), rgba(24, 38, 56, 0.96));
+  box-shadow: 0 0 0 1px rgba(240, 200, 105, 0.35);
+}
+
+.gov-bloc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gov-bloc-create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(112, 198, 232, 0.35);
+  background: rgba(10, 26, 44, 0.82);
+}
+.gov-bloc-create input, .gov-bloc-create select {
+  flex: 1 1 160px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(145, 185, 220, 0.35);
+  background: rgba(8, 18, 30, 0.94);
+  color: #eef4fa;
+}
+.gov-bloc-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 8px;
+}
+.gov-bloc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(108, 200, 235, 0.42);
+  background: rgba(11, 28, 46, 0.86);
+  font-size: 12px;
+}
+.gov-bloc-card.is-mine {
+  border-color: #63d8ff;
+  box-shadow: 0 0 0 1px rgba(99, 216, 255, 0.25);
+}
+.gov-bloc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  color: #9be4ff;
+}
+.gov-bloc-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.bloc-badge, .regime-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.bloc-badge {
+  background: rgba(74, 194, 240, 0.18);
+  border: 1px solid rgba(98, 214, 255, 0.5);
+  color: #9de6ff;
+}
+.regime-badge {
+  background: rgba(186, 156, 240, 0.16);
+  border: 1px solid rgba(196, 168, 248, 0.45);
+  color: #dfd0ff;
+}
+.strategic-bloc-link {
+  stroke: #5dd8ff;
+  stroke-width: 1.0;
+  stroke-dasharray: 3 3;
+  stroke-opacity: 0.65;
+  fill: none;
+}
+
+.sandbox-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+}
+.sandbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 92, 0.35);
+  background: rgba(12, 24, 38, 0.86);
+}
+.sandbox-card h3 { margin: 0; font-size: 13.5px; color: #f6d586; }
+.sandbox-card input, .sandbox-card select {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(145, 180, 214, 0.35);
+  background: rgba(8, 18, 30, 0.94);
+  color: #eef4fa;
+  font-size: 12px;
+}
