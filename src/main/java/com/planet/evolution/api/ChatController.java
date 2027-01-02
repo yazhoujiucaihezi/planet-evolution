@@ -30,6 +30,7 @@ import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
 import com.planet.evolution.gameplay.DiplomacyEvaluator;
 import com.planet.evolution.gameplay.DiplomacyIntrigueService;
+import com.planet.evolution.gameplay.DiplomaticSummitService;
 import com.planet.evolution.gameplay.GlobalMarketService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
@@ -84,6 +85,10 @@ public class ChatController {
     private static final Pattern QE_FAST_PATH_PATTERN = Pattern.compile("^(?:启动|开启)?(?:量化宽松|印钞|QE)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern COMMODITY_TRADE_PATTERN = Pattern.compile(
             "^(买入|卖出|抛售)(\\d{1,2})?(?:单位|份)?(石油|能源|金属|钢铁|粮食|铀|核燃料|芯片)$");
+    private static final Pattern SUMMIT_CONVENE_PATTERN = Pattern.compile(
+            "^(?:召开|举办|发起)(?:全球|国际|世界)?(气候|军控|核裁军|经济|安全)峰会$");
+    private static final Pattern MEDIATE_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:斡旋|调停)([^\\s，,。！!]{1,16}?)(?:与|和)([^\\s，,。！!]{1,16}?)(?:停火|停战|讲和|冲突)?$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -148,6 +153,7 @@ public class ChatController {
     @Autowired(required = false) private BlocAndIntelService blocAndIntelService;
     @Autowired(required = false) private MacroEconomyService macroEconomyService;
     @Autowired(required = false) private GlobalMarketService globalMarketService;
+    @Autowired(required = false) private DiplomaticSummitService diplomaticSummitService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -162,6 +168,7 @@ public class ChatController {
     public void setBlocAndIntelService(BlocAndIntelService b) { this.blocAndIntelService = b; }
     public void setMacroEconomyService(MacroEconomyService m) { this.macroEconomyService = m; }
     public void setGlobalMarketService(GlobalMarketService g) { this.globalMarketService = g; }
+    public void setDiplomaticSummitService(DiplomaticSummitService s) { this.diplomaticSummitService = s; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -398,6 +405,38 @@ public class ChatController {
                 };
                 var r = globalMarketService.tradeCommodity(sessionId, comm, side, qty);
                 return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+        }
+        if (diplomaticSummitService != null) {
+            Matcher sm = SUMMIT_CONVENE_PATTERN.matcher(compact);
+            if (sm.matches()) {
+                String rawTopic = sm.group(1);
+                String topic = switch (rawTopic) {
+                    case "军控", "核裁军" -> DiplomaticSummitService.TOPIC_ARMS;
+                    case "经济" -> DiplomaticSummitService.TOPIC_ECONOMY;
+                    case "安全" -> DiplomaticSummitService.TOPIC_SECURITY;
+                    default -> DiplomaticSummitService.TOPIC_CLIMATE;
+                };
+                var r = diplomaticSummitService.conveneSummit(sessionId, topic, null, null);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            Matcher mm = MEDIATE_FAST_PATH_PATTERN.matcher(compact);
+            if (mm.matches()) {
+                String rawA = mm.group(1).trim();
+                String rawB = mm.group(2).trim();
+                long[] pair = stateLock.withReadLock(() -> {
+                    Civilization p = playerCivilization(sessionId);
+                    if (p == null) return null;
+                    List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != p.getId()).toList();
+                    List<Long> idA = resolveOneTarget(rawA, p.getId(), others);
+                    List<Long> idB = resolveOneTarget(rawB, p.getId(), others);
+                    if (idA.isEmpty() || idB.isEmpty()) return null;
+                    return new long[]{idA.get(0), idB.get(0)};
+                });
+                if (pair != null && pair[0] != pair[1]) {
+                    var r = diplomaticSummitService.mediateConflict(sessionId, pair[0], pair[1], DiplomaticSummitService.MODE_PEACE);
+                    return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+                }
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);

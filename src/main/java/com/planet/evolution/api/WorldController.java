@@ -20,6 +20,7 @@ import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
 import com.planet.evolution.gameplay.BlocAndIntelService;
 import com.planet.evolution.gameplay.GovernanceService;
+import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
@@ -68,6 +69,8 @@ public class WorldController {
     private GovernanceService governanceService;
     @Autowired(required = false)
     private BlocAndIntelService blocAndIntelService;
+    @Autowired(required = false)
+    private MacroEconomyService macroEconomyService;
 
     public void setTradeGeoWarService(TradeGeoWarService tradeGeoWarService) {
         this.tradeGeoWarService = tradeGeoWarService;
@@ -79,6 +82,10 @@ public class WorldController {
 
     public void setBlocAndIntelService(BlocAndIntelService blocAndIntelService) {
         this.blocAndIntelService = blocAndIntelService;
+    }
+
+    public void setMacroEconomyService(MacroEconomyService macroEconomyService) {
+        this.macroEconomyService = macroEconomyService;
     }
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
@@ -475,13 +482,20 @@ public class WorldController {
                 }
             }
             String scarcity = tradeGeoWarService != null ? tradeGeoWarService.strategicScarcityNote(civ.getId()) : "";
+            MacroEconomyService.EconomyHudSummary macro = macroEconomyService != null
+                    ? macroEconomyService.getHudSummary(civ.getId())
+                    : MacroEconomyService.EconomyHudSummary.DEFAULT;
+            String regimeLabel = governanceService != null ? governanceService.getRegimeLabel(civ.getId()) : "议会共和制";
+            String blocName = blocAndIntelService != null ? blocAndIntelService.getBlocNameOf(civ.getId()) : "";
             return new EconomyResponse(true, world.getYear(), civ.getId(), civ.getName(),
                     civ.getTerritory().size(), civ.getPopulation(),
                     round2(p.getTemperature()), p.climatePhaseLabel(),
                     round2(terrain.avgFood()), round2(terrain.avgProduction()), round2(terrain.avgScience()),
                     round2(climate.avgHabMult()), round2(sab),
                     trade.activeRouteCount(), trade.bridgeCount(),
-                    resources, scarcity, yields);
+                    resources, scarcity, yields,
+                    macro.treasury(), macro.creditRating(), macro.inflation(), macro.gdpIndex(),
+                    regimeLabel, blocName);
         });
     }
 
@@ -765,7 +779,21 @@ public class WorldController {
             int territoryCount, long population, double globalTemp, String climatePhaseLabel,
             double terrainAvgFood, double terrainAvgProd, double terrainAvgSci,
             double climateHabMult, double sabotageFactor, int tradeRouteCount, int bridgeCount,
-            List<String> strategicResources, String scarcityNote, List<YieldRow> yields) {}
+            List<String> strategicResources, String scarcityNote, List<YieldRow> yields,
+            double treasury, String creditRating, double inflation, double gdpIndex,
+            String regimeLabel, String blocName) {
+        /** 向后兼容旧 18 参构造器。 */
+        public EconomyResponse(boolean ok, int year, long civId, String civName,
+                int territoryCount, long population, double globalTemp, String climatePhaseLabel,
+                double terrainAvgFood, double terrainAvgProd, double terrainAvgSci,
+                double climateHabMult, double sabotageFactor, int tradeRouteCount, int bridgeCount,
+                List<String> strategicResources, String scarcityNote, List<YieldRow> yields) {
+            this(ok, year, civId, civName, territoryCount, population, globalTemp, climatePhaseLabel,
+                    terrainAvgFood, terrainAvgProd, terrainAvgSci, climateHabMult, sabotageFactor,
+                    tradeRouteCount, bridgeCount, strategicResources, scarcityNote, yields,
+                    120.0, "BBB", 2.2, 0.0, "议会共和制", "");
+        }
+    }
     public record CivStats(long population, int techLevel, int territoryCount) {}
     public record EventView(int year, String type, String description) {}
     public record SaveResult(boolean saved, String error) {}

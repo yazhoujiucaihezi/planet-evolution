@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=20">
+  <link rel="stylesheet" href="/styles.css?v=21">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -224,9 +224,11 @@
       </div>
       <button id="closeEconomyPop" class="legend-close" type="button" title="关闭">×</button>
     </div>
+    <div id="ecoSovereignStrip" class="eco-sovereign-strip" hidden></div>
     <div id="ecoPopRows" class="eco-pop-rows"></div>
     <div id="ecoPopFooter" class="eco-pop-footer"></div>
     <div class="eco-pop-actions">
+      <button id="ecoOpenGovBtn" type="button">国家执政台</button>
       <button id="ecoOpenTechBtn" type="button">科技树</button>
       <button id="ecoOpenTradeBtn" type="button">商路与工程</button>
       <button id="ecoRefreshBtn" type="button">刷新</button>
@@ -1254,6 +1256,7 @@
           <button type="button" class="gov-tab" data-gov-tab="sandbox">导演沙盒</button>
           <button type="button" class="gov-tab" data-gov-tab="macro">央行与目标</button>
           <button type="button" class="gov-tab" data-gov-tab="market">市场与条约</button>
+          <button type="button" class="gov-tab" data-gov-tab="summit">峰会与斡旋</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1546,6 +1549,31 @@
             </div>
           </div>
         </div>
+
+        <!-- 页签 9：国际峰会与大国斡旋停火 -->
+        <div id="govPaneSummit" class="gov-pane" hidden>
+          <div class="exp-section-title">全球热点与冲突雷达</div>
+          <div id="summitConflictsList" class="summit-conflicts-list"></div>
+
+          <div class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">召开多边国际峰会</div>
+            <div class="gov-bloc-create">
+              <select id="summitTopic" title="峰会议题">
+                <option value="CLIMATE_SUMMIT">全球气候峰会（减碳 + 科学/文化）</option>
+                <option value="NUCLEAR_ARMS_CONTROL">战略军控峰会（降民怨 + 信誉/威望）</option>
+                <option value="ECONOMIC_FORUM">世界经济论坛（国库 +45 + 工业）</option>
+                <option value="SECURITY_CONFERENCE">多边安全会议（互信 + 威望/军事）</option>
+              </select>
+              <input id="summitTitle" type="text" maxlength="32" placeholder="自定义峰会名称（可留空）">
+              <button id="summitConveneBtn" class="btn-primary-gold" type="button">发出峰会邀请函</button>
+            </div>
+            <div id="summitCooldownHint" class="exp-hint" style="margin-top:4px;"></div>
+            <div id="summitInviteList" class="summit-invite-grid"></div>
+          </div>
+
+          <div class="exp-section-title" style="margin-top:10px;">历史峰会与斡旋公报</div>
+          <div id="summitHistoryList" class="summit-history-list"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1612,7 +1640,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20"></script>
-  <script src="/expansion.js?v=20"></script>
+  <script src="/app.js?v=21"></script>
+  <script src="/expansion.js?v=21"></script>
 </body>
 </html>

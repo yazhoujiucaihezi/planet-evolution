@@ -1031,6 +1031,40 @@ public class TradeGeoWarService implements GameplayTickHook {
         });
     }
 
+    /** 返回当前所有存在进行中围城战役的双方文明 ID（去重、升序）。 */
+    public List<long[]> activeWarPairs() {
+        return stateLock.withReadLock(() -> {
+            Set<String> seen = new HashSet<>();
+            List<long[]> pairs = new ArrayList<>();
+            for (CampaignState cs : campaigns) {
+                if (!"ACTIVE".equals(cs.status)) continue;
+                if (cs.attackerCivId <= 0 || cs.defenderCivId <= 0 || cs.attackerCivId == cs.defenderCivId) continue;
+                long a = Math.min(cs.attackerCivId, cs.defenderCivId);
+                long b = Math.max(cs.attackerCivId, cs.defenderCivId);
+                String key = a + ":" + b;
+                if (seen.add(key)) pairs.add(new long[]{a, b});
+            }
+            return pairs;
+        });
+    }
+
+    /** 斡旋或强压停火：将两国之间所有进行中的围城战役置为 TRUCE，返回中止数量。 */
+    public int ceasefireBetween(long civA, long civB) {
+        return stateLock.withWriteLock(() -> {
+            int halted = 0;
+            for (CampaignState cs : campaigns) {
+                if (!"ACTIVE".equals(cs.status)) continue;
+                boolean match = (cs.attackerCivId == civA && cs.defenderCivId == civB)
+                        || (cs.attackerCivId == civB && cs.defenderCivId == civA);
+                if (match) {
+                    cs.status = "TRUCE";
+                    halted++;
+                }
+            }
+            return halted;
+        });
+    }
+
     private Region pickResourceRegion(List<Integer> territory) {
         Region fallback = null;
         for (int rid : territory) {

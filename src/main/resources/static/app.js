@@ -1946,6 +1946,23 @@ async function loadEconomyBreakdown() {
     if (sub) {
       sub.textContent = `Y${data.year} · 领土 ${data.territoryCount} 块 · 人口 ${num(data.population)} · 全球 ${Number(data.globalTemp).toFixed(1)}°C（${data.climatePhaseLabel || '温和'}）`;
     }
+    const sovStrip = $('ecoSovereignStrip');
+    if (sovStrip) {
+      sovStrip.textContent = '';
+      const addPill = (label, val) => {
+        const el = document.createElement('span');
+        el.className = 'eco-sov-pill';
+        el.innerHTML = `${escapeHtml(label)} <b>${escapeHtml(String(val))}</b>`;
+        sovStrip.appendChild(el);
+      };
+      addPill('政体', data.regimeLabel || '议会共和制');
+      addPill('评级', data.creditRating || 'BBB');
+      addPill('国库', Math.round(data.treasury ?? 120));
+      addPill('通胀', `${Number(data.inflation ?? 2.2).toFixed(1)}%`);
+      addPill('GDP', Math.round(data.gdpIndex ?? 0));
+      if (data.blocName) addPill('集团', data.blocName);
+      sovStrip.hidden = false;
+    }
     rowsBox.textContent = '';
     for (const row of data.yields || []) {
       const card = document.createElement('div');
@@ -3801,6 +3818,18 @@ function initMapEvents() {
   });
   $('closeEconomyPop')?.addEventListener('click', closeEconomyPopover);
   $('ecoRefreshBtn')?.addEventListener('click', loadEconomyBreakdown);
+  $('ecoOpenGovBtn')?.addEventListener('click', () => {
+    closeEconomyPopover();
+    openGovernanceModal();
+  });
+  $('summitConveneBtn')?.addEventListener('click', () => {
+    const topic = $('summitTopic')?.value || 'CLIMATE_SUMMIT';
+    const title = $('summitTitle')?.value?.trim() || '';
+    const invited = Array.from(document.querySelectorAll('#summitInviteList input[type="checkbox"]:checked'))
+      .map((el) => Number(el.value))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    runSummitAction('/api/summit/convene', { sessionId: sessionId || '', topic, title, invitedCivIds: invited });
+  });
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5563,10 +5592,11 @@ let _govState = null;
 let _blocState = null;
 let _macroState = null;
 let _marketState = null;
+let _summitState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5579,6 +5609,7 @@ function switchGovTab(tab) {
     sandbox: $('govPaneSandbox'),
     macro: $('govPaneMacro'),
     market: $('govPaneMarket'),
+    summit: $('govPaneSummit'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
@@ -5589,6 +5620,8 @@ function switchGovTab(tab) {
     loadMacroState();
   } else if (_govTab === 'market') {
     loadMarketState();
+  } else if (_govTab === 'summit') {
+    loadSummitState();
   }
 }
 
@@ -5598,7 +5631,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState()]);
 }
 
 function closeGovernanceModal() {
@@ -6627,6 +6660,129 @@ async function signTreatyDraft() {
     }
   } catch (err) {
     showError('签约失败：' + err.message);
+  }
+}
+
+async function loadSummitState() {
+  try {
+    const data = await api(withSession('/api/summit'), { cache: 'no-store' });
+    _summitState = data;
+    renderSummitPane();
+  } catch (err) {
+    showError('读取峰会与斡旋状态失败：' + err.message);
+  }
+}
+
+async function runSummitAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _summitState = res.state;
+      renderSummitPane();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '外交行动已完成', 4800);
+      await refresh();
+    } else {
+      showError((res && res.message) || '外交行动未能达成');
+    }
+  } catch (err) {
+    showError('峰会/斡旋操作失败：' + err.message);
+  }
+}
+
+function renderSummitPane() {
+  const st = _summitState;
+  if (!st || !st.ok) return;
+
+  const conflictBox = $('summitConflictsList');
+  if (conflictBox) {
+    conflictBox.textContent = '';
+    const conflicts = Array.isArray(st.activeConflicts) ? st.activeConflicts : [];
+    if (conflicts.length === 0) {
+      conflictBox.innerHTML = '<div class="exp-hint">当前世界各他国之间暂无显著热战或敌对冲突。</div>';
+    } else {
+      for (const c of conflicts) {
+        const row = document.createElement('div');
+        row.className = 'summit-conflict-row';
+        const info = document.createElement('div');
+        info.innerHTML = `<b>${escapeHtml(c.civAName)}</b> vs <b>${escapeHtml(c.civBName)}</b> ` +
+          `<span class="vassal-badge">${escapeHtml(c.severityLabel)}</span> ` +
+          `<span style="opacity:0.78;font-size:11px;">关系 ${c.mutualRelation}</span>`;
+        const ops = document.createElement('div');
+        ops.className = 'summit-conflict-ops';
+        const peaceBtn = document.createElement('button');
+        peaceBtn.type = 'button';
+        peaceBtn.textContent = '🕊 和平斡旋停火';
+        peaceBtn.addEventListener('click', () => runSummitAction('/api/summit/mediate', {
+          sessionId: sessionId || '', civAId: c.civAId, civBId: c.civBId, mode: 'PEACE_BROKERING',
+        }));
+        const pressBtn = document.createElement('button');
+        pressBtn.type = 'button';
+        pressBtn.className = 'btn-war-sm';
+        pressBtn.textContent = '🛡 强压停火 (-50金)';
+        pressBtn.addEventListener('click', () => runSummitAction('/api/summit/mediate', {
+          sessionId: sessionId || '', civAId: c.civAId, civBId: c.civBId, mode: 'ARMS_EMBARGO_PRESSURE',
+        }));
+        ops.appendChild(peaceBtn);
+        ops.appendChild(pressBtn);
+        row.appendChild(info);
+        row.appendChild(ops);
+        conflictBox.appendChild(row);
+      }
+    }
+  }
+
+  const cdHint = $('summitCooldownHint');
+  const conveneBtn = $('summitConveneBtn');
+  if (cdHint) {
+    cdHint.textContent = st.cooldownYearsLeft > 0
+      ? `峰会筹备冷却中：还需 ${st.cooldownYearsLeft} 年方可再次主办。`
+      : '当前可立即发出峰会邀请函；过半受邀国出席即可达成共识并生效。';
+  }
+  if (conveneBtn) conveneBtn.disabled = st.cooldownYearsLeft > 0;
+
+  const inviteGrid = $('summitInviteList');
+  if (inviteGrid) {
+    inviteGrid.textContent = '';
+    const cands = Array.isArray(st.inviteCandidates) ? st.inviteCandidates : [];
+    for (const c of cands) {
+      const lbl = document.createElement('label');
+      lbl.className = 'summit-invite-chip';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = String(c.civId);
+      cb.checked = true;
+      lbl.appendChild(cb);
+      const txt = document.createElement('span');
+      txt.textContent = `${c.name} (${c.relation >= 0 ? '+' : ''}${c.relation}${c.allied ? '·盟' : ''})`;
+      lbl.appendChild(txt);
+      inviteGrid.appendChild(lbl);
+    }
+  }
+
+  const histBox = $('summitHistoryList');
+  if (histBox) {
+    histBox.textContent = '';
+    const items = [];
+    for (const s of st.recentSummits || []) {
+      items.push({ year: s.year, ok: s.succeeded, tag: s.topicLabel, title: s.title, text: s.outcomeSummary });
+    }
+    for (const m of st.recentMediations || []) {
+      items.push({ year: m.year, ok: m.succeeded, tag: '斡旋', title: `${m.mediatorName} 调停 ${m.civAName}/${m.civBName}`, text: m.summary });
+    }
+    items.sort((a, b) => b.year - a.year);
+    if (items.length === 0) {
+      histBox.innerHTML = '<div class="exp-hint">暂无历史峰会或大国斡旋记录。</div>';
+    } else {
+      for (const it of items.slice(0, 12)) {
+        const div = document.createElement('div');
+        div.className = 'summit-hist-item ' + (it.ok ? 'ok' : 'no');
+        div.innerHTML = `<b>Y${it.year} [${escapeHtml(it.tag)}] ${escapeHtml(it.title)}</b><div>${escapeHtml(it.text)}</div>`;
+        histBox.appendChild(div);
+      }
+    }
   }
 }
 

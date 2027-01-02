@@ -84,6 +84,10 @@ public class MacroEconomyService implements GameplayTickHook {
             List<LoanView> loans, List<MilestoneView> milestones, List<CustomGoal> customGoals,
             List<GovernanceService.ForeignCivBrief> otherCivs) {}
 
+    public record EconomyHudSummary(double treasury, String creditRating, double inflation, double gdpIndex) {
+        public static final EconomyHudSummary DEFAULT = new EconomyHudSummary(120.0, "BBB", 2.2, 0.0);
+    }
+
     public record ActionResult(boolean ok, String message, MacroState state) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -272,6 +276,18 @@ public class MacroEconomyService implements GameplayTickHook {
 
     public MacroState getState(String sessionId) {
         return stateLock.withReadLock(() -> buildStateLocked(resolvePlayerCivId(sessionId)));
+    }
+
+    /** 供顶栏经济明细浮窗读取主权宏观指标（无贷款/里程碑列表开销）。 */
+    public EconomyHudSummary getHudSummary(long civId) {
+        return stateLock.withReadLock(() -> {
+            Civilization civ = world.findCivilization(civId);
+            if (civ == null || civ.getPopulation() <= 0) return EconomyHudSummary.DEFAULT;
+            CivMacroState ms = statesByCiv.getOrDefault(civId, new CivMacroState());
+            double gdp = computeGdp(civ, ms);
+            int score = creditScoreOf(civ, ms);
+            return new EconomyHudSummary(round2(ms.treasury), ratingLabel(score), round2(ms.inflation), round2(gdp));
+        });
     }
 
     public String getCreditRating(long civId) {
