@@ -34,6 +34,7 @@ import com.planet.evolution.gameplay.DiplomaticSummitService;
 import com.planet.evolution.gameplay.GlobalMarketService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
+import com.planet.evolution.gameplay.PublicOpinionMediaService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -103,6 +104,12 @@ public class ChatController {
             "^(?:在|将|把)([^\\s，,。！!]{1,16}?)(?:设立|设为|划为|改为)(经济特区|自由港|边防战区|战区|特别行政区|自治区|生态粮仓|常规行省)$");
     private static final Pattern REGION_RENAME_PATTERN = Pattern.compile(
             "^(?:行省|地区|将)([^\\s，,。！!]{1,16}?)(?:改名为|更名为)([^\\s，,。！!]{1,20})$");
+    private static final Pattern MEDIA_STANCE_PATTERN = Pattern.compile(
+            "^(?:新闻|媒体)(?:政策)?(?:切换为|设为|改为)(新闻自由|公共广电|国家喉舌)$");
+    private static final Pattern REFERENDUM_PATTERN = Pattern.compile(
+            "^(?:举行|发起|召开)(减税|国防|绿色转型|宪政改革)公投$");
+    private static final Pattern WORLD_EXPO_PATTERN = Pattern.compile(
+            "^(?:举办|召开)(?:世界博览会|国际文化节|世博会)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -170,6 +177,7 @@ public class ChatController {
     @Autowired(required = false) private DiplomaticSummitService diplomaticSummitService;
     @Autowired(required = false) private StrategicProgramService strategicProgramService;
     @Autowired(required = false) private RegionalGovernanceService regionalGovernanceService;
+    @Autowired(required = false) private PublicOpinionMediaService publicOpinionMediaService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -187,6 +195,7 @@ public class ChatController {
     public void setDiplomaticSummitService(DiplomaticSummitService s) { this.diplomaticSummitService = s; }
     public void setStrategicProgramService(StrategicProgramService s) { this.strategicProgramService = s; }
     public void setRegionalGovernanceService(RegionalGovernanceService r) { this.regionalGovernanceService = r; }
+    public void setPublicOpinionMediaService(PublicOpinionMediaService p) { this.publicOpinionMediaService = p; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -542,6 +551,33 @@ public class ChatController {
                     var res = regionalGovernanceService.renameRegion(sessionId, rid, newName);
                     return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
                 }
+            }
+        }
+        if (publicOpinionMediaService != null) {
+            Matcher msm = MEDIA_STANCE_PATTERN.matcher(compact);
+            if (msm.matches()) {
+                String stance = switch (msm.group(1)) {
+                    case "新闻自由" -> PublicOpinionMediaService.MEDIA_FREE;
+                    case "国家喉舌" -> PublicOpinionMediaService.MEDIA_STATE;
+                    default -> PublicOpinionMediaService.MEDIA_PUBLIC;
+                };
+                var res = publicOpinionMediaService.setMediaStance(sessionId, stance);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            Matcher rfm = REFERENDUM_PATTERN.matcher(compact);
+            if (rfm.matches()) {
+                String topic = switch (rfm.group(1)) {
+                    case "国防" -> PublicOpinionMediaService.REF_WAR;
+                    case "绿色转型" -> PublicOpinionMediaService.REF_GREEN;
+                    case "宪政改革" -> PublicOpinionMediaService.REF_CONST;
+                    default -> PublicOpinionMediaService.REF_TAX;
+                };
+                var res = publicOpinionMediaService.holdReferendum(sessionId, topic);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            if (WORLD_EXPO_PATTERN.matcher(compact).matches()) {
+                var res = publicOpinionMediaService.launchSoftPower(sessionId, PublicOpinionMediaService.SOFT_EXPO, null);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);

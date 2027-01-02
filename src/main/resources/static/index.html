@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=23">
+  <link rel="stylesheet" href="/styles.css?v=24">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1259,6 +1259,7 @@
           <button type="button" class="gov-tab" data-gov-tab="market">市场与条约</button>
           <button type="button" class="gov-tab" data-gov-tab="summit">峰会与斡旋</button>
           <button type="button" class="gov-tab" data-gov-tab="budget">预算与专项</button>
+          <button type="button" class="gov-tab" data-gov-tab="media">舆论与软实力</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1630,6 +1631,41 @@
             </div>
           </div>
         </div>
+
+        <!-- 页签 11：国家舆论媒体、全民公投与全球软实力 -->
+        <div id="govPaneMedia" class="gov-pane" hidden>
+          <div class="exp-section-title">舆论体制与执政合法性 · 合法性：<b id="mediaLegitimacyVal">60</b>/100 · 国库：<b id="mediaTreasuryVal">0</b></div>
+          <div class="budget-presets">
+            <button type="button" data-media-stance="FREE_PRESS">📰 新闻自由（科+1.2 文+1.0 合法性+5）</button>
+            <button type="button" data-media-stance="PUBLIC_BROADCAST">📺 公共广电（均衡稳健）</button>
+            <button type="button" data-media-stance="STATE_MEDIA">📢 国家喉舌（军+1.0 维稳 合法性-5）</button>
+          </div>
+          <div id="mediaMandateBanner" class="exp-hint" style="margin-top:4px;">当前无有效全民公投授权。</div>
+
+          <div class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">发起全国全民公投（10 年强力民意授权）</div>
+            <div class="budget-presets" style="margin-top:6px;">
+              <button type="button" data-ref-topic="TAX_CUT_MANDATE">全民减税授权</button>
+              <button type="button" data-ref-topic="WAR_AUTHORIZATION">国防与安全授权</button>
+              <button type="button" data-ref-topic="GREEN_TRANSITION">绿色碳中和公投</button>
+              <button type="button" data-ref-topic="CONSTITUTIONAL_REFORM">现代宪政改革</button>
+            </div>
+            <div id="mediaRefCooldown" class="exp-hint"></div>
+          </div>
+
+          <div class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">全球软实力外交</div>
+            <div class="gov-bloc-create">
+              <button id="mediaExpoBtn" class="btn-primary-gold" type="button">🎪 举办世界博览会 (-50金)</button>
+              <select id="mediaSoftTarget" title="软实力交流对象"></select>
+              <button id="mediaScholarBtn" type="button">🎓 国际奖学金 (-40金)</button>
+              <button id="mediaReliefBtn" type="button">🚑 人道救援 (-45金)</button>
+            </div>
+          </div>
+
+          <div class="exp-section-title" style="margin-top:10px;">主权新闻头条简报</div>
+          <div id="mediaHeadlinesList" class="summit-history-list"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1696,7 +1732,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=23"></script>
-  <script src="/expansion.js?v=23"></script>
+  <script src="/app.js?v=24"></script>
+  <script src="/expansion.js?v=24"></script>
 </body>
 </html>

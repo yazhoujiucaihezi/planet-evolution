@@ -3862,6 +3862,25 @@ function initMapEvents() {
   $('nucBuildBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/build', { sessionId: sessionId || '' }, true));
   $('nucTestBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/test', { sessionId: sessionId || '' }, true));
   $('nucDismantleBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/dismantle', { sessionId: sessionId || '' }));
+  document.querySelectorAll('[data-media-stance]').forEach((btn) => {
+    btn.addEventListener('click', () => runMediaAction('/api/media/stance', {
+      sessionId: sessionId || '', stance: btn.dataset.mediaStance || 'PUBLIC_BROADCAST',
+    }));
+  });
+  document.querySelectorAll('[data-ref-topic]').forEach((btn) => {
+    btn.addEventListener('click', () => runMediaAction('/api/media/referendum', {
+      sessionId: sessionId || '', topic: btn.dataset.refTopic || 'TAX_CUT_MANDATE',
+    }));
+  });
+  $('mediaExpoBtn')?.addEventListener('click', () => runMediaAction('/api/media/soft-power', {
+    sessionId: sessionId || '', kind: 'CULTURAL_FESTIVAL', targetCivId: null,
+  }));
+  $('mediaScholarBtn')?.addEventListener('click', () => runMediaAction('/api/media/soft-power', {
+    sessionId: sessionId || '', kind: 'FOREIGN_SCHOLARSHIPS', targetCivId: Number($('mediaSoftTarget')?.value || 0),
+  }));
+  $('mediaReliefBtn')?.addEventListener('click', () => runMediaAction('/api/media/soft-power', {
+    sessionId: sessionId || '', kind: 'HUMANITARIAN_RELIEF', targetCivId: Number($('mediaSoftTarget')?.value || 0),
+  }));
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5631,10 +5650,11 @@ let _macroState = null;
 let _marketState = null;
 let _summitState = null;
 let _programState = null;
+let _mediaState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget', 'media'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5649,6 +5669,7 @@ function switchGovTab(tab) {
     market: $('govPaneMarket'),
     summit: $('govPaneSummit'),
     budget: $('govPaneBudget'),
+    media: $('govPaneMedia'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
@@ -5663,6 +5684,8 @@ function switchGovTab(tab) {
     loadSummitState();
   } else if (_govTab === 'budget') {
     loadProgramState();
+  } else if (_govTab === 'media') {
+    loadMediaState();
   }
 }
 
@@ -5672,7 +5695,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState()]);
 }
 
 function closeGovernanceModal() {
@@ -7040,6 +7063,90 @@ async function loadRegionGovernanceWidget(regionId) {
     box.hidden = false;
   } catch {
     box.hidden = true;
+  }
+}
+
+async function loadMediaState() {
+  try {
+    const data = await api(withSession('/api/media'), { cache: 'no-store' });
+    _mediaState = data;
+    renderMediaPane();
+  } catch (err) {
+    showError('读取舆论与软实力状态失败：' + err.message);
+  }
+}
+
+async function runMediaAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _mediaState = res.state;
+      renderMediaPane();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '操作已完成', 4500);
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('操作失败：' + err.message);
+  }
+}
+
+function renderMediaPane() {
+  const st = _mediaState;
+  if (!st || !st.ok) return;
+  if ($('mediaLegitimacyVal')) $('mediaLegitimacyVal').textContent = String(st.legitimacy ?? 60);
+  if ($('mediaTreasuryVal')) $('mediaTreasuryVal').textContent = Math.round(st.treasury || 0);
+  document.querySelectorAll('[data-media-stance]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mediaStance === st.stance);
+  });
+  const mBanner = $('mediaMandateBanner');
+  if (mBanner) {
+    mBanner.textContent = st.activeMandate
+      ? `当前生效民意授权：「${st.activeMandate.title}」（剩余 ${st.activeMandate.yearsLeft} 年）`
+      : '当前无有效全民公投授权。';
+  }
+  const cd = $('mediaRefCooldown');
+  if (cd) {
+    cd.textContent = st.referendumCooldownLeft > 0
+      ? `全民公投冷却中：还需 ${st.referendumCooldownLeft} 年`
+      : '当前可立即发起全民公投；合法性越高，赞成票比例越高。';
+  }
+  const sel = $('mediaSoftTarget');
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+  if ($('mediaExpoBtn')) {
+    $('mediaExpoBtn').disabled = (st.expoCooldownLeft || 0) > 0;
+    $('mediaExpoBtn').textContent = (st.expoCooldownLeft || 0) > 0
+      ? `🎪 世博会冷却 ${st.expoCooldownLeft}y`
+      : '🎪 举办世界博览会 (-50金)';
+  }
+  const hBox = $('mediaHeadlinesList');
+  if (hBox) {
+    hBox.textContent = '';
+    const list = Array.isArray(st.headlines) ? st.headlines : [];
+    if (list.length === 0) {
+      hBox.innerHTML = '<div class="exp-hint">暂无主权新闻头条。</div>';
+    } else {
+      for (const h of list) {
+        const div = document.createElement('div');
+        div.className = 'summit-hist-item ok';
+        div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.category)}]</b><div>${escapeHtml(h.summary)}</div>`;
+        hBox.appendChild(div);
+      }
+    }
   }
 }
 
