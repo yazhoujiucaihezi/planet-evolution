@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=26">
+  <link rel="stylesheet" href="/styles.css?v=27">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1258,7 +1258,7 @@
           <button type="button" class="gov-tab" data-gov-tab="sandbox">导演沙盒</button>
           <button type="button" class="gov-tab" data-gov-tab="macro">央行与目标</button>
           <button type="button" class="gov-tab" data-gov-tab="market">市场与条约</button>
-          <button type="button" class="gov-tab" data-gov-tab="summit">峰会与斡旋</button>
+          <button type="button" class="gov-tab" data-gov-tab="summit">峰会与安理会</button>
           <button type="button" class="gov-tab" data-gov-tab="budget">预算与专项</button>
           <button type="button" class="gov-tab" data-gov-tab="media">舆论与软实力</button>
           <button type="button" class="gov-tab" data-gov-tab="military">国防与军工</button>
@@ -1613,6 +1613,26 @@
             <div id="summitInviteList" class="summit-invite-grid"></div>
           </div>
 
+          <div class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">行星安理会（五常否决 · 制裁 · 全球宪章） <span id="councilVetoBadge" class="sotu-score-pill"></span></div>
+            <div id="councilP5Line" class="exp-hint" style="margin-top:3px;">常任理事国加载中...</div>
+            <div id="councilChartersLine" class="exp-hint" style="color:var(--gold-bright);margin-top:3px;">当前无生效全球宪章。</div>
+            <div id="councilSanctionsList" class="summit-conflicts-list" style="margin-top:5px;"></div>
+            <div class="gov-bloc-create" style="margin-top:6px;">
+              <select id="councilTargetSelect" title="制裁/维和/拉票目标国"></select>
+              <button id="councilLobbyBtn" type="button">🤝 外交拉票 (-30金)</button>
+            </div>
+            <div class="budget-presets" style="margin-top:6px;">
+              <button type="button" data-council-res="GLOBAL_SANCTIONS">🚫 制裁决议</button>
+              <button type="button" data-council-res="UN_PEACEKEEPING_MANDATE">🕊 维和停火</button>
+              <button type="button" data-council-res="NUCLEAR_NONPROLIFERATION">☢ 核不扩散</button>
+              <button type="button" data-council-res="GLOBAL_CARBON_ACCORD">🌱 气候减排</button>
+              <button type="button" data-council-res="OPEN_SKIES_FREE_TRADE">🌐 自由贸易</button>
+            </div>
+            <div id="councilCooldownHint" class="exp-hint"></div>
+            <div id="councilHistoryList" class="summit-history-list" style="margin-top:6px;"></div>
+          </div>
+
           <div class="exp-section-title" style="margin-top:10px;">历史峰会与斡旋公报</div>
           <div id="summitHistoryList" class="summit-history-list"></div>
         </div>
@@ -1819,7 +1839,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=26"></script>
-  <script src="/expansion.js?v=26"></script>
+  <script src="/app.js?v=27"></script>
+  <script src="/expansion.js?v=27"></script>
 </body>
 </html>

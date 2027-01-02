@@ -3915,6 +3915,18 @@ function initMapEvents() {
   document.querySelectorAll('[data-sotu-focus]').forEach((btn) => {
     btn.addEventListener('click', () => deliverSotuAddress(btn.dataset.sotuFocus || 'ECONOMIC_REVIVAL'));
   });
+  $('councilLobbyBtn')?.addEventListener('click', () => runCouncilAction('/api/security-council/lobby', {
+    sessionId: sessionId || '',
+    targetCivId: Number($('councilTargetSelect')?.value || 0),
+  }));
+  document.querySelectorAll('[data-council-res]').forEach((btn) => {
+    btn.addEventListener('click', () => runCouncilAction('/api/security-council/propose', {
+      sessionId: sessionId || '',
+      type: btn.dataset.councilRes || 'GLOBAL_CARBON_ACCORD',
+      targetCivId: Number($('councilTargetSelect')?.value || 0) || null,
+      customTitle: '',
+    }));
+  });
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5687,6 +5699,7 @@ let _programState = null;
 let _mediaState = null;
 let _militaryState = null;
 let _sotuState = null;
+let _councilState = null;
 let _govTab = 'briefing';
 
 function switchGovTab(tab) {
@@ -5722,6 +5735,7 @@ function switchGovTab(tab) {
     loadMarketState();
   } else if (_govTab === 'summit') {
     loadSummitState();
+    loadCouncilState();
   } else if (_govTab === 'budget') {
     loadProgramState();
   } else if (_govTab === 'media') {
@@ -5737,7 +5751,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
+  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadCouncilState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
 }
 
 function closeGovernanceModal() {
@@ -6776,6 +6790,97 @@ async function loadSummitState() {
     renderSummitPane();
   } catch (err) {
     showError('读取峰会与斡旋状态失败：' + err.message);
+  }
+}
+
+async function loadCouncilState() {
+  try {
+    const data = await api(withSession('/api/security-council'), { cache: 'no-store' });
+    _councilState = data;
+    renderCouncilSection();
+  } catch (err) {
+    showError('读取行星安理会状态失败：' + err.message);
+  }
+}
+
+async function runCouncilAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _councilState = res.state;
+      renderCouncilSection();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '安理会决议已通过', 5000);
+      await refresh();
+    } else {
+      showError((res && res.message) || '决议未通过');
+    }
+  } catch (err) {
+    showError('安理会操作失败：' + err.message);
+  }
+}
+
+function renderCouncilSection() {
+  const st = _councilState;
+  if (!st || !st.ok) return;
+  if ($('councilVetoBadge')) {
+    $('councilVetoBadge').textContent = st.playerHasVeto ? '常任理事国 · 享否决权' : '非常任观察员';
+  }
+  if ($('councilP5Line')) {
+    const p5 = (st.permanentMembers || []).map((m) => `${m.name}(${m.powerScore})`).join(' · ');
+    $('councilP5Line').textContent = p5 ? `常任理事国（五常）：${p5}` : '暂无常任理事国';
+  }
+  if ($('councilChartersLine')) {
+    const ch = (st.activeCharters || []).map((c) => `${c.title}(余${c.yearsLeft}y)`).join(' · ');
+    $('councilChartersLine').textContent = ch ? `生效全球宪章：${ch}` : '当前无生效全球宪章。';
+  }
+  const sancBox = $('councilSanctionsList');
+  if (sancBox) {
+    sancBox.textContent = '';
+    for (const s of st.activeSanctions || []) {
+      const row = document.createElement('div');
+      row.className = 'summit-conflict-row';
+      row.innerHTML = `<span>🚫 制裁中：<b>${escapeHtml(s.targetName)}</b>（余 ${s.yearsLeft}y）</span>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '解除制裁';
+      btn.addEventListener('click', () => runCouncilAction('/api/security-council/lift-sanction', {
+        sessionId: sessionId || '', targetCivId: s.targetCivId,
+      }));
+      row.appendChild(btn);
+      sancBox.appendChild(row);
+    }
+  }
+  const sel = $('councilTargetSelect');
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+  const cd = st.cooldownYearsLeft || 0;
+  document.querySelectorAll('[data-council-res]').forEach((b) => { b.disabled = cd > 0; });
+  if ($('councilCooldownHint')) {
+    $('councilCooldownHint').textContent = cd > 0
+      ? `安理会提案冷却中：还需 ${cd} 年（可先外交拉票）`
+      : '可立即提交安理会决议并展开全球点名表决。';
+  }
+  const hBox = $('councilHistoryList');
+  if (hBox) {
+    hBox.textContent = '';
+    for (const h of st.history || []) {
+      const div = document.createElement('div');
+      div.className = `summit-hist-item ${h.passed ? 'ok' : ''}`;
+      div.innerHTML = `<b>Y${h.year} [${h.passed ? '通过' : (h.vetoedBy ? '否决' : '驳回')}] ${escapeHtml(h.title)}</b><div>${escapeHtml(h.summary)}</div>`;
+      hBox.appendChild(div);
+    }
   }
 }
 

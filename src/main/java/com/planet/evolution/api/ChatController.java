@@ -37,6 +37,7 @@ import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.PublicOpinionMediaService;
 import com.planet.evolution.gameplay.MilitaryDoctrineService;
 import com.planet.evolution.gameplay.StateOfUnionService;
+import com.planet.evolution.gameplay.SecurityCouncilService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -122,6 +123,10 @@ public class ChatController {
             "^(?:发表|宣读)国情咨文(?:[:：\\s]+(经济振兴|强军威慑|科教兴国|绿色和谐|大国外交))?$");
     private static final Pattern SOTU_BRIEFING_PATTERN = Pattern.compile(
             "^(?:查看|汇报)(?:国情简报|每日简报|国家总览)$");
+    private static final Pattern COUNCIL_CHARTER_PATTERN = Pattern.compile(
+            "^(?:安理会|联合国)(?:提案|表决)(核不扩散|气候减排|自由贸易)$");
+    private static final Pattern COUNCIL_SANCTION_PATTERN = Pattern.compile(
+            "^(?:安理会|联合国)制裁([^\\s，,。！!]{1,16})$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -192,6 +197,7 @@ public class ChatController {
     @Autowired(required = false) private PublicOpinionMediaService publicOpinionMediaService;
     @Autowired(required = false) private MilitaryDoctrineService militaryDoctrineService;
     @Autowired(required = false) private StateOfUnionService stateOfUnionService;
+    @Autowired(required = false) private SecurityCouncilService securityCouncilService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -212,6 +218,7 @@ public class ChatController {
     public void setPublicOpinionMediaService(PublicOpinionMediaService p) { this.publicOpinionMediaService = p; }
     public void setMilitaryDoctrineService(MilitaryDoctrineService m) { this.militaryDoctrineService = m; }
     public void setStateOfUnionService(StateOfUnionService s) { this.stateOfUnionService = s; }
+    public void setSecurityCouncilService(SecurityCouncilService c) { this.securityCouncilService = c; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -643,6 +650,33 @@ public class ChatController {
                 };
                 var res = stateOfUnionService.deliverAddress(sessionId, focus, rawF);
                 return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+        }
+        if (securityCouncilService != null) {
+            Matcher ccm = COUNCIL_CHARTER_PATTERN.matcher(compact);
+            if (ccm.matches()) {
+                String type = switch (ccm.group(1)) {
+                    case "核不扩散" -> SecurityCouncilService.RES_NPT;
+                    case "气候减排" -> SecurityCouncilService.RES_CARBON;
+                    default -> SecurityCouncilService.RES_FREE_TRADE;
+                };
+                var res = securityCouncilService.proposeResolution(sessionId, type, null, null);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            Matcher csm = COUNCIL_SANCTION_PATTERN.matcher(compact);
+            if (csm.matches()) {
+                String q = csm.group(1).trim();
+                Long tid = stateLock.withReadLock(() -> {
+                    Civilization p = playerCivilization(sessionId);
+                    if (p == null) return null;
+                    List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != p.getId()).toList();
+                    List<Long> ids = resolveOneTarget(q, p.getId(), others);
+                    return ids.isEmpty() ? null : ids.get(0);
+                });
+                if (tid != null) {
+                    var res = securityCouncilService.proposeResolution(sessionId, SecurityCouncilService.RES_SANCTIONS, tid, null);
+                    return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+                }
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);
