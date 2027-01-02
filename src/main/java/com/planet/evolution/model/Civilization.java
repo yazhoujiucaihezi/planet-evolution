@@ -286,6 +286,15 @@ public class Civilization {
         if (!territory.contains(regionId)) { territory.add(regionId); addPrestige(PRESTIGE_EXPANSION); }
     }
     public void removeRegion(int regionId) { territory.remove(Integer.valueOf(regionId)); }
+    /** 将已拥有的指定区域设为首都（置为领土列表首位）。 */
+    public boolean setCapital(int regionId) {
+        int idx = territory.indexOf(regionId);
+        if (idx < 0) return false;
+        if (idx == 0) return true;
+        territory.remove(idx);
+        territory.add(0, regionId);
+        return true;
+    }
     public void replaceTerritory(List<Integer> regionIds) {
         territory.clear();
         if (regionIds != null) for (Integer id : regionIds) if (id != null) territory.add(id);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=15">
+  <link rel="stylesheet" href="/styles.css?v=16">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -254,6 +254,7 @@
 
   <!-- 扩展功能浮坞（科技树圆章右侧，不遮挡侧栏/小地图/底栏/回合轮） -->
   <nav id="expansionDock" class="expansion-dock" aria-label="扩展玩法">
+    <button id="openGovernanceModal" class="dock-pill dock-pill-gold" type="button" title="国家执政台：六大现实国策、自由政令、民意阶层与国际暗棋">执政台</button>
     <button id="openLedgerModal" class="dock-pill dock-pill-gold" type="button" title="世界列强综合国力与外交格局总览">列强榜</button>
     <button id="openIntrigueModal" class="dock-pill" type="button" title="多轮谈判、密约日记与间谍暗战">谈判/谍战</button>
     <button id="openForgeModal" class="dock-pill" type="button" title="AI 奇观地标、创教立法与自定义兵种">造物工坊</button>
@@ -485,7 +486,7 @@
     <div class="imperial-bar">
       <span class="imperial-badge" aria-hidden="true">帝国诏令</span>
       <div class="command-row">
-        <input id="commandText" type="text" placeholder="颁布诏令：攻打南亚 / 发展科技 / 扩张 / 建长城 / 飞出地球">
+        <input id="commandText" type="text" placeholder="下达任意诏令：改国号为大夏 / 推行义务教育 / 挑拨甲国和乙国 / 减税免赋 / 迁都 / 进攻邻国...">
         <button id="sendCommand" class="btn-primary-gold" type="button">颁布</button>
         <button id="toggleEvents" class="events-toggle" type="button" aria-expanded="false">
           <span id="eventsCaret" class="caret">▸</span>
@@ -493,7 +494,7 @@
           <span id="eventCount" class="badge"></span>
         </button>
       </div>
-      <p id="commandResult" class="note">支持：进攻、扩张、研究，以及任何自由行动。</p>
+      <p id="commandResult" class="note">现实级自由指令：支持改国号、迁都、自由颁布持久国策、外交离间与任何脑洞行动。</p>
     </div>
   </footer>
 
@@ -1185,6 +1186,102 @@
     </div>
   </div>
 
+  <!-- 国家执政台弹窗（六大现实国策 / 自由政令 / 国内民意 / 国际暗棋） -->
+  <div id="governanceModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog gov-dialog">
+      <div class="tech-head">
+        <div>
+          <h2>国家执政台 · <span id="govNationName">-</span></h2>
+          <div id="govMottoPreview" class="gov-motto-preview">主权在我 · 政令由心</div>
+        </div>
+        <div class="ledger-head-actions">
+          <button id="refreshGovernanceBtn" type="button">刷新</button>
+          <button id="closeGovernanceModal" class="tech-close" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="exp-body">
+        <div class="gov-tabs">
+          <button type="button" class="gov-tab active" data-gov-tab="policies">国策杠杆</button>
+          <button type="button" class="gov-tab" data-gov-tab="decrees">自由政令</button>
+          <button type="button" class="gov-tab" data-gov-tab="factions">国内民意</button>
+          <button type="button" class="gov-tab" data-gov-tab="foreign">国际暗棋</button>
+        </div>
+
+        <!-- 页签 1：国策杠杆 & 国家身份 -->
+        <div id="govPanePolicies" class="gov-pane">
+          <div class="gov-identity-bar">
+            <label class="gov-id-field">国号
+              <input id="govRenameInput" type="text" maxlength="20" placeholder="输入新国号">
+            </label>
+            <label class="gov-id-field gov-id-motto">国家格言 / 国训
+              <input id="govMottoInput" type="text" maxlength="60" placeholder="例如：民惟邦本，强军兴邦">
+            </label>
+            <button id="govSaveIdentityBtn" class="btn-primary-gold" type="button">保存身份</button>
+          </div>
+          <div id="govBonusPreview" class="gov-bonus-preview"></div>
+          <div id="govLeversGrid" class="gov-levers-grid"></div>
+        </div>
+
+        <!-- 页签 2：无限自由颁布/废止持久国策 -->
+        <div id="govPaneDecrees" class="gov-pane" hidden>
+          <div class="gov-decree-form">
+            <div class="exp-section-title">起草并颁布任意持久国策（最多同时生效 8 项 · 支持随时废止）</div>
+            <input id="govDecreeTitle" type="text" maxlength="24" placeholder="国策简称（可留空自动提炼）">
+            <textarea id="govDecreeContent" rows="2" maxlength="240" placeholder="写下任何法律、制度或改革：例如「全面推行义务教育与高校扩招」「征收碳税补贴光伏与核电」「全国实行义务兵役与军工激励」..."></textarea>
+            <div class="decree-chips">
+              <button type="button" class="decree-chip" data-title="全民医保与养老法" data-content="建立全民免费医疗与基本养老保障体系，减轻平民负担，财政需持续支出">全民医保与养老</button>
+              <button type="button" class="decree-chip" data-title="全国高铁基建计划" data-content="兴建全国高速铁路与物流干线网络，大幅拉动工业与交通效率">全国高速铁路网</button>
+              <button type="button" class="decree-chip" data-title="鼓励生育补贴法" data-content="对多孩家庭发放长期育儿与住房补贴，稳定人口与劳动力">鼓励生育补贴法</button>
+              <button type="button" class="decree-chip" data-title="碳排放税与绿电法" data-content="征收工业碳税并大力补贴光伏风电，大幅减排但短期承压">碳排放税与绿电</button>
+              <button type="button" class="decree-chip" data-title="战时戒严与总动员" data-content="实施全国战时经济管制与兵役征召，短期军力激增但民怨上升">战时戒严与动员</button>
+              <button type="button" class="decree-chip" data-title="反腐整风与简政法" data-content="严惩腐败并精简冗余官僚机构，提振文化凝聚与治理效率">反腐整风与简政</button>
+            </div>
+            <div class="gov-decree-actions">
+              <span class="exp-hint">优先消耗 8 文化点；早期点数不足仍可强行立法（民怨 +2），永不卡死自由度。</span>
+              <button id="govEnactDecreeBtn" class="btn-primary-gold" type="button">颁布持久国策</button>
+            </div>
+          </div>
+          <div class="exp-section-title" style="margin-top:12px;">当前生效国策</div>
+          <div id="govActiveDecreesList" class="gov-decrees-list"></div>
+        </div>
+
+        <!-- 页签 3：五大国内民意阶层 -->
+        <div id="govPaneFactions" class="gov-pane" hidden>
+          <div id="govApprovalBanner" class="gov-approval-banner"></div>
+          <div id="govFactionsList" class="gov-factions-list"></div>
+        </div>
+
+        <!-- 页签 4：国际主权暗棋 -->
+        <div id="govPaneForeign" class="gov-pane" hidden>
+          <div class="gov-foreign-grid">
+            <div class="gov-foreign-card">
+              <h3>🤝 对外援助</h3>
+              <p class="exp-hint">拨付 12 农业/工业点资助他国：双边关系 +18，信誉 +4，威望 +5。</p>
+              <select id="govAidTarget"></select>
+              <button id="govAidBtn" class="btn-primary-gold" type="button">执行援助</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>🚫 单边经济制裁</h3>
+              <p class="exp-hint">封锁目标贸易削弱其工业(≤10)与粮食(≤8)，对方紧张 +10，关系 -20。</p>
+              <select id="govSanctionTarget"></select>
+              <button id="govSanctionBtn" class="btn-war-sm" type="button">实施制裁</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>🗡 外交离间计</h3>
+              <p class="exp-hint">耗费 12 文化/军事点挑拨第三方甲乙两国：双方关系 -30（若低于 10 直接瓦解同盟），己方信誉 -4。</p>
+              <div class="gov-instigate-row">
+                <select id="govInstigateA"></select>
+                <span>↔</span>
+                <select id="govInstigateB"></select>
+              </div>
+              <button id="govInstigateBtn" class="btn-war-sm" type="button">挑拨离间</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 世界列强排行榜弹窗 -->
   <div id="ledgerModal" class="tech-overlay" hidden>
     <div class="tech-dialog exp-dialog ledger-dialog">
@@ -1247,7 +1344,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=15"></script>
-  <script src="/expansion.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
+  <script src="/expansion.js?v=16"></script>
 </body>
 </html>

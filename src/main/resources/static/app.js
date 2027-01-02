@@ -1935,6 +1935,10 @@ async function loadEconomyBreakdown() {
       if ((row.tradeBonus || 0) > 0.01) {
         addChip(`商路/大桥 +${Number(row.tradeBonus).toFixed(1)}`, 'pos');
       }
+      if (Math.abs(row.govBonus || 0) >= 0.01) {
+        const gb = Number(row.govBonus);
+        addChip(`执政/国策 ${gb >= 0 ? '+' : ''}${gb.toFixed(1)}`, gb >= 0 ? 'pos' : 'neg');
+      }
       card.appendChild(chips);
       rowsBox.appendChild(card);
     }
@@ -2260,7 +2264,75 @@ function renderRegionQuickActions(detail, regionObj) {
       }
     });
   } else if (ownerId === playerCivId) {
-    const terr = String((regionObj && regionObj.terrain) || (detail.terrainDetail && detail.terrainDetail.terrain) || 'plains').toLowerCase();
+    const td = (detail && detail.terrainDetail) || {};
+    const fortBonus = Number(td.fortBonus || 0);
+    const infraLevel = Number(td.infraLevel || 0);
+    const runGov = async (url, method = 'POST', body = undefined) => {
+      try {
+        const opts = method === 'DELETE' ? { method: 'DELETE' } : undefined;
+        const res = method === 'POST' ? await post(url, body) : await api(url, opts);
+        if (res && res.ok) {
+          SoundFX.expand();
+          showNotice(res.message || '操作已完成', 3200);
+          await refresh();
+          if (res.state && _govState) {
+            _govState = res.state;
+            if (!$('governanceModal')?.hidden) renderGovernanceModal();
+          }
+          onRegionClick(rid);
+        } else {
+          showError((res && (res.message || res.error)) || '操作失败');
+        }
+      } catch (err) {
+        showError('操作失败：' + err.message);
+      }
+    };
+    const capId = _ledgerByCivId.get(playerCivId)?.capitalRegionId;
+    if (capId !== rid) {
+      addBtn('🏛 迁都至此', 'qa-gov', () => runGov(withSession(`/api/governance/region/${rid}/capital`), 'POST', {}));
+    }
+    if (infraLevel < 3) {
+      addBtn(`🏗 投资基建 Lv.${infraLevel + 1} (12产)`, 'qa-gov', () => runGov(withSession(`/api/governance/region/${rid}/invest`), 'POST', {}));
+    }
+    if (fortBonus < 30) {
+      addBtn(`🛡 修筑要塞 +10% (10产/军)`, 'qa-fort', () => runGov(withSession(`/api/governance/region/${rid}/fortify`), 'POST', {}));
+    }
+    addBtn('🌾 开仓赈济 (10粮)', 'qa-gov', () => runGov(withSession(`/api/governance/region/${rid}/pacify`), 'POST', {}));
+    const ownedCount = (lastRegions || []).filter((r) => r && r.ownerCivId === playerCivId).length;
+    if (ownedCount > 1) {
+      addBtn('🎁 和平赠地', 'qa-gov', async () => {
+        const others = ((lastWorldState && lastWorldState.civilizations) || [])
+          .filter((c) => c && c.population > 0 && Number(c.id) !== playerCivId);
+        if (others.length === 0) {
+          showError('当前没有可赠予的存活他国');
+          return;
+        }
+        const picked = await openChoiceModal(
+          `和平赠予「${detail.name || rid}」`,
+          '选择接收领土的国家（双方关系 +35，威望 +5）',
+          others.map((c) => ({ label: `${c.name}（人口 ${num(c.population)}）`, value: String(c.id) }))
+        );
+        if (!picked) return;
+        try {
+          const res = await post(`/api/governance/region/${rid}/cede`, {
+            sessionId: sessionId || '',
+            targetCivId: Number(picked),
+          });
+          if (res && res.ok) {
+            SoundFX.expand();
+            showNotice(res.message || '已和平赠地', 3500);
+            await refresh();
+            onRegionClick(rid);
+          } else {
+            showError((res && res.message) || '赠地失败');
+          }
+        } catch (err) {
+          showError('赠地失败：' + err.message);
+        }
+      });
+    }
+
+    const terr = String((regionObj && regionObj.terrain) || td.terrain || 'plains').toLowerCase();
     const runGeo = async (projectType, okMsg) => {
       try {
         const res = await post('/api/geo/project', {
@@ -3405,6 +3477,27 @@ function initMapEvents() {
   $('lensDefense').addEventListener('click', () => setMapLens('defense'));
   $('lensClimate')?.addEventListener('click', () => setMapLens('climate'));
   $('lensDiplomacy')?.addEventListener('click', () => setMapLens('diplomacy'));
+  $('openGovernanceModal')?.addEventListener('click', openGovernanceModal);
+  $('closeGovernanceModal')?.addEventListener('click', closeGovernanceModal);
+  $('refreshGovernanceBtn')?.addEventListener('click', () => loadGovernanceState());
+  $('governanceModal')?.addEventListener('click', (e) => {
+    if (e.target === $('governanceModal')) closeGovernanceModal();
+  });
+  document.querySelectorAll('.gov-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchGovTab(btn.dataset.govTab || 'policies'));
+  });
+  $('govSaveIdentityBtn')?.addEventListener('click', saveGovIdentity);
+  $('govEnactDecreeBtn')?.addEventListener('click', enactGovDecree);
+  document.querySelectorAll('.decree-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if ($('govDecreeTitle')) $('govDecreeTitle').value = chip.dataset.title || '';
+      if ($('govDecreeContent')) $('govDecreeContent').value = chip.dataset.content || '';
+    });
+  });
+  $('govAidBtn')?.addEventListener('click', () => runGovForeignOp('FOREIGN_AID'));
+  $('govSanctionBtn')?.addEventListener('click', () => runGovForeignOp('SANCTION'));
+  $('govInstigateBtn')?.addEventListener('click', () => runGovForeignOp('INSTIGATE'));
+
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
   $('refreshLedgerBtn')?.addEventListener('click', () => {
@@ -3485,7 +3578,7 @@ function isAnyModalOpen() {
   if (document.querySelector('.tech-overlay:not([hidden])')) return true;
   const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay',
     'interactiveEventModal', 'arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal',
-    'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal', 'ledgerModal'];
+    'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal', 'ledgerModal', 'governanceModal'];
   for (const id of modalIds) {
     const el = $(id);
     if (el && !el.hidden) return true;
@@ -3724,6 +3817,12 @@ function showRegionDetail(detail) {
         : '') +
       (rt.strategicResource
         ? `<div class="td-resource-badge">◆ 战略资源：${escapeHtml(rt.strategicResource)}${bonusNote ? '（' + escapeHtml(bonusNote) + '）' : ''}</div>`
+        : '') +
+      ((Number(merged.fortBonus || 0) > 0 || Number(merged.infraLevel || 0) > 0)
+        ? `<div class="td-resource-badge" style="background:rgba(43,78,130,0.45);border-color:rgba(130,177,255,0.45);color:#cfe4ff;">` +
+            (Number(merged.fortBonus || 0) > 0 ? `🛡 边防要塞 +${escapeHtml(merged.fortBonus)}% ` : '') +
+            (Number(merged.infraLevel || 0) > 0 ? `🏗 地方基建 Lv.${escapeHtml(merged.infraLevel)}` : '') +
+          `</div>`
         : '') +
       (rt.description ? `<p class="td-desc">${escapeHtml(rt.description)}</p>` : '');
     tCard.hidden = false;
@@ -5179,6 +5278,345 @@ function showNoCivNotice(aliveCivCount) {
     if (await switchToCiv(civ.id, civ.name)) box.remove();
   });
   document.getElementById('joinWaitCiv')?.addEventListener('click', () => box.remove());
+}
+
+// ==================== 国家执政台控制器（真国执政 & 自由国策） ====================
+let _govState = null;
+let _govTab = 'policies';
+
+function switchGovTab(tab) {
+  _govTab = ['policies', 'decrees', 'factions', 'foreign'].includes(tab) ? tab : 'policies';
+  document.querySelectorAll('.gov-tab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.govTab === _govTab);
+  });
+  const map = {
+    policies: $('govPanePolicies'),
+    decrees: $('govPaneDecrees'),
+    factions: $('govPaneFactions'),
+    foreign: $('govPaneForeign'),
+  };
+  Object.entries(map).forEach(([k, el]) => {
+    if (el) el.hidden = k !== _govTab;
+  });
+}
+
+async function openGovernanceModal() {
+  const modal = $('governanceModal');
+  if (!modal) return;
+  SoundFX.click();
+  modal.hidden = false;
+  switchGovTab(_govTab);
+  await loadGovernanceState();
+}
+
+function closeGovernanceModal() {
+  const modal = $('governanceModal');
+  if (modal) modal.hidden = true;
+}
+
+async function loadGovernanceState() {
+  try {
+    const data = await api(withSession('/api/governance'), { cache: 'no-store' });
+    _govState = data;
+    renderGovernanceModal();
+  } catch (err) {
+    showError('读取国家执政台失败：' + err.message);
+  }
+}
+
+function renderGovernanceModal() {
+  const st = _govState;
+  if (!st || !st.ok) return;
+  if ($('govNationName')) $('govNationName').textContent = st.civName || '-';
+  if ($('govMottoPreview')) {
+    $('govMottoPreview').textContent = st.motto
+      ? `国训：「${st.motto}」 · 首都：${st.capitalRegionName || '-'}`
+      : `主权在我 · 首都：${st.capitalRegionName || '-'}`;
+  }
+  if ($('govRenameInput') && document.activeElement !== $('govRenameInput')) {
+    $('govRenameInput').value = st.civName || '';
+  }
+  if ($('govMottoInput') && document.activeElement !== $('govMottoInput')) {
+    $('govMottoInput').value = st.motto || '';
+  }
+
+  // 年度综合加成条
+  const b = st.annualBonus || {};
+  const preview = $('govBonusPreview');
+  if (preview) {
+    const chip = (lbl, val, suffix = '/年', invert = false) => {
+      const n = Number(val || 0);
+      const cls = n === 0 ? '' : ((invert ? n < 0 : n > 0) ? 'pos' : 'neg');
+      return `<span class="eco-chip ${cls}">${escapeHtml(lbl)} ${n >= 0 ? '+' : ''}${n.toFixed(1)}${suffix}</span>`;
+    };
+    preview.innerHTML =
+      chip('粮', b.foodPerYear) +
+      chip('产', b.prodPerYear) +
+      chip('科', b.sciPerYear) +
+      chip('军', b.milPerYear) +
+      chip('文', b.culPerYear) +
+      chip('CO₂', b.carbonPerYear, 'ppm/年', true) +
+      chip('民怨', b.unrestPer5Yr, '/5年', true) +
+      `<span class="eco-chip">平均民意 ${b.avgApproval ?? 60}/100</span>` +
+      `<span class="eco-chip">生效国策 ${b.activeDecreeCount ?? 0}/8</span>`;
+  }
+
+  // 六大政策杠杆
+  const grid = $('govLeversGrid');
+  if (grid) {
+    grid.textContent = '';
+    const labels = st.leverLabels || {};
+    const catalog = st.policyCatalog || {};
+    const current = st.policies || {};
+    for (const [key, opts] of Object.entries(catalog)) {
+      const card = document.createElement('div');
+      card.className = 'gov-lever-card';
+      const title = document.createElement('div');
+      title.className = 'gov-lever-title';
+      title.textContent = labels[key] || key;
+      card.appendChild(title);
+      const optWrap = document.createElement('div');
+      optWrap.className = 'gov-lever-opts';
+      for (const opt of opts || []) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'gov-opt-btn' + (current[key] === opt.value ? ' active' : '');
+        btn.innerHTML = `<span class="gov-opt-label">${escapeHtml(opt.label)}</span>` +
+          `<span class="gov-opt-hint">${escapeHtml(opt.effectHint)}</span>`;
+        btn.addEventListener('click', () => updateGovPolicy(key, opt.value));
+        optWrap.appendChild(btn);
+      }
+      card.appendChild(optWrap);
+      grid.appendChild(card);
+    }
+  }
+
+  // 生效国策列表
+  const dList = $('govActiveDecreesList');
+  if (dList) {
+    dList.textContent = '';
+    const decrees = Array.isArray(st.decrees) ? st.decrees : [];
+    if (decrees.length === 0) {
+      dList.innerHTML = '<div style="opacity:0.7;font-size:12px;padding:8px 0;">尚未颁布自定义国策，在上方写下你的第一道法令吧！</div>';
+    } else {
+      for (const d of decrees) {
+        const card = document.createElement('div');
+        card.className = 'gov-decree-card';
+        const durTxt = d.durationYears > 0 ? `持续 ${d.durationYears} 年` : '永久生效';
+        card.innerHTML =
+          `<div class="gov-decree-main">` +
+            `<div class="gov-decree-title">${escapeHtml(d.title)}<span class="gov-decree-meta">Y${d.enactedYear} 颁布 · ${durTxt}</span></div>` +
+            `<div class="gov-decree-desc">${escapeHtml(d.summary || d.content)}</div>` +
+          `</div>`;
+        const repeal = document.createElement('button');
+        repeal.type = 'button';
+        repeal.className = 'btn-repeal';
+        repeal.textContent = '废止';
+        repeal.addEventListener('click', () => repealGovDecree(d.id, d.title));
+        card.appendChild(repeal);
+        dList.appendChild(card);
+      }
+    }
+  }
+
+  // 五大国内民意阶层
+  const banner = $('govApprovalBanner');
+  if (banner) {
+    const avg = Number(st.avgApproval ?? 60);
+    const tip = avg >= 72 ? '政通人和！享有全国凝聚力加成（年产粮+0.8 产+0.8 科+0.8，民怨-1/5年）'
+      : (avg >= 45 ? '国内各阶层整体可控，留意单项支持度低于 25 的群体。' : '警告：民意危机！部分阶层可能罢工、外流或抗令。');
+    banner.innerHTML = `综合民意支持度：<b>${avg}/100</b> · ${tip}`;
+  }
+  const fList = $('govFactionsList');
+  if (fList) {
+    fList.textContent = '';
+    for (const f of st.factions || []) {
+      const cls = f.approval >= 65 ? 'good' : (f.approval >= 30 ? 'mid' : 'bad');
+      const card = document.createElement('div');
+      card.className = 'gov-faction-card';
+      card.innerHTML =
+        `<div class="gov-faction-head">` +
+          `<span class="gov-faction-name">${escapeHtml(f.label)} ${f.suppressed ? '<span class="eco-chip neg">弹压中</span>' : ''}</span>` +
+          `<span><b>${f.approval}/100</b> · ${escapeHtml(f.mood)}</span>` +
+        `</div>` +
+        `<div class="gov-faction-bar-track"><div class="gov-faction-bar-fill ${cls}" style="width:${f.approval}%"></div></div>` +
+        `<div class="gov-faction-reason">影响因素：${escapeHtml(f.reason)}</div>`;
+      const ops = document.createElement('div');
+      ops.className = 'gov-faction-ops';
+      const appease = document.createElement('button');
+      appease.type = 'button';
+      appease.textContent = '安抚让步 (10点 → 支持+15)';
+      appease.addEventListener('click', () => runGovFactionAction(f.id, 'APPEASE'));
+      const crack = document.createElement('button');
+      crack.type = 'button';
+      crack.className = 'btn-crackdown';
+      crack.textContent = '强硬整肃 (信誉-5 维稳12年)';
+      crack.addEventListener('click', () => runGovFactionAction(f.id, 'CRACKDOWN'));
+      ops.appendChild(appease);
+      ops.appendChild(crack);
+      card.appendChild(ops);
+      fList.appendChild(card);
+    }
+  }
+
+  // 国际暗棋目标下拉
+  const others = Array.isArray(st.otherCivs) ? st.otherCivs : [];
+  ['govAidTarget', 'govSanctionTarget', 'govInstigateA', 'govInstigateB'].forEach((id, idx) => {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    if (others.length === 0) {
+      const op = document.createElement('option');
+      op.value = '';
+      op.textContent = '（暂无其他存活国家）';
+      sel.appendChild(op);
+      return;
+    }
+    others.forEach((c) => {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系 ${c.relation >= 0 ? '+' : ''}${c.relation}${c.allied ? ' · 盟' : ''}）`;
+      sel.appendChild(op);
+    });
+    if (prev && others.some((c) => String(c.civId) === prev)) sel.value = prev;
+    else if (id === 'govInstigateB' && others.length > 1) sel.value = String(others[1].civId);
+  });
+}
+
+async function updateGovPolicy(key, value) {
+  try {
+    const res = await post('/api/governance/policy', { sessionId: sessionId || '', key, value });
+    if (res && res.ok) {
+      SoundFX.click();
+      showNotice(res.message || '国策已调整', 2600);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '调整失败');
+    }
+  } catch (err) {
+    showError('调整国策失败：' + err.message);
+  }
+}
+
+async function saveGovIdentity() {
+  const name = $('govRenameInput')?.value?.trim() || '';
+  const motto = $('govMottoInput')?.value?.trim() ?? '';
+  try {
+    const res = await post('/api/governance/rename', { sessionId: sessionId || '', name, motto });
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '已更新国号与格言', 2800);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '更新失败');
+    }
+  } catch (err) {
+    showError('更新国家身份失败：' + err.message);
+  }
+}
+
+async function enactGovDecree() {
+  const title = $('govDecreeTitle')?.value?.trim() || '';
+  const content = $('govDecreeContent')?.value?.trim() || '';
+  if (!title && !content) {
+    showError('请输入你想颁布的国策标题或条文');
+    return;
+  }
+  const btn = $('govEnactDecreeBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await post('/api/governance/decree', { sessionId: sessionId || '', title, content });
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '国策已颁布！', 4000);
+      if ($('govDecreeTitle')) $('govDecreeTitle').value = '';
+      if ($('govDecreeContent')) $('govDecreeContent').value = '';
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '颁布国策失败');
+    }
+  } catch (err) {
+    showError('颁布国策失败：' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function repealGovDecree(decreeId, title) {
+  const ok = await openConfirmModal('废止国策', `确定废止国策「${title}」吗？（过渡期民怨 +1）`, '确认废止', '取消');
+  if (!ok) return;
+  try {
+    const res = await api(withSession(`/api/governance/decree/${encodeURIComponent(decreeId)}`), { method: 'DELETE' });
+    if (res && res.ok) {
+      SoundFX.click();
+      showNotice(res.message || '已废止国策', 2800);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '废止失败');
+    }
+  } catch (err) {
+    showError('废止失败：' + err.message);
+  }
+}
+
+async function runGovFactionAction(factionId, action) {
+  try {
+    const res = await post('/api/governance/faction', { sessionId: sessionId || '', factionId, action });
+    if (res && res.ok) {
+      if (action === 'APPEASE') SoundFX.expand(); else SoundFX.war();
+      showNotice(res.message || '操作已完成', 3200);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('阶层操作失败：' + err.message);
+  }
+}
+
+async function runGovForeignOp(opType) {
+  let targetCivId = 0;
+  let secondCivId = null;
+  if (opType === 'FOREIGN_AID') targetCivId = Number($('govAidTarget')?.value || 0);
+  else if (opType === 'SANCTION') targetCivId = Number($('govSanctionTarget')?.value || 0);
+  else if (opType === 'INSTIGATE') {
+    targetCivId = Number($('govInstigateA')?.value || 0);
+    secondCivId = Number($('govInstigateB')?.value || 0);
+  }
+  if (!targetCivId) {
+    showError('请先选择有效的外国目标');
+    return;
+  }
+  try {
+    const res = await post('/api/governance/foreign-op', {
+      sessionId: sessionId || '',
+      opType,
+      targetCivId,
+      secondCivId,
+    });
+    if (res && res.ok) {
+      if (opType === 'FOREIGN_AID') SoundFX.expand(); else SoundFX.war();
+      showNotice(res.message || '国际行动完成', 3800);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('国际操作失败：' + err.message);
+  }
 }
 
 // 供 expansion.js 扩展模块安全接入（不污染核心逻辑）

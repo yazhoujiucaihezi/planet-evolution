@@ -1169,6 +1169,217 @@ body.gfx-refined .selected-region-ring {
 }
 .trend-stat-chip b { color: var(--gold-bright); margin-left: 4px; }
 
+/* ==================== 国家执政台 ==================== */
+.gov-dialog { width: min(94vw, 960px); max-height: 86vh; }
+.gov-motto-preview { font-size: 11px; color: var(--civ-muted); margin-top: 2px; font-style: italic; }
+.gov-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.24);
+}
+.gov-tab {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  background: rgba(14, 28, 47, 0.72);
+  color: var(--civ-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gov-tab.active {
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.34), rgba(138, 109, 48, 0.28));
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+.gov-pane[hidden] { display: none; }
+.gov-identity-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(7, 16, 28, 0.62);
+  border: 1px solid rgba(201, 162, 75, 0.22);
+}
+.gov-id-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--civ-muted);
+  flex: 1 1 160px;
+}
+.gov-id-motto { flex: 2 1 260px; }
+.gov-id-field input,
+.gov-decree-form input,
+.gov-decree-form textarea,
+.gov-foreign-card select {
+  background: rgba(12, 26, 44, 0.92);
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  border-radius: 6px;
+  color: #f4ecda;
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: 12px;
+}
+.gov-bonus-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+}
+.gov-levers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 9px;
+}
+.gov-lever-card {
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(10, 22, 38, 0.78);
+  border: 1px solid rgba(201, 162, 75, 0.24);
+}
+.gov-lever-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  margin-bottom: 7px;
+}
+.gov-lever-opts { display: flex; flex-wrap: wrap; gap: 5px; }
+.gov-opt-btn {
+  flex: 1 1 46%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(165, 205, 232, 0.22);
+  background: rgba(17, 36, 60, 0.75);
+  color: #dce7f2;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gov-opt-btn:hover { border-color: var(--gold-bright); }
+.gov-opt-btn.active {
+  border-color: var(--gold-bright);
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.28), rgba(112, 85, 32, 0.28));
+  color: #fff3cf;
+}
+.gov-opt-label { font-size: 12px; font-weight: 700; }
+.gov-opt-hint { font-size: 10px; color: #b7c6d6; }
+.gov-opt-btn.active .gov-opt-hint { color: #e8d8ad; }
+.gov-decree-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(7, 16, 28, 0.68);
+  border: 1px solid rgba(201, 162, 75, 0.25);
+}
+.decree-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.decree-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(79, 209, 255, 0.34);
+  background: rgba(16, 38, 64, 0.85);
+  color: #a6e9ff;
+  font-size: 11px;
+  cursor: pointer;
+}
+.decree-chip:hover { border-color: #7ee3ff; background: rgba(25, 58, 96, 0.95); }
+.gov-decree-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gov-decrees-list { display: flex; flex-direction: column; gap: 8px; }
+.gov-decree-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(12, 26, 44, 0.82);
+  border: 1px solid rgba(201, 162, 75, 0.26);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+.gov-decree-main { flex: 1 1 auto; }
+.gov-decree-title { font-weight: 700; color: var(--gold-bright); font-size: 13px; }
+.gov-decree-meta { font-size: 10.5px; color: var(--civ-muted); margin-left: 6px; font-weight: 400; }
+.gov-decree-desc { font-size: 11.5px; color: #e2eaf2; margin-top: 4px; }
+.btn-repeal {
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid rgba(241, 148, 138, 0.55);
+  background: rgba(130, 32, 32, 0.72);
+  color: #ffd6d1;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-repeal:hover { background: rgba(175, 42, 42, 0.92); }
+.gov-approval-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(14, 30, 52, 0.85);
+  border: 1px solid rgba(201, 162, 75, 0.28);
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: #f3ead4;
+}
+.gov-factions-list { display: flex; flex-direction: column; gap: 8px; }
+.gov-faction-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(10, 22, 38, 0.8);
+  border: 1px solid rgba(201, 162, 75, 0.22);
+}
+.gov-faction-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.gov-faction-name { font-weight: 700; font-size: 13px; color: #f6ecd5; }
+.gov-faction-reason { font-size: 11px; color: var(--civ-muted); margin-top: 4px; }
+.gov-faction-bar-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+.gov-faction-bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+.gov-faction-bar-fill.good { background: linear-gradient(90deg, #32a866, #69df89); }
+.gov-faction-bar-fill.mid { background: linear-gradient(90deg, #c9922c, #f0c965); }
+.gov-faction-bar-fill.bad { background: linear-gradient(90deg, #9e2a2b, #e76f51); }
+.gov-faction-ops { display: flex; gap: 6px; margin-top: 8px; }
+.gov-faction-ops button {
+  padding: 3px 10px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid rgba(229, 198, 120, 0.4);
+  background: rgba(24, 48, 78, 0.88);
+  color: #f4ecda;
+  cursor: pointer;
+}
+.gov-faction-ops button.btn-crackdown {
+  border-color: rgba(241, 148, 138, 0.45);
+  background: rgba(112, 32, 32, 0.72);
+}
+.gov-foreign-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+.gov-foreign-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(10, 22, 38, 0.82);
+  border: 1px solid rgba(201, 162, 75, 0.26);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.gov-foreign-card h3 { margin: 0; font-size: 14px; color: var(--gold-bright); }
+.gov-instigate-row { display: flex; align-items: center; gap: 6px; }
+.gov-instigate-row select { flex: 1 1 0; min-width: 0; }
+.region-quick-actions button.qa-gov { background: linear-gradient(180deg, #2b4e82, #1b345a); border-color: #82b1ff; }
+.region-quick-actions button.qa-fort { background: linear-gradient(180deg, #6d5232, #4a3620); border-color: #e5c678; }
+
 /* ==================== 右侧区域档案卡（位于回合轮盘上方） ==================== */
 .region-detail {
   position: fixed;

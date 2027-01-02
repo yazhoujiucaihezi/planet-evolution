@@ -26,6 +26,10 @@ public class Region {
     private final String strategicResource;
     /** 区域所属地理气候带。 */
     private ClimateZone climateZone;
+    /** 玩家修筑的边防要塞防御加成（0~30%）。 */
+    private int fortBonus = 0;
+    /** 行省直辖投资基建等级（0~3）。 */
+    private int infraLevel = 0;
 
     public Region(int id, String name, List<Integer> neighbors) {
         this(id, name, neighbors, "plains");
@@ -181,7 +185,23 @@ public class Region {
     }
 
     public int getDefenseBonus() {
-        return getTerrainType().getDefenseBonus();
+        return getTerrainType().getDefenseBonus() + fortBonus;
+    }
+
+    public int getFortBonus() {
+        return fortBonus;
+    }
+
+    public void setFortBonus(int fortBonus) {
+        this.fortBonus = Math.max(0, Math.min(30, fortBonus));
+    }
+
+    public int getInfraLevel() {
+        return infraLevel;
+    }
+
+    public void setInfraLevel(int infraLevel) {
+        this.infraLevel = Math.max(0, Math.min(3, infraLevel));
     }
 
     public double getMoveCost() {

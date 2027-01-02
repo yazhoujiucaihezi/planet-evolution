@@ -1,6 +1,7 @@
 package com.planet.evolution.api;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +29,7 @@ import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
 import com.planet.evolution.gameplay.DiplomacyEvaluator;
 import com.planet.evolution.gameplay.DiplomacyIntrigueService;
+import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.mapper.impl.WorldMapperImpl;
@@ -56,6 +58,12 @@ public class ChatController {
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
     private static final Pattern SPEED_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:(?:速度|倍速|调速)\\s*(\\d{1,3})\\s*(?:x|X|倍|倍速)?|(\\d{1,3})\\s*(?:x|X|倍|倍速))$");
+    private static final Pattern RENAME_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:改国号为|国号改为|改名为|更名为|国家改名为)\\s*([^\\s，,。！!]{1,20})$");
+    private static final Pattern CAPITAL_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:迁都至|迁都到|迁都)\\s*([^\\s，,。！!]{1,16})$");
+    private static final Pattern DECREE_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:颁布政令|颁布法案|下令颁布|颁布国策)[:：\\s]+(.{2,160})$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -88,14 +96,14 @@ public class ChatController {
 
     private static final String COMMAND_SYSTEM_PROMPT = """
             你是星球演化模拟器的指令翻译器。把玩家一句话翻译成单个 JSON 对象，只输出 JSON，不要解释或代码块。
-            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|propose_diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","diplomacyAction":"alliance|trade|peace|war","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"raw":""}
+            格式：{"action":"ask|attack|nuke|expand|develop_tech|research|list_research|diplomacy|propose_diplomacy|free","scope":"ALL|STRONGEST|WEAKEST|NEIGHBOR|SELF|ONE|UNKNOWN","target":"","reply":"","stance":"","diplomacyAction":"alliance|trade|peace|war","failed":false,"reason":"","narrative":"","effects":{"tech":0,"population":0,"food":0,"resources":0},"newRegions":[],"event":"","pillars":{"science":0,"welfare":0,"resource":0,"military":0},"renameTo":"","moveCapitalTo":"","points":{"food":0,"production":0,"science":0,"military":0,"culture":0},"stateDeltas":{"unrest":0,"credibility":0,"prestige":0,"culture":0,"carbon":0},"relationChanges":[{"target":"","delta":0}],"instigate":{"civA":"","civB":"","delta":0},"decree":null,"raw":""}
             规则：
-            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(核打击)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/propose_diplomacy(主动发起结盟/通商/媾和/宣战，绝不能归为free)/free(其他一切默认动作，绝不输出unknown)。
+            1. action 只能选 ask(提问)/attack(进攻接壤文明)/nuke(核打击)/expand(占领相邻无主地)/develop_tech(发展科技)/research(点名研究具体科技)/list_research(查看可研究科技)/diplomacy(仅存在待回应外交时)/propose_diplomacy(主动发起结盟/通商/媾和/宣战，绝不能归为free)/free(其他一切现实治国与自由行动，绝不输出unknown)。
             2. scope: ALL/STRONGEST/WEAKEST/NEIGHBOR/SELF/ONE/UNKNOWN；禁止输出文明id列表；仅 scope=ONE 时填 target。
             3. research 必须带具体中文科技名（优先使用「可研究」列表），只说「研究」没带名字归为 list_research。
             4. diplomacy 的 stance 仅填 agree/reject/war；propose_diplomacy 的 diplomacyAction 仅填 alliance/trade/peace/war，target 填对方文明名。
             5. 凡是要求「结盟/同盟/通商/停战/媾和/宣战」的语句一律必须输出 propose_diplomacy，严禁用 free 口头编造结盟成功。
-            6. free 须给出合理代价（effects: tech±5000, population±1000000, food/resources±5000000），科技不足时设 failed=true 并写 reason；仅真正开辟新地盘才填 newRegions。
+            6. free 支持真实治国：改国号填 renameTo，迁都填 moveCapitalTo，调整五维资源点填 points(各±30)，调整民怨/信誉/威望/文化/全球碳排放填 stateDeltas(unrest±25,credibility±20,prestige±30,culture±40,carbon±50)，调整与他国关系填 relationChanges(delta±30)，挑拨离间甲乙两国填 instigate(civA,civB,delta-35..15)。若玩家颁布长期政策/制度/法案，填写 decree:{"title":"12字内标题","summary":"30字内双刃剑影响","foodPerYear":-2..3,"prodPerYear":-2..3,"sciPerYear":-2..3,"milPerYear":-2..3,"culPerYear":-2..3,"unrestPer5Yr":-3..4,"carbonPerYear":-2..2,"durationYears":0或10..60}。
             7. pillars 为 -10~+10 整数；ask 与 list_research 四柱全 0。
             8. 统计类提问直接引用状态里的数字，不要估算；ask 的回答写在 reply 字段。
             """;
@@ -116,6 +124,7 @@ public class ChatController {
     @Autowired(required = false) private TradeGeoWarService tradeGeoWar;
     @Autowired(required = false) private ChronicleCouncilArenaService councilService;
     @Autowired(required = false) private CourtHeroService courtHeroService;
+    @Autowired(required = false) private GovernanceService governanceService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -126,6 +135,7 @@ public class ChatController {
     public void setTradeGeoWar(TradeGeoWarService t) { this.tradeGeoWar = t; }
     public void setCouncilService(ChronicleCouncilArenaService c) { this.councilService = c; }
     public void setCourtHeroService(CourtHeroService h) { this.courtHeroService = h; }
+    public void setGovernanceService(GovernanceService g) { this.governanceService = g; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -200,6 +210,43 @@ public class ChatController {
 
     private CommandResult tryFastPath(String rawText, String sessionId) {
         String compact = rawText.trim().replaceAll("[。！!.,，]", "").trim();
+        Matcher rm = RENAME_FAST_PATH_PATTERN.matcher(compact);
+        if (rm.matches()) {
+            String newName = rm.group(1).trim();
+            if (governanceService != null) {
+                var r = governanceService.renameNation(sessionId, newName, null);
+                return new CommandResult(r.ok() ? "国号已变更为「" + newName + "」。" : r.message(), r.ok() ? null : r.message());
+            }
+            return stateLock.withWriteLock(() -> {
+                Civilization p = playerCivilization(sessionId);
+                if (p == null) return new CommandResult(null, NO_CIV_MSG);
+                String old = p.getName();
+                p.setName(newName);
+                record(world.getYear(), EventType.PLAYER_COMMAND, "【主权宣言】" + old + " 改国号为「" + newName + "」。", RARITY_PEACEFUL);
+                return new CommandResult("国号已变更为「" + newName + "」。", null);
+            });
+        }
+        Matcher cm = CAPITAL_FAST_PATH_PATTERN.matcher(compact);
+        if (cm.matches()) {
+            String rName = cm.group(1).trim();
+            return stateLock.withWriteLock(() -> {
+                Civilization p = playerCivilization(sessionId);
+                if (p == null) return new CommandResult(null, NO_CIV_MSG);
+                Region target = findRegionByName(rName);
+                if (target == null || target.getOwnerCivId() != p.getId()) {
+                    return new CommandResult("无法迁都：「" + rName + "」不是你控制的领土。", null);
+                }
+                p.setCapital(target.getId());
+                record(world.getYear(), EventType.PLAYER_COMMAND, p.getName() + " 正式迁都至「" + target.getName() + "」！", RARITY_PEACEFUL);
+                return new CommandResult("已正式迁都至「" + target.getName() + "」。", null);
+            });
+        }
+        Matcher decM = DECREE_FAST_PATH_PATTERN.matcher(rawText.trim());
+        if (decM.matches() && governanceService != null) {
+            String decreeText = decM.group(1).trim();
+            var dr = governanceService.enactDecree(sessionId, null, decreeText);
+            return new CommandResult(dr.ok() ? dr.message() : null, dr.ok() ? null : dr.message());
+        }
         if (clockService != null) {
             boolean isPause = "暂停".equals(compact) || "暂停时间".equals(compact);
             boolean isResume = "恢复".equals(compact) || "继续".equals(compact) || "恢复时间".equals(compact);
@@ -288,12 +335,67 @@ public class ChatController {
                 if (item != null && item.isTextual() && !item.asText().trim().isEmpty()) newRegions.add(item.asText().trim());
             }
         }
+        String renameTo = node.path("renameTo").asText("").trim();
+        String moveCapitalTo = node.path("moveCapitalTo").asText("").trim();
+        Map<String, Integer> pointDeltas = new LinkedHashMap<>();
+        JsonNode pts = node.path("points");
+        if (pts != null && pts.isObject()) {
+            for (String pt : Civilization.POINT_TYPES) {
+                int v = (int) clamp(parseLong(pts.path(pt)), 30);
+                if (v != 0) pointDeltas.put(pt, v);
+            }
+        }
+        JsonNode sd = node.path("stateDeltas");
+        int[] stateDeltas = new int[5]; // unrest, credibility, prestige, culture, carbon
+        if (sd != null && sd.isObject()) {
+            stateDeltas[0] = (int) clamp(parseLong(sd.path("unrest")), 25);
+            stateDeltas[1] = (int) clamp(parseLong(sd.path("credibility")), 20);
+            stateDeltas[2] = (int) clamp(parseLong(sd.path("prestige")), 30);
+            stateDeltas[3] = (int) clamp(parseLong(sd.path("culture")), 40);
+            stateDeltas[4] = (int) clamp(parseLong(sd.path("carbon")), 50);
+        }
+        List<RelationDelta> relChanges = new ArrayList<>();
+        JsonNode rc = node.path("relationChanges");
+        if (rc != null && rc.isArray()) {
+            for (JsonNode item : rc) {
+                String t = item.path("target").asText("").trim();
+                int d = (int) clamp(parseLong(item.path("delta")), 30);
+                if (!t.isEmpty() && d != 0) relChanges.add(new RelationDelta(t, d));
+            }
+        }
+        InstigateSpec instigate = null;
+        JsonNode inst = node.path("instigate");
+        if (inst != null && inst.isObject()) {
+            String a = inst.path("civA").asText("").trim();
+            String b = inst.path("civB").asText("").trim();
+            int d = (int) Math.max(-35, Math.min(15, parseLong(inst.path("delta"))));
+            if (!a.isEmpty() && !b.isEmpty() && d != 0) instigate = new InstigateSpec(a, b, d);
+        }
+        DecreeSpec decree = null;
+        JsonNode dn = node.path("decree");
+        if (dn != null && dn.isObject()) {
+            String dt = dn.path("title").asText("").trim();
+            if (!dt.isEmpty()) {
+                decree = new DecreeSpec(
+                        dt.length() > 24 ? dt.substring(0, 24) : dt,
+                        dn.path("summary").asText("").trim(),
+                        Math.max(0, Math.min(80, (int) parseLong(dn.path("durationYears")))),
+                        clampDouble(dn.path("foodPerYear").asDouble(0), -2.5, 3.5),
+                        clampDouble(dn.path("prodPerYear").asDouble(0), -2.5, 3.5),
+                        clampDouble(dn.path("sciPerYear").asDouble(0), -2.5, 3.5),
+                        clampDouble(dn.path("milPerYear").asDouble(0), -2.5, 3.5),
+                        clampDouble(dn.path("culPerYear").asDouble(0), -2.5, 3.5),
+                        Math.max(-4, Math.min(5, (int) parseLong(dn.path("unrestPer5Yr")))),
+                        clampDouble(dn.path("carbonPerYear").asDouble(0), -2.5, 2.5));
+            }
+        }
         return new ParsedCommand(action, scope, node.path("target").asText("").trim(),
                 node.path("reply").asText("").trim(), node.path("stance").asText("").trim().toLowerCase(),
                 node.path("diplomacyAction").asText("").trim().toLowerCase(),
                 parsePillarDeltas(node.path("pillars")), node.path("failed").asBoolean(false),
                 node.path("reason").asText("").trim(), node.path("narrative").asText("").trim(),
-                node.path("event").asText("").trim(), freeEffects, newRegions);
+                node.path("event").asText("").trim(), freeEffects, newRegions,
+                renameTo, moveCapitalTo, pointDeltas, stateDeltas, relChanges, instigate, decree);
     }
 
     private CommandResult applyCommand(String text, String sessionId, ParsedCommand cmd) {
@@ -334,7 +436,7 @@ public class ChatController {
                 String gateFail = capabilityGateFailure(player, text);
                 if (gateFail != null) yield gateFail;
                 boolean failed = matchCapabilityGate(text) == null && cmd.freeFailed();
-                yield doFree(player, failed, cmd.freeReason(), cmd.freeNarrative(), cmd.freeEvent(), cmd.freeEffects(), cmd.freeNewRegions());
+                yield doFree(player, text, failed, cmd);
             }
             default -> "我试着照做，但没能理解出可行的结果，换种说法再试试。";
         };
@@ -656,9 +758,9 @@ public class ChatController {
         return "你的文明还没解锁【" + (node != null ? node.name() : gate.label()) + "】（需要先研究对应的科技），这件事暂时做不到。";
     }
 
-    private String doFree(Civilization player, boolean failed, String reason, String narrative,
-            String event, long[] effects, List<String> newRegions) {
-        if (failed) return (reason == null || reason.isBlank()) ? "你的文明当前还做不到这件事。" : reason;
+    private String doFree(Civilization player, String rawText, boolean failed, ParsedCommand cmd) {
+        if (failed) return (cmd.freeReason() == null || cmd.freeReason().isBlank()) ? "你的文明当前还做不到这件事。" : cmd.freeReason();
+        long[] effects = cmd.freeEffects();
         if (effects[0] != 0) {
             int after = (int) Math.max(0, Math.min(Integer.MAX_VALUE, (long) player.getTechLevel() + effects[0]));
             int delta = after - player.getTechLevel();
@@ -669,9 +771,9 @@ public class ChatController {
             engine.restoreState(Math.max(0, engine.getFood() + effects[2]),
                     Math.max(0, engine.getResources() + effects[3]), engine.currentEraIndex());
         }
-        if (newRegions != null && !newRegions.isEmpty()) {
+        if (cmd.freeNewRegions() != null && !cmd.freeNewRegions().isEmpty()) {
             List<Integer> neighbors = player.getTerritory().isEmpty() ? List.of() : List.of(player.getTerritory().get(0));
-            for (String name : newRegions) {
+            for (String name : cmd.freeNewRegions()) {
                 if (name == null || name.isBlank()) continue;
                 Region r = world.getRegionMap().addDynamicRegion(name.trim(), (int) player.getId(), neighbors);
                 r.setExplored(true);
@@ -679,9 +781,84 @@ public class ChatController {
             }
             world.exploreAround(player);
         }
-        String desc = !event.isBlank() ? event : !narrative.isBlank() ? narrative : "玩家自由行动";
+
+        List<String> extraNotes = new ArrayList<>();
+        if (cmd.renameTo() != null && !cmd.renameTo().isBlank()) {
+            String nextName = cmd.renameTo().length() > 20 ? cmd.renameTo().substring(0, 20) : cmd.renameTo();
+            player.setName(nextName);
+            extraNotes.add("改国号为「" + nextName + "」");
+        }
+        if (cmd.moveCapitalTo() != null && !cmd.moveCapitalTo().isBlank()) {
+            Region cap = findRegionByName(cmd.moveCapitalTo());
+            if (cap != null && cap.getOwnerCivId() == player.getId() && player.setCapital(cap.getId())) {
+                extraNotes.add("迁都至「" + cap.getName() + "」");
+            }
+        }
+        if (cmd.pointDeltas() != null && !cmd.pointDeltas().isEmpty()) {
+            cmd.pointDeltas().forEach((pt, delta) -> {
+                if (delta != null && delta != 0) player.addPoints(pt, delta);
+            });
+        }
+        int[] sd = cmd.stateDeltas();
+        if (sd != null && sd.length >= 5) {
+            if (sd[0] != 0) player.addUnrest(sd[0]);
+            if (sd[1] != 0) player.adjustCredibility(sd[1]);
+            if (sd[2] != 0) player.addPrestige(sd[2]);
+            if (sd[3] != 0) player.addCulture(sd[3]);
+            if (sd[4] != 0) world.getPlanet().setCarbonLevel(world.getPlanet().getCarbonLevel() + sd[4]);
+        }
+        List<Civilization> others = world.aliveCivilizations().stream()
+                .filter(c -> c.getId() != player.getId()).toList();
+        if (cmd.relChanges() != null) {
+            for (RelationDelta rc : cmd.relChanges()) {
+                List<Long> ids = resolveOneTarget(rc.target(), player.getId(), others);
+                if (!ids.isEmpty()) {
+                    Civilization target = world.findCivilization(ids.get(0));
+                    if (target != null) {
+                        player.adjustRelation(target.getId(), rc.delta());
+                        target.adjustRelation(player.getId(), rc.delta());
+                        extraNotes.add("与" + target.getName() + "关系" + (rc.delta() >= 0 ? "+" : "") + rc.delta());
+                    }
+                }
+            }
+        }
+        if (cmd.instigate() != null) {
+            InstigateSpec sp = cmd.instigate();
+            List<Long> aIds = resolveOneTarget(sp.civA(), player.getId(), others);
+            List<Long> bIds = resolveOneTarget(sp.civB(), player.getId(), others);
+            if (!aIds.isEmpty() && !bIds.isEmpty() && !aIds.get(0).equals(bIds.get(0))) {
+                Civilization ca = world.findCivilization(aIds.get(0));
+                Civilization cb = world.findCivilization(bIds.get(0));
+                if (ca != null && cb != null) {
+                    ca.adjustRelation(cb.getId(), sp.delta());
+                    cb.adjustRelation(ca.getId(), sp.delta());
+                    if (ca.relationTo(cb.getId()) < 10 && ca.isAlliedWith(cb.getId())) {
+                        ca.breakAlliance(cb.getId());
+                        cb.breakAlliance(ca.getId());
+                    }
+                    extraNotes.add(ca.getName() + "↔" + cb.getName() + "关系" + (sp.delta() >= 0 ? "+" : "") + sp.delta());
+                }
+            }
+        }
+        if (cmd.decree() != null && governanceService != null) {
+            DecreeSpec ds = cmd.decree();
+            String summary = ds.summary().isBlank()
+                    ? String.format("年均 粮%+.1f 产%+.1f 科%+.1f 军%+.1f 文%+.1f", ds.foodPerYear(), ds.prodPerYear(), ds.sciPerYear(), ds.milPerYear(), ds.culPerYear())
+                    : ds.summary();
+            var ad = new GovernanceService.ActiveDecree(
+                    "DEC-" + java.util.UUID.randomUUID().toString().substring(0, 6),
+                    player.getId(), ds.title(), rawText, summary, world.getYear(), ds.durationYears(),
+                    ds.foodPerYear(), ds.prodPerYear(), ds.sciPerYear(), ds.milPerYear(), ds.culPerYear(),
+                    ds.unrestPer5Yr(), ds.carbonPerYear(), Map.of());
+            var res = governanceService.addStructuredDecreeLocked(player, ad);
+            if (res.ok()) extraNotes.add("已立项国策「" + ds.title() + "」");
+        }
+
+        String desc = !cmd.freeEvent().isBlank() ? cmd.freeEvent()
+                : !cmd.freeNarrative().isBlank() ? cmd.freeNarrative() : "玩家自由行动";
         record(world.getYear(), EventType.PLAYER_COMMAND, player.getName() + "：" + desc, RARITY_PEACEFUL);
-        return narrative.isBlank() ? "你尝试了这项行动，世界因此有了变化。" : narrative;
+        String base = cmd.freeNarrative().isBlank() ? "你尝试了这项行动，世界因此有了变化。" : cmd.freeNarrative();
+        return extraNotes.isEmpty() ? base : base + "（" + String.join("；", extraNotes) + "）";
     }
 
     // ==================== 混乱度 / 外交 / 聊天接口 ====================
@@ -1001,6 +1178,10 @@ public class ChatController {
         sb.append("已解锁科技: ").append(player.getUnlockedTechs().size()).append(unlockedTechNames(player)).append('\n');
         sb.append("资源点: ").append(TechTree.costText(player.pointMap())).append('\n');
         sb.append("可研究: ").append(availableTechNames(player)).append('\n');
+        if (governanceService != null) {
+            String govSummary = governanceService.summaryForPrompt(player.getId());
+            if (!govSummary.isBlank()) sb.append(govSummary).append('\n');
+        }
         if (engine != null) {
             EvolutionEngine.PendingDiplomacy p = engine.getPendingDiplomacy((int) player.getId());
             if (p != null) sb.append("待回应外交: ").append(p.civName()).append("(id=").append(p.civId()).append(") ")
@@ -1117,7 +1298,17 @@ public class ChatController {
             this(result, error, combatEvents, chaosChange, null);
         }
     }
+    private static double clampDouble(double v, double min, double max) {
+        return Double.isFinite(v) ? Math.max(min, Math.min(max, v)) : 0.0;
+    }
+    private record RelationDelta(String target, int delta) {}
+    private record InstigateSpec(String civA, String civB, int delta) {}
+    private record DecreeSpec(String title, String summary, int durationYears,
+            double foodPerYear, double prodPerYear, double sciPerYear, double milPerYear, double culPerYear,
+            int unrestPer5Yr, double carbonPerYear) {}
     private record ParsedCommand(String action, String scope, String target, String replyText, String stance,
             String diplomacyAction, int[] pillarDelta, boolean freeFailed, String freeReason, String freeNarrative,
-            String freeEvent, long[] freeEffects, List<String> freeNewRegions) {}
+            String freeEvent, long[] freeEffects, List<String> freeNewRegions,
+            String renameTo, String moveCapitalTo, Map<String, Integer> pointDeltas, int[] stateDeltas,
+            List<RelationDelta> relChanges, InstigateSpec instigate, DecreeSpec decree) {}
 }

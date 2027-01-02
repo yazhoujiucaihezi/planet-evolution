@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
+import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
@@ -62,9 +63,15 @@ public class WorldController {
     private final WorldStateLock stateLock;
     @Autowired(required = false)
     private TradeGeoWarService tradeGeoWarService;
+    @Autowired(required = false)
+    private GovernanceService governanceService;
 
     public void setTradeGeoWarService(TradeGeoWarService tradeGeoWarService) {
         this.tradeGeoWarService = tradeGeoWarService;
+    }
+
+    public void setGovernanceService(GovernanceService governanceService) {
+        this.governanceService = governanceService;
     }
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
@@ -338,6 +345,8 @@ public class WorldController {
             td.put("productionYield", r.getProductionYield());
             td.put("scienceYield", r.getScienceYield());
             td.put("defenseBonus", r.getDefenseBonus());
+            td.put("fortBonus", r.getFortBonus());
+            td.put("infraLevel", r.getInfraLevel());
             td.put("moveCost", r.getMoveCost());
             td.put("habitability", r.getHabitability());
             td.put("elevation", r.getElevation());
@@ -422,18 +431,21 @@ public class WorldController {
             TradeGeoWarService.TradeBonusSummary trade = tradeGeoWarService != null
                     ? tradeGeoWarService.estimateAnnualBonus(civ.getId())
                     : new TradeGeoWarService.TradeBonusSummary(0, 0, 0, 0, 0);
+            GovernanceService.GovBonusSummary gov = governanceService != null
+                    ? governanceService.estimateAnnualBonus(civ.getId())
+                    : GovernanceService.GovBonusSummary.ZERO;
 
             List<YieldRow> yields = new ArrayList<>(5);
             yields.add(buildYieldRow(civ, Civilization.POINT_FOOD,
-                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear()));
+                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear(), gov.foodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_PRODUCTION,
-                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear()));
+                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear(), gov.prodPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_SCIENCE,
-                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0));
+                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0, gov.sciPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_MILITARY,
-                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0));
+                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0, gov.milPerYear()));
             yields.add(buildYieldRow(civ, Civilization.POINT_CULTURE,
-                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear()));
+                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear(), gov.culPerYear()));
 
             List<String> resources = new ArrayList<>();
             for (int rid : civ.getTerritory()) {
@@ -454,12 +466,12 @@ public class WorldController {
     }
 
     private static YieldRow buildYieldRow(Civilization civ, String type, double base,
-            double terrainMult, double climateMult, double sabMult, double tradeBonus) {
+            double terrainMult, double climateMult, double sabMult, double tradeBonus, double govBonus) {
         double civMult = civ.getMultiplier(type);
-        double net = base * terrainMult * climateMult * sabMult * civMult + tradeBonus;
+        double net = Math.max(0.0, base * terrainMult * climateMult * sabMult * civMult + tradeBonus + govBonus);
         return new YieldRow(type, Civilization.pointLabel(type), civ.getPoints(type),
                 round2(base), round2(terrainMult), round2(climateMult),
-                round2(sabMult), round2(civMult), round2(tradeBonus), round2(net));
+                round2(sabMult), round2(civMult), round2(tradeBonus), round2(govBonus), round2(net));
     }
 
     private static double round2(double v) {
@@ -698,7 +710,7 @@ public class WorldController {
     public record LedgerResponse(int year, long playerCivId, List<CivLedgerEntry> entries) {}
     public record YieldRow(String type, String label, int currentPoints, double basePerYear,
             double terrainMult, double climateMult, double sabotageMult, double civMult,
-            double tradeBonus, double netPerYear) {}
+            double tradeBonus, double govBonus, double netPerYear) {}
     public record EconomyResponse(boolean ok, int year, long civId, String civName,
             int territoryCount, long population, double globalTemp, String climatePhaseLabel,
             double terrainAvgFood, double terrainAvgProd, double terrainAvgSci,
