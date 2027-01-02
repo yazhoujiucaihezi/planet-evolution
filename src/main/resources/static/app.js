@@ -4098,6 +4098,11 @@ function showRegionDetail(detail) {
 
   const regionObj = (lastRegions || []).find((r) => r && r.id === Number(detail.id));
   renderRegionQuickActions(detail, regionObj);
+  if (detail.ownerCivId && detail.ownerCivId === playerCivId) {
+    loadRegionGovernanceWidget(Number(detail.id));
+  } else if ($('regionGovWidget')) {
+    $('regionGovWidget').hidden = true;
+  }
   const merged = Object.assign({}, regionObj || {}, (detail && detail.terrainDetail) || {});
   const rt = resolveRegionTerrain(merged);
   const tCard = $('regionTerrainStats');
@@ -6948,6 +6953,94 @@ function renderProgramPane() {
       : '💥 核试验威慑';
   }
   if ($('nucDismantleBtn')) $('nucDismantleBtn').disabled = (st.warheads || 0) <= 0;
+}
+
+async function loadRegionGovernanceWidget(regionId) {
+  const box = $('regionGovWidget');
+  if (!box || !regionId) return;
+  try {
+    const v = await api(withSession(`/api/regions-gov/${regionId}`), { cache: 'no-store' });
+    if (!v || !v.ownedByPlayer) { box.hidden = true; return; }
+    box.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'rgov-head';
+    head.innerHTML = `<span class="vassal-badge">${escapeHtml(v.zoneLabel)}</span> <span class="rgov-tax-badge">${escapeHtml(v.taxLabel)}</span>`;
+    box.appendChild(head);
+
+    const hint = document.createElement('div');
+    hint.className = 'rgov-hint';
+    hint.textContent = v.effectHint || '';
+    box.appendChild(hint);
+
+    const doAct = async (url, body) => {
+      try {
+        const res = await post(url, body);
+        if (res && res.ok) {
+          SoundFX.expand();
+          showNotice(res.message || '行省治理已更新', 4000);
+          if (res.region && $('regionName')) $('regionName').textContent = res.region.regionName;
+          await refresh();
+          loadRegionGovernanceWidget(regionId);
+        } else {
+          showError((res && res.message) || '操作失败');
+        }
+      } catch (err) {
+        showError('行省治理失败：' + err.message);
+      }
+    };
+
+    const zRow = document.createElement('div');
+    zRow.className = 'rgov-btn-row';
+    [
+      ['SEZ', '🏙 特区'],
+      ['MILITARY_ZONE', '🛡 战区'],
+      ['AUTONOMOUS_SAR', '🏛 自治'],
+      ['ECO_BREADBASKET', '🌾 粮仓'],
+      ['NONE', '↩ 常规'],
+    ].forEach(([code, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = lbl;
+      if (v.zone === code) b.classList.add('active');
+      b.addEventListener('click', () => doAct(`/api/regions-gov/${regionId}/zone`, { sessionId: sessionId || '', zone: code }));
+      zRow.appendChild(b);
+    });
+    box.appendChild(zRow);
+
+    const tRow = document.createElement('div');
+    tRow.className = 'rgov-btn-row';
+    [['LOW', '低税'], ['STANDARD', '标准税'], ['HEAVY', '重税']].forEach(([code, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = lbl;
+      if (v.tax === code) b.classList.add('active');
+      b.addEventListener('click', () => doAct(`/api/regions-gov/${regionId}/tax`, { sessionId: sessionId || '', tax: code }));
+      tRow.appendChild(b);
+    });
+    box.appendChild(tRow);
+
+    const rRow = document.createElement('div');
+    rRow.className = 'rgov-rename-row';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.maxLength = 20;
+    inp.placeholder = '自定义行省名';
+    inp.value = v.regionName || '';
+    const rBtn = document.createElement('button');
+    rBtn.type = 'button';
+    rBtn.textContent = '改名';
+    rBtn.addEventListener('click', () => {
+      const name = inp.value.trim();
+      if (!name) return;
+      doAct(`/api/regions-gov/${regionId}/rename`, { sessionId: sessionId || '', name });
+    });
+    rRow.appendChild(inp);
+    rRow.appendChild(rBtn);
+    box.appendChild(rRow);
+    box.hidden = false;
+  } catch {
+    box.hidden = true;
+  }
 }
 
 // 供 expansion.js 扩展模块安全接入（不污染核心逻辑）

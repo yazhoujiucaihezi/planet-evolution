@@ -3240,3 +3240,46 @@ body.gfx-smooth .miracle-core-anim {
   background: rgba(8, 18, 30, 0.94);
   color: #eef4fa;
 }
+
+/* ==================== 行省特区与地方治理卡片 ==================== */
+.region-gov-widget {
+  margin: 6px 0 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: rgba(11, 24, 40, 0.9);
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  font-size: 11px;
+}
+.region-gov-widget[hidden] { display: none; }
+.rgov-head { display: flex; gap: 6px; align-items: center; margin-bottom: 3px; }
+.rgov-tax-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(45, 78, 114, 0.72);
+  color: #cfe6ff;
+  font-size: 10.5px;
+}
+.rgov-hint { color: #b8c9dc; margin-bottom: 5px; font-size: 10.5px; }
+.rgov-btn-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.rgov-btn-row button {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  border: 1px solid rgba(145, 180, 214, 0.32);
+  background: rgba(19, 38, 60, 0.85);
+  color: #e4edf7;
+  cursor: pointer;
+}
+.rgov-btn-row button.active { border-color: #f0c869; background: rgba(176, 134, 49, 0.38); color: #ffe7a8; }
+.rgov-rename-row { display: flex; gap: 4px; margin-top: 4px; }
+.rgov-rename-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 6px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid rgba(145, 180, 214, 0.35);
+  background: rgba(7, 16, 28, 0.94);
+  color: #eef4fa;
+}
+.rgov-rename-row button { padding: 2px 8px; font-size: 11px; }

@@ -11,7 +11,7 @@ public class Region {
     public static final int UNOWNED = 0;
 
     private final int id;
-    private final String name;
+    private String name;
     private int ownerCivId;
     private final List<Integer> neighbors;
     /** 玩家是否已探索该区域：false 表示还在黑雾里（前端盖深色遮罩）。 */
@@ -94,6 +94,13 @@ public class Region {
 
     public String getName() {
         return name;
+    }
+
+    public void setName(String name) {
+        if (name == null || name.isBlank()) return;
+        String clean = name.trim();
+        if (clean.length() > 20) clean = clean.substring(0, 20);
+        this.name = clean;
     }
 
     public int getOwnerCivId() {
