@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=21">
+  <link rel="stylesheet" href="/styles.css?v=22">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1257,6 +1257,7 @@
           <button type="button" class="gov-tab" data-gov-tab="macro">央行与目标</button>
           <button type="button" class="gov-tab" data-gov-tab="market">市场与条约</button>
           <button type="button" class="gov-tab" data-gov-tab="summit">峰会与斡旋</button>
+          <button type="button" class="gov-tab" data-gov-tab="budget">预算与专项</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1574,6 +1575,60 @@
           <div class="exp-section-title" style="margin-top:10px;">历史峰会与斡旋公报</div>
           <div id="summitHistoryList" class="summit-history-list"></div>
         </div>
+
+        <!-- 页签 10：国家预算分配、重大专项 / 五年计划与战略核威慑 -->
+        <div id="govPaneBudget" class="gov-pane" hidden>
+          <div class="exp-section-title">国家年度财政预算分配 · 当前国库：<b id="progTreasuryVal">0</b></div>
+          <div class="budget-presets">
+            <button type="button" data-budget-preset="BALANCED">均衡发展</button>
+            <button type="button" data-budget-preset="WAR_ECONOMY">战时军工</button>
+            <button type="button" data-budget-preset="TECH_NATION">科教兴国</button>
+            <button type="button" data-budget-preset="WELFARE_STATE">福利社会</button>
+            <button type="button" data-budget-preset="INFRA_GIANT">基建狂魔</button>
+          </div>
+          <div class="budget-sliders">
+            <label>国防 <input id="budDefense" type="range" min="5" max="65" value="20"><b id="budDefenseVal">20%</b></label>
+            <label>科教 <input id="budResearch" type="range" min="5" max="65" value="20"><b id="budResearchVal">20%</b></label>
+            <label>民生 <input id="budWelfare" type="range" min="5" max="65" value="20"><b id="budWelfareVal">20%</b></label>
+            <label>基建 <input id="budIndustry" type="range" min="5" max="65" value="20"><b id="budIndustryVal">20%</b></label>
+            <label>外交 <input id="budDiplomacy" type="range" min="5" max="65" value="20"><b id="budDiplomacyVal">20%</b></label>
+            <button id="budSaveBtn" class="btn-primary-gold" type="button">保存预算方案</button>
+          </div>
+          <div id="budBonusPreview" class="exp-hint" style="margin-top:4px;"></div>
+
+          <div class="exp-section-title" style="margin-top:10px;">在建重大专项与五年计划（同时最多 2 项）</div>
+          <div id="progActiveList" class="prog-active-list"></div>
+          <div class="gov-bloc-create" style="margin-top:8px;">
+            <input id="progCustomTitle" type="text" maxlength="24" placeholder="自定义五年计划（如：南水北调工程）">
+            <select id="progCustomFocus" title="主攻方向">
+              <option value="PRODUCTION">工业/基建</option>
+              <option value="SCIENCE">科学/研发</option>
+              <option value="FOOD">农业/民生</option>
+              <option value="MILITARY">军事/国防</option>
+              <option value="CULTURE">文化/软实力</option>
+            </select>
+            <input id="progCustomYears" type="number" min="3" max="10" value="5" style="width:68px;" title="周期(年)">
+            <button id="progCustomLaunchBtn" class="btn-primary-gold" type="button">启动五年计划 (-60金)</button>
+          </div>
+          <div id="progCatalogGrid" class="market-grid" style="margin-top:8px;"></div>
+          <div id="progCompletedList" class="exp-hint" style="margin-top:6px;"></div>
+
+          <div class="treaty-box nuc-box" style="margin-top:10px;">
+            <div class="exp-section-title">战略威慑与核武库 · 核弹头：<b id="nucWarheadCount">0</b> 枚（姿态：<span id="nucPostureLabel">不首先使用</span>）</div>
+            <div class="nuc-bar">
+              <select id="nucPostureSelect" title="核威慑姿态">
+                <option value="NO_NUKES">无核和平</option>
+                <option value="NO_FIRST_USE">不首先使用</option>
+                <option value="FLEXIBLE_RESPONSE">灵活反应</option>
+                <option value="HAIR_TRIGGER">最高战备（军事+1.5/年）</option>
+              </select>
+              <button id="nucPostureSaveBtn" type="button">变更姿态</button>
+              <button id="nucBuildBtn" class="btn-war-sm" type="button">☢ 建造弹头 (-80金/-15军)</button>
+              <button id="nucTestBtn" class="btn-war-sm" type="button">💥 核试验威慑</button>
+              <button id="nucDismantleBtn" type="button">🕊 裁减弹头 (+信誉/+关系)</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1640,7 +1695,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=21"></script>
-  <script src="/expansion.js?v=21"></script>
+  <script src="/app.js?v=22"></script>
+  <script src="/expansion.js?v=22"></script>
 </body>
 </html>

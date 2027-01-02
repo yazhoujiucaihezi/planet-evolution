@@ -3201,3 +3201,42 @@ body.gfx-smooth .miracle-core-anim {
 .summit-hist-item.ok { border-left-color: #6bd68d; }
 .summit-hist-item.no { border-left-color: #e27474; }
 .summit-hist-item b { color: #f6d586; display: block; margin-bottom: 2px; }
+
+/* ==================== 预算分配、重大专项与核威慑 ==================== */
+.budget-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.budget-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(11, 24, 40, 0.86);
+  border: 1px solid rgba(201, 162, 75, 0.25);
+  font-size: 12px;
+}
+.budget-sliders label { display: flex; align-items: center; gap: 6px; }
+.budget-sliders input[type="range"] { flex: 1; min-width: 70px; }
+.budget-sliders b { width: 32px; text-align: right; color: var(--gold-bright); }
+.prog-active-list { display: flex; flex-direction: column; gap: 6px; }
+.prog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(14, 30, 50, 0.88);
+  border: 1px solid rgba(201, 162, 75, 0.34);
+  font-size: 12px;
+}
+.prog-card-head { display: flex; justify-content: space-between; align-items: center; }
+.prog-bar-wrap { height: 7px; border-radius: 999px; background: rgba(7, 16, 28, 0.9); overflow: hidden; }
+.prog-bar-fill { height: 100%; background: linear-gradient(90deg, #c9a24b, #6bd68d); }
+.nuc-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.nuc-bar select {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(145, 180, 214, 0.35);
+  background: rgba(8, 18, 30, 0.94);
+  color: #eef4fa;
+}

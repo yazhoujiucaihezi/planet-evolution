@@ -34,6 +34,7 @@ import com.planet.evolution.gameplay.DiplomaticSummitService;
 import com.planet.evolution.gameplay.GlobalMarketService;
 import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
+import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.mapper.impl.WorldMapperImpl;
@@ -89,6 +90,14 @@ public class ChatController {
             "^(?:召开|举办|发起)(?:全球|国际|世界)?(气候|军控|核裁军|经济|安全)峰会$");
     private static final Pattern MEDIATE_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:斡旋|调停)([^\\s，,。！!]{1,16}?)(?:与|和)([^\\s，,。！!]{1,16}?)(?:停火|停战|讲和|冲突)?$");
+    private static final Pattern BUDGET_PRESET_PATTERN = Pattern.compile(
+            "^(?:预算|财政)(?:切换为|设为|调整为|改为)(均衡发展|战时军工|科教兴国|福利社会|基建狂魔)$");
+    private static final Pattern CUSTOM_PLAN_PATTERN = Pattern.compile(
+            "^(?:启动|发起|制定)五年计划[:：\\s]+(.{2,24})$");
+    private static final Pattern PROGRAM_LAUNCH_PATTERN = Pattern.compile(
+            "^(?:启动|开建|建设)(高铁|芯片|绿电|登月|航天|反导|智算|量子)(?:工程|专项|计划)?$");
+    private static final Pattern NUCLEAR_ACTION_PATTERN = Pattern.compile(
+            "^(建造战略核弹头|建造核弹头|造核弹|核试验威慑|进行核试验|销毁核弹头)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -154,6 +163,7 @@ public class ChatController {
     @Autowired(required = false) private MacroEconomyService macroEconomyService;
     @Autowired(required = false) private GlobalMarketService globalMarketService;
     @Autowired(required = false) private DiplomaticSummitService diplomaticSummitService;
+    @Autowired(required = false) private StrategicProgramService strategicProgramService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -169,6 +179,7 @@ public class ChatController {
     public void setMacroEconomyService(MacroEconomyService m) { this.macroEconomyService = m; }
     public void setGlobalMarketService(GlobalMarketService g) { this.globalMarketService = g; }
     public void setDiplomaticSummitService(DiplomaticSummitService s) { this.diplomaticSummitService = s; }
+    public void setStrategicProgramService(StrategicProgramService s) { this.strategicProgramService = s; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -437,6 +448,48 @@ public class ChatController {
                     var r = diplomaticSummitService.mediateConflict(sessionId, pair[0], pair[1], DiplomaticSummitService.MODE_PEACE);
                     return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
                 }
+            }
+        }
+        if (strategicProgramService != null) {
+            Matcher bpm = BUDGET_PRESET_PATTERN.matcher(compact);
+            if (bpm.matches()) {
+                String preset = switch (bpm.group(1)) {
+                    case "战时军工" -> "WAR_ECONOMY";
+                    case "科教兴国" -> "TECH_NATION";
+                    case "福利社会" -> "WELFARE_STATE";
+                    case "基建狂魔" -> "INFRA_GIANT";
+                    default -> "BALANCED";
+                };
+                var r = strategicProgramService.applyPreset(sessionId, preset);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            Matcher cpm = CUSTOM_PLAN_PATTERN.matcher(compact);
+            if (cpm.matches()) {
+                var r = strategicProgramService.launchCustomPlan(sessionId, cpm.group(1).trim(), "PRODUCTION", 5);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            Matcher plm = PROGRAM_LAUNCH_PATTERN.matcher(compact);
+            if (plm.matches()) {
+                String code = switch (plm.group(1)) {
+                    case "芯片" -> "SEMICONDUCTOR_SELF_RELIANCE";
+                    case "绿电" -> "GREEN_ENERGY_GRID";
+                    case "登月", "航天" -> "SPACE_PROGRAM";
+                    case "反导" -> "MISSILE_SHIELD";
+                    case "智算", "量子" -> "AI_SUPERCOMPUTING";
+                    default -> "HIGH_SPEED_RAIL";
+                };
+                var r = strategicProgramService.launchProgram(sessionId, code);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            Matcher nam = NUCLEAR_ACTION_PATTERN.matcher(compact);
+            if (nam.matches()) {
+                String verb = nam.group(1);
+                var r = verb.startsWith("销毁")
+                        ? strategicProgramService.dismantleWarhead(sessionId)
+                        : (verb.contains("试验")
+                                ? strategicProgramService.nuclearTest(sessionId)
+                                : strategicProgramService.buildWarhead(sessionId));
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);

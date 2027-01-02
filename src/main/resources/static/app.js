@@ -3830,6 +3830,38 @@ function initMapEvents() {
       .filter((n) => Number.isFinite(n) && n > 0);
     runSummitAction('/api/summit/convene', { sessionId: sessionId || '', topic, title, invitedCivIds: invited });
   });
+  document.querySelectorAll('[data-budget-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => runProgramAction('/api/programs/budget/preset', {
+      sessionId: sessionId || '', preset: btn.dataset.budgetPreset || 'BALANCED',
+    }));
+  });
+  ['Defense', 'Research', 'Welfare', 'Industry', 'Diplomacy'].forEach((k) => {
+    $('bud' + k)?.addEventListener('input', syncBudgetSliderLabels);
+  });
+  $('budSaveBtn')?.addEventListener('click', () => runProgramAction('/api/programs/budget', {
+    sessionId: sessionId || '',
+    defense: Number($('budDefense')?.value || 20),
+    research: Number($('budResearch')?.value || 20),
+    welfare: Number($('budWelfare')?.value || 20),
+    industry: Number($('budIndustry')?.value || 20),
+    diplomacy: Number($('budDiplomacy')?.value || 20),
+  }));
+  $('progCustomLaunchBtn')?.addEventListener('click', () => {
+    const title = $('progCustomTitle')?.value?.trim() || '';
+    if (!title) { showError('请填写五年计划名称'); return; }
+    runProgramAction('/api/programs/custom-plan', {
+      sessionId: sessionId || '',
+      title,
+      focus: $('progCustomFocus')?.value || 'PRODUCTION',
+      durationYears: Number($('progCustomYears')?.value || 5),
+    });
+  });
+  $('nucPostureSaveBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/posture', {
+    sessionId: sessionId || '', posture: $('nucPostureSelect')?.value || 'NO_FIRST_USE',
+  }));
+  $('nucBuildBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/build', { sessionId: sessionId || '' }, true));
+  $('nucTestBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/test', { sessionId: sessionId || '' }, true));
+  $('nucDismantleBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/dismantle', { sessionId: sessionId || '' }));
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5593,10 +5625,11 @@ let _blocState = null;
 let _macroState = null;
 let _marketState = null;
 let _summitState = null;
+let _programState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5610,6 +5643,7 @@ function switchGovTab(tab) {
     macro: $('govPaneMacro'),
     market: $('govPaneMarket'),
     summit: $('govPaneSummit'),
+    budget: $('govPaneBudget'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
@@ -5622,6 +5656,8 @@ function switchGovTab(tab) {
     loadMarketState();
   } else if (_govTab === 'summit') {
     loadSummitState();
+  } else if (_govTab === 'budget') {
+    loadProgramState();
   }
 }
 
@@ -5631,7 +5667,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState()]);
 }
 
 function closeGovernanceModal() {
@@ -6784,6 +6820,134 @@ function renderSummitPane() {
       }
     }
   }
+}
+
+function syncBudgetSliderLabels() {
+  const keys = ['Defense', 'Research', 'Welfare', 'Industry', 'Diplomacy'];
+  for (const k of keys) {
+    const val = Number($('bud' + k)?.value || 20);
+    const lbl = $('bud' + k + 'Val');
+    if (lbl) lbl.textContent = `${val}%`;
+  }
+}
+
+async function loadProgramState() {
+  try {
+    const data = await api(withSession('/api/programs'), { cache: 'no-store' });
+    _programState = data;
+    renderProgramPane();
+  } catch (err) {
+    showError('读取预算与重大专项失败：' + err.message);
+  }
+}
+
+async function runProgramAction(url, body, isWar = false) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _programState = res.state;
+      renderProgramPane();
+    }
+    if (res && res.ok) {
+      if (isWar) SoundFX.war(); else SoundFX.expand();
+      showNotice(res.message || '操作已完成', 4500);
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('操作失败：' + err.message);
+  }
+}
+
+function renderProgramPane() {
+  const st = _programState;
+  if (!st || !st.ok) return;
+  if ($('progTreasuryVal')) $('progTreasuryVal').textContent = Math.round(st.treasury || 0);
+  const b = st.budget || { defense: 20, research: 20, welfare: 20, industry: 20, diplomacy: 20 };
+  if ($('budDefense')) $('budDefense').value = b.defense;
+  if ($('budResearch')) $('budResearch').value = b.research;
+  if ($('budWelfare')) $('budWelfare').value = b.welfare;
+  if ($('budIndustry')) $('budIndustry').value = b.industry;
+  if ($('budDiplomacy')) $('budDiplomacy').value = b.diplomacy;
+  syncBudgetSliderLabels();
+
+  const ab = st.annualBonus || {};
+  if ($('budBonusPreview')) {
+    $('budBonusPreview').textContent =
+      `预算与竣工专项年化净增益：粮 ${Number(ab.foodPerYear || 0).toFixed(1)} · 产 ${Number(ab.prodPerYear || 0).toFixed(1)} · ` +
+      `科 ${Number(ab.sciPerYear || 0).toFixed(1)} · 军 ${Number(ab.milPerYear || 0).toFixed(1)} · 文 ${Number(ab.culPerYear || 0).toFixed(1)} / 年`;
+  }
+
+  const activeBox = $('progActiveList');
+  if (activeBox) {
+    activeBox.textContent = '';
+    const actives = Array.isArray(st.activeProjects) ? st.activeProjects : [];
+    if (actives.length === 0) {
+      activeBox.innerHTML = '<div class="exp-hint">当前无在建重大专项，可从下方目录立项或自定义五年计划。</div>';
+    } else {
+      for (const ap of actives) {
+        const card = document.createElement('div');
+        card.className = 'prog-card';
+        card.innerHTML = `<div class="prog-card-head"><b>${escapeHtml(ap.title)}</b><span>${ap.progress}% · ${ap.durationYears}年规划</span></div>` +
+          `<div class="prog-bar-wrap"><div class="prog-bar-fill" style="width:${Math.min(100, Math.max(0, ap.progress))}%"></div></div>`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '⚡ 国库加速 (+35% / -45金)';
+        btn.addEventListener('click', () => runProgramAction('/api/programs/rush', {
+          sessionId: sessionId || '', projectId: ap.id,
+        }));
+        card.appendChild(btn);
+        activeBox.appendChild(card);
+      }
+    }
+  }
+
+  const catGrid = $('progCatalogGrid');
+  if (catGrid) {
+    catGrid.textContent = '';
+    for (const c of st.catalog || []) {
+      const card = document.createElement('div');
+      card.className = 'market-card';
+      card.innerHTML = `<div class="market-card-head"><span>${escapeHtml(c.title)}</span><span>${c.goldCost}金·${c.durationYears}年</span></div>` +
+        `<div style="font-size:11px;opacity:0.82;">${escapeHtml(c.rewardSummary)}</div>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      if (c.completed) {
+        btn.textContent = '✅ 已竣工';
+        btn.disabled = true;
+      } else if (c.active) {
+        btn.textContent = '🚧 建设中';
+        btn.disabled = true;
+      } else {
+        btn.textContent = '立项开工';
+        btn.addEventListener('click', () => runProgramAction('/api/programs/launch', {
+          sessionId: sessionId || '', code: c.code,
+        }));
+      }
+      card.appendChild(btn);
+      catGrid.appendChild(card);
+    }
+  }
+
+  const compBox = $('progCompletedList');
+  if (compBox) {
+    const done = Array.isArray(st.completedProjects) ? st.completedProjects : [];
+    compBox.textContent = done.length === 0
+      ? '已竣工专项：暂无'
+      : '已竣工专项：' + done.map((d) => `${d.title}(Y${d.completedYear})`).join(' · ');
+  }
+
+  if ($('nucWarheadCount')) $('nucWarheadCount').textContent = String(st.warheads || 0);
+  if ($('nucPostureLabel')) $('nucPostureLabel').textContent = st.postureLabel || '不首先使用';
+  if ($('nucPostureSelect')) $('nucPostureSelect').value = st.nuclearPosture || 'NO_FIRST_USE';
+  if ($('nucTestBtn')) {
+    $('nucTestBtn').disabled = (st.warheads || 0) <= 0 || (st.nuclearTestCooldownLeft || 0) > 0;
+    $('nucTestBtn').textContent = (st.nuclearTestCooldownLeft || 0) > 0
+      ? `💥 核试冷却 ${st.nuclearTestCooldownLeft}y`
+      : '💥 核试验威慑';
+  }
+  if ($('nucDismantleBtn')) $('nucDismantleBtn').disabled = (st.warheads || 0) <= 0;
 }
 
 // 供 expansion.js 扩展模块安全接入（不污染核心逻辑）
