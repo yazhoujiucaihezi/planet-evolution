@@ -3862,6 +3862,10 @@ function initMapEvents() {
   $('nucBuildBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/build', { sessionId: sessionId || '' }, true));
   $('nucTestBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/test', { sessionId: sessionId || '' }, true));
   $('nucDismantleBtn')?.addEventListener('click', () => runProgramAction('/api/programs/nuclear/dismantle', { sessionId: sessionId || '' }));
+  $('spaceJointBtn')?.addEventListener('click', () => runSpaceAction('/api/space-agency/joint-mission', {
+    sessionId: sessionId || '',
+    targetCivId: Number($('spacePartnerSelect')?.value || 0),
+  }));
   document.querySelectorAll('[data-media-stance]').forEach((btn) => {
     btn.addEventListener('click', () => runMediaAction('/api/media/stance', {
       sessionId: sessionId || '', stance: btn.dataset.mediaStance || 'PUBLIC_BROADCAST',
@@ -5700,6 +5704,7 @@ let _mediaState = null;
 let _militaryState = null;
 let _sotuState = null;
 let _councilState = null;
+let _spaceState = null;
 let _govTab = 'briefing';
 
 function switchGovTab(tab) {
@@ -5738,6 +5743,7 @@ function switchGovTab(tab) {
     loadCouncilState();
   } else if (_govTab === 'budget') {
     loadProgramState();
+    loadSpaceState();
   } else if (_govTab === 'media') {
     loadMediaState();
   } else if (_govTab === 'military') {
@@ -5751,7 +5757,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadCouncilState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
+  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadCouncilState(), loadProgramState(), loadSpaceState(), loadMediaState(), loadMilitaryState()]);
 }
 
 function closeGovernanceModal() {
@@ -7013,6 +7019,101 @@ async function loadProgramState() {
     renderProgramPane();
   } catch (err) {
     showError('读取预算与重大专项失败：' + err.message);
+  }
+}
+
+async function loadSpaceState() {
+  try {
+    const data = await api(withSession('/api/space-agency'), { cache: 'no-store' });
+    _spaceState = data;
+    renderSpaceSection();
+  } catch (err) {
+    showError('读取国家航天局状态失败：' + err.message);
+  }
+}
+
+async function runSpaceAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _spaceState = res.state;
+      renderSpaceSection();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '航天指令已完成', 5000);
+      await refresh();
+    } else {
+      showError((res && res.message) || '航天任务未能执行');
+    }
+  } catch (err) {
+    showError('航天操作失败：' + err.message);
+  }
+}
+
+function renderSpaceSection() {
+  const st = _spaceState;
+  if (!st || !st.ok) return;
+  if ($('spaceCompletedVal')) $('spaceCompletedVal').textContent = String(st.completedCount ?? 0);
+  if ($('spaceFirstsLine')) {
+    const firsts = (st.globalFirsts || []).map((f) => `${f.title}(${f.civName} Y${f.year})`).join(' · ');
+    $('spaceFirstsLine').textContent = firsts ? `全球首创纪录：${firsts}` : '暂无全球首创航天纪录。';
+  }
+  const cd = st.launchCooldownLeft || 0;
+  if ($('spaceCooldownHint')) {
+    $('spaceCooldownHint').textContent = cd > 0
+      ? `发射窗口整备冷却中：还需 ${cd} 年`
+      : '当前可立即执行轨道发射任务；先建成者永久斩获全球首创威望 +15。';
+  }
+  const grid = $('spaceCatalogGrid');
+  if (grid) {
+    grid.textContent = '';
+    for (const item of st.catalog || []) {
+      const card = document.createElement('div');
+      card.className = 'market-card';
+      const firstTag = item.firstBy ? ` · 首创:${escapeHtml(item.firstBy)}` : '';
+      card.innerHTML = `<div class="market-card-head"><b>${escapeHtml(item.title)}</b><span>${item.cost}金</span></div><div class="exp-hint">${escapeHtml(item.rewardHint)}${firstTag}</div>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      if (item.completed) {
+        btn.textContent = '✓ 已入轨';
+        btn.disabled = true;
+      } else if (!item.unlocked) {
+        btn.textContent = '前置未解锁';
+        btn.disabled = true;
+      } else {
+        btn.textContent = cd > 0 ? `整备 ${cd}y` : '发射入轨';
+        btn.disabled = cd > 0;
+        btn.addEventListener('click', () => runSpaceAction('/api/space-agency/launch', {
+          sessionId: sessionId || '', milestone: item.code,
+        }));
+      }
+      card.appendChild(btn);
+      grid.appendChild(card);
+    }
+  }
+  const sel = $('spacePartnerSelect');
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+  if ($('spaceJointBtn')) {
+    const jcd = st.jointCooldownLeft || 0;
+    $('spaceJointBtn').disabled = jcd > 0 || (st.otherCivs || []).length === 0;
+    $('spaceJointBtn').textContent = jcd > 0 ? `联合任务冷却 ${jcd}y` : '🚀 国际联合航天任务 (-35金)';
+  }
+  const lb = $('spaceLeaderboardList');
+  if (lb) {
+    const ranks = (st.leaderboard || []).slice(0, 5)
+      .map((r, i) => `#${i + 1} ${r.civName}(${r.completedCount}/6 · ${r.spaceScore}分)`).join('  |  ');
+    lb.textContent = ranks ? `全球太空竞赛榜：${ranks}` : '';
   }
 }
 

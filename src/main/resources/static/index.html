@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=27">
+  <link rel="stylesheet" href="/styles.css?v=28">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1259,7 +1259,7 @@
           <button type="button" class="gov-tab" data-gov-tab="macro">央行与目标</button>
           <button type="button" class="gov-tab" data-gov-tab="market">市场与条约</button>
           <button type="button" class="gov-tab" data-gov-tab="summit">峰会与安理会</button>
-          <button type="button" class="gov-tab" data-gov-tab="budget">预算与专项</button>
+          <button type="button" class="gov-tab" data-gov-tab="budget">预算与航天</button>
           <button type="button" class="gov-tab" data-gov-tab="media">舆论与软实力</button>
           <button type="button" class="gov-tab" data-gov-tab="military">国防与军工</button>
         </div>
@@ -1689,6 +1689,18 @@
               <button id="nucDismantleBtn" type="button">🕊 裁减弹头 (+信誉/+关系)</button>
             </div>
           </div>
+
+          <div id="spaceAgencyBox" class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">国家航天局与近地轨道竞赛 · 已入轨：<b id="spaceCompletedVal">0</b>/6</div>
+            <div id="spaceFirstsLine" class="exp-hint" style="color:var(--gold-bright);">暂无全球首创航天纪录。</div>
+            <div id="spaceCooldownHint" class="exp-hint"></div>
+            <div id="spaceCatalogGrid" class="market-grid" style="margin-top:8px;"></div>
+            <div class="gov-bloc-create" style="margin-top:8px;">
+              <select id="spacePartnerSelect" title="联合航天合作伙伴"></select>
+              <button id="spaceJointBtn" class="btn-primary-gold" type="button">🚀 国际联合航天任务 (-35金)</button>
+            </div>
+            <div id="spaceLeaderboardList" class="exp-hint" style="margin-top:6px;"></div>
+          </div>
         </div>
 
         <!-- 页签 11：国家舆论媒体、全民公投与全球软实力 -->
@@ -1839,7 +1851,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=27"></script>
-  <script src="/expansion.js?v=27"></script>
+  <script src="/app.js?v=28"></script>
+  <script src="/expansion.js?v=28"></script>
 </body>
 </html>
