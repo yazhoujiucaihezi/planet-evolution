@@ -3752,6 +3752,18 @@ function initMapEvents() {
   $('sbGrantBtn')?.addEventListener('click', runSandboxGrant);
   $('sbTransferBtn')?.addEventListener('click', runSandboxTransfer);
 
+  // Wave 3：主权央行与目标按钮绑定
+  $('macroRateBtn')?.addEventListener('click', () => runMacroAction('/api/macro/rate', { sessionId: sessionId || '', rate: Number($('macroRateInput')?.value || 4) }));
+  document.querySelectorAll('[data-mpol]').forEach((b) => {
+    b.addEventListener('click', () => runMacroAction('/api/macro/policy', { sessionId: sessionId || '', policy: b.dataset.mpol }));
+  });
+  $('macroStabilizeBtn')?.addEventListener('click', () => runMacroAction('/api/macro/stabilize', { sessionId: sessionId || '' }));
+  $('macroSwfInvestBtn')?.addEventListener('click', () => runMacroAction('/api/macro/swf/invest', { sessionId: sessionId || '', amount: 50 }));
+  $('macroSwfRedeemBtn')?.addEventListener('click', () => runMacroAction('/api/macro/swf/redeem', { sessionId: sessionId || '', amount: 50 }));
+  $('macroAllocBtn')?.addEventListener('click', () => runMacroAction('/api/macro/allocate', { sessionId: sessionId || '', pointType: $('macroAllocType')?.value || 'science' }));
+  $('macroLoanBtn')?.addEventListener('click', () => runMacroAction('/api/macro/loan', { sessionId: sessionId || '', targetCivId: Number($('macroLoanTarget')?.value || 0), principal: Number($('macroLoanAmount')?.value || 80) }));
+  $('macroGoalAddBtn')?.addEventListener('click', () => runMacroAction('/api/macro/goal', { sessionId: sessionId || '', title: $('macroGoalTitle')?.value?.trim() || '', metric: $('macroGoalMetric')?.value || 'TERRITORY', targetValue: Number($('macroGoalTarget')?.value || 5) }));
+
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
   $('refreshLedgerBtn')?.addEventListener('click', () => {
@@ -5537,10 +5549,11 @@ function showNoCivNotice(aliveCivCount) {
 // ==================== 国家执政台控制器（真国执政 & 自由国策） ====================
 let _govState = null;
 let _blocState = null;
+let _macroState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5551,12 +5564,15 @@ function switchGovTab(tab) {
     foreign: $('govPaneForeign'),
     bloc: $('govPaneBloc'),
     sandbox: $('govPaneSandbox'),
+    macro: $('govPaneMacro'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
   });
   if (_govTab === 'bloc' || _govTab === 'sandbox') {
     loadBlocIntelState();
+  } else if (_govTab === 'macro') {
+    loadMacroState();
   }
 }
 
@@ -5566,7 +5582,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState()]);
 }
 
 function closeGovernanceModal() {
@@ -6340,6 +6356,107 @@ function runSandboxTransfer() {
   const regionId = Number($('sbTransferRegion')?.value || 0);
   const newOwnerCivId = Number($('sbTransferOwner')?.value || 0);
   return runBlocAction('/api/bloc-intel/sandbox/transfer-region', { sessionId: sessionId || '', regionId, newOwnerCivId });
+}
+
+async function loadMacroState() {
+  try {
+    const data = await api(withSession('/api/macro'), { cache: 'no-store' });
+    _macroState = data;
+    renderMacroPane();
+  } catch (err) {
+    showError('读取央行与目标面板失败：' + err.message);
+  }
+}
+
+async function runMacroAction(url, body, method = 'POST') {
+  try {
+    const res = method === 'DELETE'
+      ? await api(url, { method: 'DELETE' })
+      : await post(url, body);
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '操作已完成', 3800);
+      if (res.state) { _macroState = res.state; renderMacroPane(); }
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('宏观操作失败：' + err.message);
+  }
+}
+
+function renderMacroPane() {
+  const st = _macroState;
+  if (!st || !st.ok) return;
+  const kpi = $('macroKpiGrid');
+  if (kpi) {
+    const infCls = st.inflation >= 12 ? 'warn' : (st.inflation <= 4 ? 'good' : '');
+    const ratCls = st.creditScore >= 76 ? 'good' : (st.creditScore < 40 ? 'warn' : '');
+    kpi.innerHTML =
+      `<div class="macro-kpi-card"><span>国库储备</span><b>${Math.round(st.treasury)}</b></div>` +
+      `<div class="macro-kpi-card"><span>主权基金(6%)</span><b>${Math.round(st.swfBalance)}</b></div>` +
+      `<div class="macro-kpi-card"><span>基准利率</span><b>${Number(st.interestRate).toFixed(1)}%</b></div>` +
+      `<div class="macro-kpi-card"><span>通胀率</span><b class="${infCls}">${Number(st.inflation).toFixed(1)}%</b></div>` +
+      `<div class="macro-kpi-card"><span>汇率指数</span><b>${Number(st.exchangeRate).toFixed(1)}</b></div>` +
+      `<div class="macro-kpi-card"><span>信用评级</span><b class="${ratCls}">${escapeHtml(st.creditRating)} (${st.creditScore})</b></div>` +
+      `<div class="macro-kpi-card"><span>GDP 指数</span><b>${Math.round(st.gdpIndex)}</b></div>`;
+  }
+  if ($('macroRateInput') && document.activeElement !== $('macroRateInput')) {
+    $('macroRateInput').value = String(st.interestRate);
+  }
+  document.querySelectorAll('[data-mpol]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mpol === st.monetaryPolicy);
+  });
+  const loanSel = $('macroLoanTarget');
+  if (loanSel) {
+    const prev = loanSel.value;
+    loanSel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      loanSel.appendChild(op);
+    }
+    if (prev) loanSel.value = prev;
+  }
+  const lList = $('macroLoansList');
+  if (lList) {
+    const ls = Array.isArray(st.loans) ? st.loans : [];
+    lList.textContent = ls.length === 0 ? '暂无进行中的主权贷款。'
+      : ls.map((l) => `放贷→${l.borrowerName}：本金${Math.round(l.principal)}，剩${l.yearsLeft}年`).join(' | ');
+  }
+  const gList = $('macroGoalsList');
+  if (gList) {
+    gList.textContent = '';
+    const goals = Array.isArray(st.customGoals) ? st.customGoals : [];
+    if (goals.length === 0) {
+      gList.innerHTML = '<div style="opacity:0.7;font-size:12px;">尚未设立自定义战略目标。</div>';
+    } else {
+      for (const g of goals) {
+        const card = document.createElement('div');
+        card.className = 'gov-bloc-card' + (g.completed ? ' is-mine' : '');
+        card.innerHTML = `<div class="gov-bloc-head"><span>${g.completed ? '✅ ' : '🎯 '}${escapeHtml(g.title)}</span><span>${escapeHtml(g.metric)} ≥ ${g.targetValue}</span></div>`;
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.style.cssText = 'align-self:flex-end;font-size:11px;padding:2px 8px;border-radius:4px;';
+        del.textContent = '删除';
+        del.addEventListener('click', () => runMacroAction(withSession(`/api/macro/goal/${encodeURIComponent(g.id)}`), null, 'DELETE'));
+        card.appendChild(del);
+        gList.appendChild(card);
+      }
+    }
+  }
+  const mGrid = $('macroMilestonesGrid');
+  if (mGrid) {
+    mGrid.textContent = '';
+    for (const m of st.milestones || []) {
+      const card = document.createElement('div');
+      card.className = 'milestone-card' + (m.unlocked ? ' unlocked' : '');
+      card.innerHTML = `<b>${m.unlocked ? '🏆 ' : '🔒 '}${escapeHtml(m.title)}</b><div>${escapeHtml(m.condition)}</div><div style="opacity:0.78;margin-top:2px;">奖：${escapeHtml(m.reward)}</div>`;
+      mGrid.appendChild(card);
+    }
+  }
 }
 
 // 供 expansion.js 扩展模块安全接入（不污染核心逻辑）

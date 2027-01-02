@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=18">
+  <link rel="stylesheet" href="/styles.css?v=19">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1252,6 +1252,7 @@
           <button type="button" class="gov-tab" data-gov-tab="foreign">强权外交与附庸</button>
           <button type="button" class="gov-tab" data-gov-tab="bloc">国际集团与情报</button>
           <button type="button" class="gov-tab" data-gov-tab="sandbox">导演沙盒</button>
+          <button type="button" class="gov-tab" data-gov-tab="macro">央行与目标</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1431,6 +1432,72 @@
             </div>
           </div>
         </div>
+
+        <!-- 页签 7：主权央行、宏观金融与国家战略目标 -->
+        <div id="govPaneMacro" class="gov-pane" hidden>
+          <div id="macroKpiGrid" class="macro-kpi-grid"></div>
+          <div class="gov-foreign-grid" style="margin-top:10px;">
+            <div class="gov-foreign-card">
+              <h3>🏦 央行利率与货币政策</h3>
+              <p class="exp-hint">加息降温通胀并稳汇率；启动量化宽松(QE)立增 80 国库但通胀飙升 +3.5%。</p>
+              <div class="gov-instigate-row">
+                <input id="macroRateInput" type="number" min="1" max="15" step="0.5" value="4.0" title="基准利率(%)">
+                <button id="macroRateBtn" class="btn-primary-gold" type="button">调整利率</button>
+              </div>
+              <div class="macro-policy-btns">
+                <button type="button" data-mpol="TIGHT">紧缩稳健</button>
+                <button type="button" data-mpol="BALANCED">均衡稳健</button>
+                <button type="button" data-mpol="QE" class="btn-war-sm">量化宽松印钞</button>
+              </div>
+              <button id="macroStabilizeBtn" type="button">抛售储备稳汇率 (-60国库)</button>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>💰 主权财富基金 &amp; 财政拨款</h3>
+              <p class="exp-hint">基金年化 6% 复利收益；也可用 80 国库直接采购 15 点五维资源。</p>
+              <div class="gov-instigate-row">
+                <button id="macroSwfInvestBtn" class="btn-primary-gold" type="button">注资 +50</button>
+                <button id="macroSwfRedeemBtn" type="button">赎回 -50</button>
+              </div>
+              <div class="gov-instigate-row">
+                <select id="macroAllocType">
+                  <option value="food">农业点 +15</option>
+                  <option value="production">工业点 +15</option>
+                  <option value="science">科学点 +15</option>
+                  <option value="military">军事点 +15</option>
+                  <option value="culture">文化点 +15</option>
+                </select>
+                <button id="macroAllocBtn" class="btn-primary-gold" type="button">拨款 80</button>
+              </div>
+            </div>
+            <div class="gov-foreign-card">
+              <h3>📑 对外主权贷款收息</h3>
+              <p class="exp-hint">借出储备金给外国（6年 · 年息 8%）：双边关系 +12，信誉 +3。</p>
+              <select id="macroLoanTarget"></select>
+              <div class="gov-instigate-row">
+                <input id="macroLoanAmount" type="number" min="40" max="300" step="10" value="80">
+                <button id="macroLoanBtn" class="btn-primary-gold" type="button">放贷收息</button>
+              </div>
+              <div id="macroLoansList" class="exp-hint"></div>
+            </div>
+          </div>
+          <div class="exp-section-title" style="margin-top:12px;">自定义国家战略目标（最多 6 项 · 达成奖 文化+15 威望+15）</div>
+          <div class="gov-bloc-create">
+            <input id="macroGoalTitle" type="text" maxlength="30" placeholder="例如：五年内扩疆五省">
+            <select id="macroGoalMetric">
+              <option value="TERRITORY">控制行省数</option>
+              <option value="TECH">科技等级</option>
+              <option value="POPULATION">国民人口</option>
+              <option value="TREASURY">国库储备</option>
+              <option value="PRESTIGE">国家威望</option>
+              <option value="ALLY">同盟数量</option>
+            </select>
+            <input id="macroGoalTarget" type="number" min="1" value="5" style="max-width:110px;">
+            <button id="macroGoalAddBtn" class="btn-primary-gold" type="button">确立目标</button>
+          </div>
+          <div id="macroGoalsList" class="gov-bloc-list" style="margin-top:6px;"></div>
+          <div class="exp-section-title" style="margin-top:12px;">历史成就里程碑</div>
+          <div id="macroMilestonesGrid" class="milestone-grid"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1497,7 +1564,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=18"></script>
-  <script src="/expansion.js?v=18"></script>
+  <script src="/app.js?v=19"></script>
+  <script src="/expansion.js?v=19"></script>
 </body>
 </html>

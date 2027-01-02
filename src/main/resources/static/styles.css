@@ -2997,3 +2997,58 @@ body.gfx-smooth .miracle-core-anim {
   color: #eef4fa;
   font-size: 12px;
 }
+
+/* ==================== Wave 3：主权央行与里程碑 ==================== */
+.macro-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+  gap: 8px;
+}
+.macro-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(212, 175, 92, 0.34);
+  background: rgba(11, 24, 38, 0.88);
+  text-align: center;
+}
+.macro-kpi-card span { font-size: 10.5px; opacity: 0.78; }
+.macro-kpi-card b { font-size: 15px; color: #f6d586; }
+.macro-kpi-card b.warn { color: #ff8e8e; }
+.macro-kpi-card b.good { color: #7ef0a6; }
+.macro-policy-btns {
+  display: flex;
+  gap: 6px;
+}
+.macro-policy-btns button {
+  flex: 1;
+  padding: 5px 6px;
+  font-size: 11px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.macro-policy-btns button.active {
+  border-color: #f0c869;
+  box-shadow: 0 0 0 1px rgba(240, 200, 105, 0.4);
+}
+.milestone-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 7px;
+}
+.milestone-card {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(130, 160, 190, 0.24);
+  background: rgba(10, 20, 32, 0.72);
+  font-size: 11.5px;
+  opacity: 0.68;
+}
+.milestone-card.unlocked {
+  opacity: 1;
+  border-color: #f0c869;
+  background: linear-gradient(180deg, rgba(64, 52, 24, 0.85), rgba(16, 28, 44, 0.92));
+}
+.milestone-card b { display: block; color: #f6d586; margin-bottom: 2px; }
