@@ -39,6 +39,7 @@ import com.planet.evolution.gameplay.MilitaryDoctrineService;
 import com.planet.evolution.gameplay.StateOfUnionService;
 import com.planet.evolution.gameplay.SecurityCouncilService;
 import com.planet.evolution.gameplay.SpaceAgencyService;
+import com.planet.evolution.gameplay.CyberFinanceService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -130,6 +131,10 @@ public class ChatController {
             "^(?:安理会|联合国)制裁([^\\s，,。！!]{1,16})$");
     private static final Pattern SPACE_LAUNCH_PATTERN = Pattern.compile(
             "^(?:发射|启动|建设)(人造卫星|卫星导航|低轨星链|空间站|月球基地|火星基地)$");
+    private static final Pattern CYBER_CBDC_PATTERN = Pattern.compile(
+            "^(启用|发行|关闭)(?:央行数字货币|数字法币|CBDC)$");
+    private static final Pattern CYBER_COMPUTE_PATTERN = Pattern.compile(
+            "^(?:升级|扩建)(?:国家算力|智算中心|主权云)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -202,6 +207,7 @@ public class ChatController {
     @Autowired(required = false) private StateOfUnionService stateOfUnionService;
     @Autowired(required = false) private SecurityCouncilService securityCouncilService;
     @Autowired(required = false) private SpaceAgencyService spaceAgencyService;
+    @Autowired(required = false) private CyberFinanceService cyberFinanceService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -224,6 +230,7 @@ public class ChatController {
     public void setStateOfUnionService(StateOfUnionService s) { this.stateOfUnionService = s; }
     public void setSecurityCouncilService(SecurityCouncilService c) { this.securityCouncilService = c; }
     public void setSpaceAgencyService(SpaceAgencyService s) { this.spaceAgencyService = s; }
+    public void setCyberFinanceService(CyberFinanceService c) { this.cyberFinanceService = c; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -696,6 +703,18 @@ public class ChatController {
                     default -> SpaceAgencyService.MS_SATELLITE;
                 };
                 var res = spaceAgencyService.launchMilestone(sessionId, code);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+        }
+        if (cyberFinanceService != null) {
+            Matcher cbm = CYBER_CBDC_PATTERN.matcher(compact);
+            if (cbm.matches()) {
+                boolean enable = !"关闭".equals(cbm.group(1));
+                var res = cyberFinanceService.toggleCbdc(sessionId, enable);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+            if (CYBER_COMPUTE_PATTERN.matcher(compact).matches()) {
+                var res = cyberFinanceService.upgradeCompute(sessionId);
                 return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
             }
         }

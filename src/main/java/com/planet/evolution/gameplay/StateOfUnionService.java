@@ -93,6 +93,9 @@ public class StateOfUnionService implements GameplayTickHook {
     @Autowired(required = false) private ObjectProvider<PublicOpinionMediaService> mediaProvider;
     @Autowired(required = false) private ObjectProvider<MilitaryDoctrineService> militaryProvider;
     @Autowired(required = false) private ObjectProvider<GlobalMarketService> marketProvider;
+    @Autowired(required = false) private ObjectProvider<SecurityCouncilService> councilProvider;
+    @Autowired(required = false) private ObjectProvider<SpaceAgencyService> spaceProvider;
+    @Autowired(required = false) private ObjectProvider<CyberFinanceService> cyberProvider;
 
     private volatile MacroEconomyService directMacro;
     private volatile GovernanceService directGovernance;
@@ -103,6 +106,9 @@ public class StateOfUnionService implements GameplayTickHook {
     private volatile PublicOpinionMediaService directMedia;
     private volatile MilitaryDoctrineService directMilitary;
     private volatile GlobalMarketService directMarket;
+    private volatile SecurityCouncilService directCouncil;
+    private volatile SpaceAgencyService directSpace;
+    private volatile CyberFinanceService directCyber;
 
     @Autowired
     public StateOfUnionService(WorldStateLock stateLock, World world, WorldMapper worldMapper,
@@ -122,6 +128,9 @@ public class StateOfUnionService implements GameplayTickHook {
     public void setPublicOpinionMediaService(PublicOpinionMediaService s) { this.directMedia = s; }
     public void setMilitaryDoctrineService(MilitaryDoctrineService s) { this.directMilitary = s; }
     public void setGlobalMarketService(GlobalMarketService s) { this.directMarket = s; }
+    public void setSecurityCouncilService(SecurityCouncilService s) { this.directCouncil = s; }
+    public void setSpaceAgencyService(SpaceAgencyService s) { this.directSpace = s; }
+    public void setCyberFinanceService(CyberFinanceService s) { this.directCyber = s; }
 
     private MacroEconomyService macro() { return directMacro != null ? directMacro : (macroProvider != null ? macroProvider.getIfAvailable() : null); }
     private GovernanceService governance() { return directGovernance != null ? directGovernance : (governanceProvider != null ? governanceProvider.getIfAvailable() : null); }
@@ -132,6 +141,9 @@ public class StateOfUnionService implements GameplayTickHook {
     private PublicOpinionMediaService media() { return directMedia != null ? directMedia : (mediaProvider != null ? mediaProvider.getIfAvailable() : null); }
     private MilitaryDoctrineService military() { return directMilitary != null ? directMilitary : (militaryProvider != null ? militaryProvider.getIfAvailable() : null); }
     private GlobalMarketService market() { return directMarket != null ? directMarket : (marketProvider != null ? marketProvider.getIfAvailable() : null); }
+    private SecurityCouncilService council() { return directCouncil != null ? directCouncil : (councilProvider != null ? councilProvider.getIfAvailable() : null); }
+    private SpaceAgencyService space() { return directSpace != null ? directSpace : (spaceProvider != null ? spaceProvider.getIfAvailable() : null); }
+    private CyberFinanceService cyber() { return directCyber != null ? directCyber : (cyberProvider != null ? cyberProvider.getIfAvailable() : null); }
 
     // ==================== 演化与存档钩子 ====================
 
@@ -395,15 +407,42 @@ public class StateOfUnionService implements GameplayTickHook {
         }
 
         // 六大内阁执行卡片
+        String macroExtra = "";
+        try {
+            if (cyber() != null) {
+                var cs = cyber().getState(sessionId);
+                if (cs != null && cs.ok()) {
+                    macroExtra = " · " + (cs.cbdcEnabled() ? "CBDC已启" : "未启CBDC") + " · 算力T" + cs.computeTier();
+                }
+            }
+        } catch (Exception ignored) {}
+        String councilExtra = "";
+        try {
+            if (council() != null) {
+                var sc = council().getState(sessionId);
+                if (sc != null && sc.ok()) {
+                    councilExtra = " · 宪章 " + sc.activeCharters().size() + " · 制裁 " + sc.activeSanctions().size();
+                }
+            }
+        } catch (Exception ignored) {}
+        String spaceExtra = "";
+        try {
+            if (space() != null) {
+                var sp = space().getState(sessionId);
+                if (sp != null && sp.ok()) {
+                    spaceExtra = " · 航天 " + sp.completedCount() + "/6";
+                }
+            }
+        } catch (Exception ignored) {}
         List<CabinetCard> cards = List.of(
-                new CabinetCard("macro", "财政与央行", "国库 " + Math.round(macroHud.treasury()) + " · 评级 " + macroHud.creditRating(),
-                        "GDP 指数 " + macroHud.gdpIndex() + " · 通胀 " + macroHud.inflation() + "%", "macro"),
+                new CabinetCard("macro", "财政与数字金融", "国库 " + Math.round(macroHud.treasury()) + " · 评级 " + macroHud.creditRating(),
+                        "GDP 指数 " + macroHud.gdpIndex() + " · 通胀 " + macroHud.inflation() + "%" + macroExtra, "macro"),
                 new CabinetCard("military", "国防与军工", mil != null && mil.ok() ? mil.doctrineLabel() : "本土防御",
                         "战备 " + readiness + "/100 · 核弹头 " + warheads + " · 出口创汇 " + (mil != null ? Math.round(mil.armsExportRevenue()) : 0), "military"),
-                new CabinetCard("summit", "外交与峰会", conflicts > 0 ? "全球冲突 " + conflicts + " 场" : "世界格局暂稳",
-                        "威望 " + civ.getPrestige() + " · 信誉 " + civ.getCredibility(), "summit"),
-                new CabinetCard("budget", "预算与专项", "在建重点工程 " + activeProjects + "/2",
-                        "经济特区 " + sezCount + "/" + maxSez, "budget"),
+                new CabinetCard("summit", "峰会与安理会", conflicts > 0 ? "全球冲突 " + conflicts + " 场" : "世界格局暂稳",
+                        "威望 " + civ.getPrestige() + " · 信誉 " + civ.getCredibility() + councilExtra, "summit"),
+                new CabinetCard("budget", "预算与航天", "在建重点工程 " + activeProjects + "/2",
+                        "经济特区 " + sezCount + "/" + maxSez + spaceExtra, "budget"),
                 new CabinetCard("media", "舆论与软实力", med != null && med.ok() ? med.stanceLabel() : "公共广电",
                         "合法性 " + legitimacy + "/100 · 民怨 " + civ.getUnrest(), "media"),
                 new CabinetCard("market", "市场与条约", embargoes > 0 ? "生效禁运 " + embargoes + " 项" : "大宗市场流通",

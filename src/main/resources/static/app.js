@@ -3780,6 +3780,22 @@ function initMapEvents() {
   $('macroAllocBtn')?.addEventListener('click', () => runMacroAction('/api/macro/allocate', { sessionId: sessionId || '', pointType: $('macroAllocType')?.value || 'science' }));
   $('macroLoanBtn')?.addEventListener('click', () => runMacroAction('/api/macro/loan', { sessionId: sessionId || '', targetCivId: Number($('macroLoanTarget')?.value || 0), principal: Number($('macroLoanAmount')?.value || 80) }));
   $('macroGoalAddBtn')?.addEventListener('click', () => runMacroAction('/api/macro/goal', { sessionId: sessionId || '', title: $('macroGoalTitle')?.value?.trim() || '', metric: $('macroGoalMetric')?.value || 'TERRITORY', targetValue: Number($('macroGoalTarget')?.value || 5) }));
+  $('cyberCbdcBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/cbdc', {
+    sessionId: sessionId || '', enabled: !(_cyberState && _cyberState.cbdcEnabled),
+  }));
+  $('cyberUpgradeBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/upgrade-compute', { sessionId: sessionId || '' }));
+  $('cyberSwapBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/swap', {
+    sessionId: sessionId || '', targetCivId: Number($('cyberTargetSelect')?.value || 0),
+  }));
+  $('cyberSwiftBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/op', {
+    sessionId: sessionId || '', kind: 'SWIFT_FREEZE', targetCivId: Number($('cyberTargetSelect')?.value || 0),
+  }));
+  $('cyberEspionageBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/op', {
+    sessionId: sessionId || '', kind: 'CYBER_ESPIONAGE', targetCivId: Number($('cyberTargetSelect')?.value || 0),
+  }));
+  $('cyberGridBtn')?.addEventListener('click', () => runCyberAction('/api/cyber-finance/op', {
+    sessionId: sessionId || '', kind: 'GRID_DISRUPTION', targetCivId: Number($('cyberTargetSelect')?.value || 0),
+  }));
 
   // Wave 4：大宗商品市场与自由条约起草室绑定
   $('marketEmbargoBtn')?.addEventListener('click', () => runMarketAction('/api/market/embargo', {
@@ -5705,6 +5721,7 @@ let _militaryState = null;
 let _sotuState = null;
 let _councilState = null;
 let _spaceState = null;
+let _cyberState = null;
 let _govTab = 'briefing';
 
 function switchGovTab(tab) {
@@ -5736,6 +5753,7 @@ function switchGovTab(tab) {
     loadBlocIntelState();
   } else if (_govTab === 'macro') {
     loadMacroState();
+    loadCyberState();
   } else if (_govTab === 'market') {
     loadMarketState();
   } else if (_govTab === 'summit') {
@@ -5757,7 +5775,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadCouncilState(), loadProgramState(), loadSpaceState(), loadMediaState(), loadMilitaryState()]);
+  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadCyberState(), loadMarketState(), loadSummitState(), loadCouncilState(), loadProgramState(), loadSpaceState(), loadMediaState(), loadMilitaryState()]);
 }
 
 function closeGovernanceModal() {
@@ -6540,6 +6558,109 @@ async function loadMacroState() {
     renderMacroPane();
   } catch (err) {
     showError('读取央行与目标面板失败：' + err.message);
+  }
+}
+
+async function loadCyberState() {
+  try {
+    const data = await api(withSession('/api/cyber-finance'), { cache: 'no-store' });
+    _cyberState = data;
+    renderCyberSection();
+  } catch (err) {
+    showError('读取数字金融与网电状态失败：' + err.message);
+  }
+}
+
+async function runCyberAction(url, body) {
+  try {
+    const res = await post(url, body);
+    if (res && res.state) {
+      _cyberState = res.state;
+      renderCyberSection();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '操作已完成', 4800);
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('数字金融/网电操作失败：' + err.message);
+  }
+}
+
+function renderCyberSection() {
+  const st = _cyberState;
+  if (!st || !st.ok) return;
+  if ($('cyberCbdcStatus')) $('cyberCbdcStatus').textContent = st.cbdcEnabled ? '运行中 (+4金/年)' : '未启用';
+  if ($('cyberComputeLabel')) $('cyberComputeLabel').textContent = st.computeLabel || 'T0';
+  if ($('cyberDefenseVal')) $('cyberDefenseVal').textContent = String(st.cyberDefense ?? 32);
+  if ($('cyberCbdcBtn')) {
+    $('cyberCbdcBtn').textContent = st.cbdcEnabled ? '⏸ 暂停数字法币 CBDC' : '💳 启用数字法币 CBDC';
+  }
+  if ($('cyberUpgradeBtn')) {
+    if ((st.computeTier || 0) >= 3) {
+      $('cyberUpgradeBtn').textContent = '✓ 智算网已满级 (T3)';
+      $('cyberUpgradeBtn').disabled = true;
+    } else {
+      $('cyberUpgradeBtn').textContent = `🖥 升级智算中心 (-${st.nextComputeCost}金)`;
+      $('cyberUpgradeBtn').disabled = false;
+    }
+  }
+  if ($('cyberSwapSummary')) {
+    const names = Array.isArray(st.swapPartnerNames) ? st.swapPartnerNames : [];
+    $('cyberSwapSummary').textContent = names.length > 0
+      ? `本币互换伙伴（${names.length}/4）：${names.join('、')}`
+      : '当前无本币互换通道（上限 4 国）。';
+  }
+  const fBox = $('cyberFreezesList');
+  if (fBox) {
+    fBox.textContent = '';
+    for (const f of st.activeFreezes || []) {
+      const row = document.createElement('div');
+      row.className = 'summit-conflict-row';
+      row.innerHTML = `<span>🏦 SWIFT冻结：<b>${escapeHtml(f.targetName)}</b>（余 ${f.yearsLeft}y）</span>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '解冻';
+      btn.addEventListener('click', () => runCyberAction('/api/cyber-finance/lift-freeze', {
+        sessionId: sessionId || '', targetCivId: f.targetCivId,
+      }));
+      row.appendChild(btn);
+      fBox.appendChild(row);
+    }
+  }
+  const sel = $('cyberTargetSelect');
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of st.otherCivs || []) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation}）`;
+      sel.appendChild(op);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+  const opCd = st.opCooldownLeft || 0;
+  const swCd = st.swapCooldownLeft || 0;
+  if ($('cyberSwapBtn')) $('cyberSwapBtn').disabled = swCd > 0 || (st.otherCivs || []).length === 0;
+  if ($('cyberSwiftBtn')) $('cyberSwiftBtn').disabled = opCd > 0 || (st.otherCivs || []).length === 0;
+  if ($('cyberEspionageBtn')) $('cyberEspionageBtn').disabled = opCd > 0 || (st.otherCivs || []).length === 0;
+  if ($('cyberGridBtn')) $('cyberGridBtn').disabled = opCd > 0 || (st.otherCivs || []).length === 0;
+  if ($('cyberOpCooldownHint')) {
+    $('cyberOpCooldownHint').textContent = `互换冷却：${swCd}y · 网电/SWIFT行动冷却：${opCd}y`;
+  }
+  const logBox = $('cyberOpsLogList');
+  if (logBox) {
+    logBox.textContent = '';
+    for (const h of st.logs || []) {
+      const div = document.createElement('div');
+      div.className = 'summit-hist-item ok';
+      div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.category)}]</b><div>${escapeHtml(h.summary)}</div>`;
+      logBox.appendChild(div);
+    }
   }
 }
 
