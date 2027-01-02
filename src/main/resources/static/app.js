@@ -719,8 +719,12 @@ function renderWorld(state) {
     const anom = world.activeClimateAnomaly
       ? ` · 异象：${world.activeClimateAnomaly}${world.anomalyYearsLeft ? `（余${world.anomalyYearsLeft}年）` : ''}`
       : '';
+    if (world.activeClimateAnomaly) {
+      climateTxt.textContent = `${tempVal.toFixed(1)}°C · ${world.activeClimateAnomaly}`;
+    }
     climateBtn.title = `全球气候：${tempVal.toFixed(1)}°C · ${phaseLabel} · CO₂ ${co2}ppm · 宜居 ${hab}${anom}（点击管理）`;
   }
+  updateClimateAtmosphere(world);
   renderPillars(state.pillars);
 
   const player = state.player;
@@ -1462,6 +1466,9 @@ async function onTechNodeClick(node, state, names, points) {
 
   try {
     const result = await post('/api/world/research', { techId: node.id, sessionId });
+    if (result && result.result) {
+      SoundFX.tech();
+    }
     const message = result && result.result
       ? result.result
       : '研究失败：' + ((result && result.error) || '未知错误');
@@ -1702,13 +1709,407 @@ function openLedgerModal() {
   const modal = $('ledgerModal');
   if (!modal) return;
   modal.hidden = false;
-  renderLedgerModal();
-  loadLedger(false);
+  switchLedgerTab(_ledgerTab);
+  if (_ledgerTab === 'trend') {
+    loadLedgerTimeline();
+  } else {
+    renderLedgerModal();
+    loadLedger(false);
+  }
 }
 
 function closeLedgerModal() {
   const modal = $('ledgerModal');
   if (modal) modal.hidden = true;
+}
+
+// ==================== 程序化 Web Audio 音效引擎（零外部音频文件） ====================
+const SoundFX = (() => {
+  const STORAGE_KEY = 'planet_sfx_enabled';
+  let enabled = true;
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === '0' || saved === 'false') enabled = false;
+  } catch (e) { /* ignore storage errors */ }
+  let ctx = null;
+  let lastClickAt = 0;
+  let lastWarAt = 0;
+
+  function ensureCtx() {
+    if (!enabled) return null;
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      ctx = new AC();
+    }
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }
+
+  function tone(freq, endFreq, durSec, type = 'sine', gainPeak = 0.06, delaySec = 0) {
+    try {
+      const ac = ensureCtx();
+      if (!ac) return;
+      const now = ac.currentTime + delaySec;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + durSec);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.02, durSec * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + durSec);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + durSec + 0.02);
+    } catch (e) { /* ignore audio errors */ }
+  }
+
+  function updateBtn() {
+    const btn = $('toggleSfxBtn');
+    if (!btn) return;
+    btn.textContent = enabled ? '🔊' : '🔇';
+    btn.classList.toggle('is-muted', !enabled);
+    btn.title = enabled ? '音效已开启（点击静音）' : '音效已静音（点击开启）';
+  }
+
+  return {
+    isEnabled: () => enabled,
+    updateBtn,
+    toggle() {
+      enabled = !enabled;
+      try { localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0'); } catch (e) { /* ignore */ }
+      updateBtn();
+      if (enabled) tone(520, 680, 0.09, 'triangle', 0.05);
+    },
+    click() {
+      const now = Date.now();
+      if (now - lastClickAt < 80) return;
+      lastClickAt = now;
+      tone(660, 440, 0.045, 'triangle', 0.032);
+    },
+    expand() {
+      tone(392, 392, 0.12, 'triangle', 0.05, 0);
+      tone(523, 523, 0.16, 'triangle', 0.055, 0.08);
+    },
+    tech() {
+      tone(523, 523, 0.11, 'sine', 0.055, 0);
+      tone(659, 659, 0.12, 'sine', 0.055, 0.07);
+      tone(784, 784, 0.2, 'sine', 0.06, 0.14);
+    },
+    era() {
+      tone(294, 294, 0.22, 'triangle', 0.06, 0);
+      tone(370, 370, 0.22, 'triangle', 0.06, 0.12);
+      tone(440, 440, 0.28, 'triangle', 0.065, 0.24);
+      tone(587, 587, 0.45, 'sine', 0.07, 0.36);
+    },
+    war() {
+      const now = Date.now();
+      if (now - lastWarAt < 900) return;
+      lastWarAt = now;
+      tone(155, 118, 0.32, 'sawtooth', 0.045, 0);
+      tone(110, 92, 0.36, 'sawtooth', 0.04, 0.16);
+    },
+    nuke() {
+      tone(120, 34, 0.65, 'sawtooth', 0.075, 0);
+      tone(72, 26, 0.75, 'triangle', 0.07, 0.1);
+    },
+    event() {
+      tone(440, 440, 0.12, 'sine', 0.045, 0);
+      tone(554, 554, 0.18, 'sine', 0.05, 0.09);
+    },
+  };
+})();
+
+// ==================== 气候边缘氛围层 ====================
+function updateClimateAtmosphere(world) {
+  const el = $('climateAtmosphere');
+  if (!el || !world) return;
+  const phase = String(world.climatePhase || 'STABLE').toUpperCase();
+  const anom = String(world.activeClimateAnomaly || '');
+  el.classList.remove('atmo-ice', 'atmo-cool', 'atmo-warm', 'atmo-hot');
+  if (phase === 'ICE_AGE' || anom.includes('火山冬')) {
+    el.classList.add('atmo-ice');
+  } else if (phase === 'EXTREME_HEAT') {
+    el.classList.add('atmo-hot');
+  } else if (phase === 'COOLING' || anom.includes('拉尼娜')) {
+    el.classList.add('atmo-cool');
+  } else if (phase === 'WARMING' || anom.includes('厄尔尼诺')) {
+    el.classList.add('atmo-warm');
+  }
+}
+
+// ==================== 地图选区金色高亮 ====================
+let _selectedRegionId = null;
+
+function renderSelectedRegionHighlight(regionId) {
+  const layer = $('mapSelectionLayer');
+  if (!layer) return;
+  layer.textContent = '';
+  const targetId = Number(regionId);
+  if (!targetId) return;
+  const frag = document.createDocumentFragment();
+  for (const entry of _mainMapRegionEls) {
+    if (entry.regionId !== targetId) continue;
+    const paths = entry.paths || [];
+    for (let i = 0; i < paths.length; i++) {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', paths[i]);
+      p.setAttribute('class', 'selected-region-ring');
+      p.style.vectorEffect = 'non-scaling-stroke';
+      frag.appendChild(p);
+    }
+  }
+  layer.appendChild(frag);
+}
+
+// ==================== 帝国年度产点明细浮层 ====================
+const YIELD_ICONS = {
+  food: '🌾',
+  production: '⚒',
+  science: '🔬',
+  military: '⚔',
+  culture: '🎭',
+};
+
+async function loadEconomyBreakdown() {
+  const rowsBox = $('ecoPopRows');
+  const footBox = $('ecoPopFooter');
+  if (!rowsBox || !footBox) return;
+  rowsBox.innerHTML = '<div style="opacity:0.7;font-size:11.5px;padding:6px 0;">正在结算年度产出……</div>';
+  try {
+    const data = await api(withSession('/api/world/economy'), { cache: 'no-store' });
+    if (!data || !data.ok) {
+      rowsBox.innerHTML = '<div style="opacity:0.75;font-size:11.5px;padding:6px 0;">当前无存活受控文明</div>';
+      footBox.textContent = '';
+      return;
+    }
+    const title = $('ecoPopTitle');
+    const sub = $('ecoPopSub');
+    if (title) title.textContent = `${data.civName || '我的文明'} · 年度产出明细`;
+    if (sub) {
+      sub.textContent = `Y${data.year} · 领土 ${data.territoryCount} 块 · 人口 ${num(data.population)} · 全球 ${Number(data.globalTemp).toFixed(1)}°C（${data.climatePhaseLabel || '温和'}）`;
+    }
+    rowsBox.textContent = '';
+    for (const row of data.yields || []) {
+      const card = document.createElement('div');
+      card.className = 'eco-row';
+      const top = document.createElement('div');
+      top.className = 'eco-row-top';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'eco-row-name';
+      nameSpan.innerHTML = `${YIELD_ICONS[row.type] || '◆'} ${escapeHtml(row.label || row.type)}<span class="eco-row-stock">存量 ${num(row.currentPoints)}</span>`;
+      const netSpan = document.createElement('span');
+      netSpan.className = 'eco-net';
+      netSpan.textContent = `+${Number(row.netPerYear || 0).toFixed(1)}/年`;
+      top.appendChild(nameSpan);
+      top.appendChild(netSpan);
+      card.appendChild(top);
+
+      const chips = document.createElement('div');
+      chips.className = 'eco-chips';
+      const addChip = (text, cls = '') => {
+        const s = document.createElement('span');
+        s.className = 'eco-chip' + (cls ? ' ' + cls : '');
+        s.textContent = text;
+        chips.appendChild(s);
+      };
+      addChip(`基础 ${Number(row.basePerYear || 0).toFixed(1)}`);
+      if (Math.abs((row.terrainMult || 1) - 1) >= 0.01) {
+        addChip(`地形 ×${Number(row.terrainMult).toFixed(2)}`, row.terrainMult >= 1 ? 'pos' : 'neg');
+      }
+      if (Math.abs((row.climateMult || 1) - 1) >= 0.01) {
+        addChip(`气候 ×${Number(row.climateMult).toFixed(2)}`, row.climateMult >= 1 ? 'pos' : 'neg');
+      }
+      if (Math.abs((row.sabotageMult || 1) - 1) >= 0.01) {
+        addChip(`谍战破坏 ×${Number(row.sabotageMult).toFixed(2)}`, 'neg');
+      }
+      if (Math.abs((row.civMult || 1) - 1) >= 0.01) {
+        addChip(`政策/倍率 ×${Number(row.civMult).toFixed(2)}`, row.civMult >= 1 ? 'pos' : 'neg');
+      }
+      if ((row.tradeBonus || 0) > 0.01) {
+        addChip(`商路/大桥 +${Number(row.tradeBonus).toFixed(1)}`, 'pos');
+      }
+      card.appendChild(chips);
+      rowsBox.appendChild(card);
+    }
+
+    footBox.textContent = '';
+    const statLine = document.createElement('div');
+    statLine.textContent = `地形均值：粮${data.terrainAvgFood} / 产${data.terrainAvgProd} / 科${data.terrainAvgSci} · 宜居倍率 ×${Number(data.climateHabMult || 1).toFixed(2)} · 商路 ${data.tradeRouteCount || 0} 条 · 大桥 ${data.bridgeCount || 0} 座`;
+    footBox.appendChild(statLine);
+
+    const resWrap = document.createElement('div');
+    resWrap.className = 'eco-res-list';
+    const resList = Array.isArray(data.strategicResources) ? data.strategicResources : [];
+    const lbl = document.createElement('span');
+    lbl.textContent = '掌控战略资源：';
+    resWrap.appendChild(lbl);
+    if (resList.length === 0) {
+      const none = document.createElement('span');
+      none.textContent = '暂无';
+      resWrap.appendChild(none);
+    } else {
+      for (const rName of resList) {
+        const tag = document.createElement('span');
+        tag.className = 'eco-res-tag';
+        tag.textContent = rName;
+        resWrap.appendChild(tag);
+      }
+    }
+    footBox.appendChild(resWrap);
+    if (data.scarcityNote) {
+      const sc = document.createElement('div');
+      sc.className = 'eco-scarcity';
+      sc.textContent = data.scarcityNote;
+      footBox.appendChild(sc);
+    }
+  } catch (err) {
+    rowsBox.innerHTML = `<div style="color:#ff8a80;font-size:11.5px;">读取失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function toggleEconomyPopover() {
+  const pop = $('economyPopover');
+  if (!pop) return;
+  SoundFX.click();
+  if (pop.hidden) {
+    pop.hidden = false;
+    loadEconomyBreakdown();
+  } else {
+    pop.hidden = true;
+  }
+}
+
+function closeEconomyPopover() {
+  const pop = $('economyPopover');
+  if (pop) pop.hidden = true;
+}
+
+// ==================== 列强榜 · 历史趋势 SVG 图表 ====================
+let _ledgerTab = 'rank';
+let _ledgerTrendMetric = 'pop';
+let _ledgerTimeline = [];
+
+function switchLedgerTab(tab) {
+  _ledgerTab = tab === 'trend' ? 'trend' : 'rank';
+  $('ledgerTabRank')?.classList.toggle('active', _ledgerTab === 'rank');
+  $('ledgerTabTrend')?.classList.toggle('active', _ledgerTab === 'trend');
+  const rankPane = $('ledgerRankPane');
+  const trendPane = $('ledgerTrendPane');
+  if (rankPane) rankPane.hidden = _ledgerTab !== 'rank';
+  if (trendPane) trendPane.hidden = _ledgerTab !== 'trend';
+  if (_ledgerTab === 'trend') {
+    loadLedgerTimeline();
+  }
+}
+
+async function loadLedgerTimeline() {
+  try {
+    const data = await api('/api/chronicle/timeline', { cache: 'no-store' });
+    _ledgerTimeline = (data && Array.isArray(data.frames)) ? data.frames : [];
+  } catch (e) {
+    _ledgerTimeline = [];
+  }
+  renderLedgerTrendChart();
+}
+
+function renderLedgerTrendChart() {
+  const wrap = $('ledgerTrendChartWrap');
+  const summary = $('ledgerTrendSummary');
+  if (!wrap || !summary) return;
+  if (!_ledgerTimeline || _ledgerTimeline.length === 0) {
+    wrap.innerHTML = '<div style="opacity:0.75;font-size:12px;">暂无历史帧数据，推进年份后将自动采样。</div>';
+    summary.textContent = '';
+    return;
+  }
+
+  const frames = _ledgerTimeline;
+  const W = 760, H = 260, PL = 62, PR = 58, PT = 22, PB = 34;
+  const cw = W - PL - PR;
+  const ch = H - PT - PB;
+  const minY = frames[0].year;
+  const maxY = frames[frames.length - 1].year;
+  const xOf = (i) => frames.length <= 1 ? PL + cw / 2 : PL + (i / (frames.length - 1)) * cw;
+
+  const fmtVal = (v, metric) => {
+    if (metric === 'pop') return num(Math.round(v));
+    if (metric === 'tech') return String(Math.round(v));
+    if (metric === 'civs') return String(Math.round(v));
+    return Number(v).toFixed(1);
+  };
+
+  let svgParts = [`<svg class="ledger-trend-svg" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`];
+  for (let g = 0; g <= 4; g++) {
+    const gy = PT + (g / 4) * ch;
+    svgParts.push(`<line x1="${PL}" y1="${gy.toFixed(1)}" x2="${W - PR}" y2="${gy.toFixed(1)}" stroke="rgba(201,162,75,0.16)" stroke-dasharray="3 3"/>`);
+  }
+
+  const buildSeries = (vals, color, fillRgba, rightAxis = false) => {
+    let minV = Math.min(...vals);
+    let maxV = Math.max(...vals);
+    if (Math.abs(maxV - minV) < 0.01) { minV -= 1; maxV += 1; }
+    const yOf = (v) => PT + ch - ((v - minV) / (maxV - minV)) * ch;
+    const pts = vals.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`);
+    if (fillRgba) {
+      const areaPts = `${xOf(0).toFixed(1)},${(PT + ch).toFixed(1)} ` + pts.join(' ')
+        + ` ${xOf(vals.length - 1).toFixed(1)},${(PT + ch).toFixed(1)}`;
+      svgParts.push(`<polygon points="${areaPts}" fill="${fillRgba}"/>`);
+    }
+    svgParts.push(`<polyline fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" points="${pts.join(' ')}"/>`);
+    const labelX = rightAxis ? (W - PR + 6) : (PL - 6);
+    const anchor = rightAxis ? 'start' : 'end';
+    svgParts.push(`<text x="${labelX}" y="${PT + 4}" text-anchor="${anchor}" fill="${color}" font-size="10.5">${escapeHtml(fmtVal(maxV, rightAxis ? 'co2' : _ledgerTrendMetric))}</text>`);
+    svgParts.push(`<text x="${labelX}" y="${PT + ch + 3}" text-anchor="${anchor}" fill="${color}" font-size="10.5">${escapeHtml(fmtVal(minV, rightAxis ? 'co2' : _ledgerTrendMetric))}</text>`);
+    return yOf;
+  };
+
+  if (_ledgerTrendMetric === 'climate') {
+    const temps = frames.map((f) => Number(f.globalTemp ?? 15.0));
+    const co2s = frames.map((f) => Number(f.carbonLevel ?? 280.0));
+    const yTemp = buildSeries(temps, '#f59e0b', 'rgba(245,158,11,0.14)', false);
+    const yCo2 = buildSeries(co2s, '#ef4444', null, true);
+    frames.forEach((f, i) => {
+      const tip = `Y${f.year} · 人口 ${num(f.totalPop)} · 平均科技 ${f.avgTech ?? 0} · ${Number(f.globalTemp ?? 15).toFixed(1)}°C · CO₂ ${Math.round(Number(f.carbonLevel ?? 280))}ppm`;
+      svgParts.push(`<circle cx="${xOf(i).toFixed(1)}" cy="${yTemp(temps[i]).toFixed(1)}" r="3.1" fill="#f59e0b"><title>${escapeHtml(tip)}</title></circle>`);
+      svgParts.push(`<circle cx="${xOf(i).toFixed(1)}" cy="${yCo2(co2s[i]).toFixed(1)}" r="2.6" fill="#ef4444"><title>${escapeHtml(tip)}</title></circle>`);
+    });
+    svgParts.push(`<text x="${PL + 6}" y="13" fill="#f59e0b" font-size="10.5">● 全球气温 (°C)</text>`);
+    svgParts.push(`<text x="${PL + 122}" y="13" fill="#ef4444" font-size="10.5">● 大气 CO₂ (ppm)</text>`);
+  } else {
+    const colorMap = { pop: ['#69df89', 'rgba(105,223,137,0.16)'], tech: ['#5dd8ff', 'rgba(93,216,255,0.16)'], civs: ['#e5c678', 'rgba(229,198,120,0.16)'] };
+    const [col, fill] = colorMap[_ledgerTrendMetric] || colorMap.pop;
+    const vals = frames.map((f) => _ledgerTrendMetric === 'pop' ? Number(f.totalPop || 0)
+      : (_ledgerTrendMetric === 'tech' ? Number(f.avgTech || 0) : Number(f.aliveCivs || 0)));
+    const yFn = buildSeries(vals, col, fill, false);
+    frames.forEach((f, i) => {
+      const tip = `Y${f.year} · 人口 ${num(f.totalPop)} · 平均科技 ${f.avgTech ?? 0} · 文明 ${f.aliveCivs} · ${Number(f.globalTemp ?? 15).toFixed(1)}°C`;
+      svgParts.push(`<circle cx="${xOf(i).toFixed(1)}" cy="${yFn(vals[i]).toFixed(1)}" r="3.2" fill="${col}"><title>${escapeHtml(tip)}</title></circle>`);
+    });
+  }
+
+  const midIdx = Math.floor((frames.length - 1) / 2);
+  svgParts.push(`<text x="${PL}" y="${H - 10}" text-anchor="start" fill="#c6b99c" font-size="10.5">Y${minY}</text>`);
+  if (frames.length > 2) {
+    svgParts.push(`<text x="${xOf(midIdx).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#c6b99c" font-size="10.5">Y${frames[midIdx].year}</text>`);
+  }
+  svgParts.push(`<text x="${W - PR}" y="${H - 10}" text-anchor="end" fill="#c6b99c" font-size="10.5">Y${maxY}</text>`);
+  svgParts.push('</svg>');
+  wrap.innerHTML = svgParts.join('');
+
+  const first = frames[0];
+  const last = frames[frames.length - 1];
+  const popDelta = first.totalPop > 0 ? (((last.totalPop - first.totalPop) / first.totalPop) * 100).toFixed(1) : '0.0';
+  summary.innerHTML =
+    `<span class="trend-stat-chip">采样跨度 <b>Y${first.year} → Y${last.year}</b>（${frames.length} 帧）</span>` +
+    `<span class="trend-stat-chip">人口变动 <b>${Number(popDelta) >= 0 ? '+' : ''}${popDelta}%</b></span>` +
+    `<span class="trend-stat-chip">最新科技 <b>${num(last.avgTech ?? 0)}</b></span>` +
+    `<span class="trend-stat-chip">当前气候 <b>${Number(last.globalTemp ?? 15).toFixed(1)}°C · CO₂ ${Math.round(Number(last.carbonLevel ?? 280))}ppm</b></span>`;
 }
 
 const STANCE_LABELS = {
@@ -1819,6 +2220,7 @@ function renderRegionQuickActions(detail, regionObj) {
       try {
         const res = await post(withSession(`/api/world/regions/${rid}/expand`), {});
         if (res && res.ok) {
+          SoundFX.expand();
           showNotice(res.message || '拓荒成功！', 3000);
           await refresh();
           onRegionClick(rid);
@@ -1834,11 +2236,12 @@ function renderRegionQuickActions(detail, regionObj) {
       addBtn('⚔ 发起围城', 'qa-siege', async () => {
         try {
           const res = await post('/api/war/campaign', {
-            sessionId: playerSessionId || '',
+            sessionId: sessionId || '',
             fromRegionId: borderOwned.id,
             targetRegionId: rid,
           });
           if (res && res.ok) {
+            SoundFX.war();
             showNotice(res.message || '已发起围城战役！', 3200);
             await refresh();
           } else {
@@ -1861,12 +2264,13 @@ function renderRegionQuickActions(detail, regionObj) {
     const runGeo = async (projectType, okMsg) => {
       try {
         const res = await post('/api/geo/project', {
-          sessionId: playerSessionId || '',
+          sessionId: sessionId || '',
           projectType,
           regionId: rid,
           targetRegionId: null,
         });
         if (res && res.ok) {
+          SoundFX.expand();
           showNotice(res.message || okMsg, 3200);
           await refresh();
           onRegionClick(rid);
@@ -2510,6 +2914,7 @@ function renderMainMap(regions, force = false) {
   }
   renderYieldOverlay(regions);
   renderCivLabels(regions);
+  if (_selectedRegionId != null) renderSelectedRegionHighlight(_selectedRegionId);
   for (const fn of _mapOverlayCallbacks) {
     try { fn(regions); } catch (e) { /* ignore overlay errors */ }
   }
@@ -2544,6 +2949,8 @@ function notifyWorldReset() {
   _prevEra = null;
   _silentSeedEvents = true;
   _activeInteractiveEventId = null;
+  _selectedRegionId = null;
+  renderSelectedRegionHighlight(null);
   closeInteractiveEventModal(false);
   invalidateMapCache();
   for (const fn of _worldResetHooks) {
@@ -2727,6 +3134,7 @@ function renderCivLabels(regions) {
 
 function setMapLens(lens) {
   currentLens = lens;
+  SoundFX.click();
   document.querySelectorAll('[data-lens]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lens === lens);
   });
@@ -2999,10 +3407,48 @@ function initMapEvents() {
   $('lensDiplomacy')?.addEventListener('click', () => setMapLens('diplomacy'));
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
-  $('refreshLedgerBtn')?.addEventListener('click', () => loadLedger(true));
+  $('refreshLedgerBtn')?.addEventListener('click', () => {
+    if (_ledgerTab === 'trend') loadLedgerTimeline();
+    else loadLedger(true);
+  });
+  $('ledgerTabRank')?.addEventListener('click', () => switchLedgerTab('rank'));
+  $('ledgerTabTrend')?.addEventListener('click', () => switchLedgerTab('trend'));
+  document.querySelectorAll('.trend-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      _ledgerTrendMetric = btn.dataset.metric || 'pop';
+      document.querySelectorAll('.trend-pill').forEach((b) => b.classList.toggle('active', b === btn));
+      renderLedgerTrendChart();
+    });
+  });
   $('ledgerModal')?.addEventListener('click', (e) => {
     if (e.target === $('ledgerModal')) closeLedgerModal();
   });
+  $('toggleSfxBtn')?.addEventListener('click', () => SoundFX.toggle());
+  $('economyHudBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleEconomyPopover();
+  });
+  $('closeEconomyPop')?.addEventListener('click', closeEconomyPopover);
+  $('ecoRefreshBtn')?.addEventListener('click', loadEconomyBreakdown);
+  $('ecoOpenTechBtn')?.addEventListener('click', () => {
+    closeEconomyPopover();
+    openTechTree();
+  });
+  $('ecoOpenTradeBtn')?.addEventListener('click', () => {
+    closeEconomyPopover();
+    $('openTradeGeoModal')?.click();
+  });
+  document.addEventListener('click', (e) => {
+    const pop = $('economyPopover');
+    if (!pop || pop.hidden) return;
+    if (!pop.contains(e.target) && e.target !== $('economyHudBtn') && !$('economyHudBtn')?.contains(e.target)) {
+      closeEconomyPopover();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeEconomyPopover();
+  });
+  SoundFX.updateBtn();
   $('toggleYields').addEventListener('click', toggleYieldOverlay);
   $('toggleTerrainLegend').addEventListener('click', () => {
     const legend = $('terrainLegend');
@@ -3137,10 +3583,13 @@ function initKeyboardMapPan() {
 // ==================== 区域详情（含完整数值地形卡） ====================
 
 function closeRegionDetail() {
+  _selectedRegionId = null;
+  renderSelectedRegionHighlight(null);
   $('regionDetail').hidden = true;
 }
 
 async function onRegionClick(regionId) {
+  SoundFX.click();
   const tip = $('mapTooltip');
   if (tip) tip.hidden = true;
 
@@ -3163,6 +3612,8 @@ async function onRegionClick(regionId) {
 }
 
 function showRegionDetail(detail) {
+  _selectedRegionId = Number(detail && detail.id) || null;
+  renderSelectedRegionHighlight(_selectedRegionId);
   const panel = $('regionDetail');
   panel.hidden = false;
   $('regionName').textContent = detail.name || '-';
@@ -3531,6 +3982,7 @@ function showInteractiveEvent(ev) {
   const modal = $('interactiveEventModal');
   if (!modal) return;
   _activeInteractiveEventId = ev.id;
+  SoundFX.event();
   $('ievTitle').textContent = ev.title || '国策抉择';
   $('ievYear').textContent = `Y${ev.year ?? lastWorldYear}`;
   $('ievDesc').textContent = ev.description || '';
@@ -4246,6 +4698,7 @@ let _seenEventIds = new Set();
 let _pendingCombatEvents = null;
 
 function animateAttackArrow(fromRegionId, toRegionId, delayMs) {
+  SoundFX.war();
   const fxLayer = $('fxLayer');
   const from = getRegionCenter(fromRegionId);
   const to = getRegionCenter(toRegionId);
@@ -4330,6 +4783,7 @@ function animateNukeExplosion(regionId) {
 }
 
 function showNukePopup(count) {
+  SoundFX.nuke();
   const popup = $('nukePopup');
   popup.textContent = `☢ ${count} 个国家化为焦土`;
   popup.classList.add('animating');
@@ -4411,6 +4865,7 @@ function showEventToast(event) {
 
 /** 黄金时代晋升横幅（简洁、顶部非阻塞） */
 function animateEraUpgrade(newEra) {
+  SoundFX.era();
   const banner = $('eraFlash');
   if (!banner) return;
   banner.textContent = `✦ 迈入 ${newEra} 时代 ✦`;

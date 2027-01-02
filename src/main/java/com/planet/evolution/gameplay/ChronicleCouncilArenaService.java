@@ -38,8 +38,14 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
     private static final int RARITY_COUNCIL = 65;
 
     // ==================== #17 时光机 ====================
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
     public record TimelineFrame(int year, String era, Map<Integer, Integer> regionOwners,
-            int aliveCivs, long totalPop) {}
+            int aliveCivs, long totalPop, double globalTemp, double carbonLevel, int avgTech) {
+        public TimelineFrame(int year, String era, Map<Integer, Integer> regionOwners,
+                int aliveCivs, long totalPop) {
+            this(year, era, regionOwners, aliveCivs, totalPop, 15.0, 280.0, 0);
+        }
+    }
     public record TimelineState(boolean ok, List<TimelineFrame> frames) {}
 
     // ==================== #18 帝国公报与通史 ====================
@@ -199,7 +205,15 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
         stateLock.withWriteLock(() -> {
             if (snap.timeline() != null && !snap.timeline().isEmpty()) {
                 timeline.clear();
-                timeline.addAll(snap.timeline());
+                for (TimelineFrame f : snap.timeline()) {
+                    if (f == null) continue;
+                    if (f.carbonLevel() <= 0.0) {
+                        timeline.addLast(new TimelineFrame(f.year(), f.era(), f.regionOwners(),
+                                f.aliveCivs(), f.totalPop(), 15.0, 280.0, f.avgTech()));
+                    } else {
+                        timeline.addLast(f);
+                    }
+                }
             }
             if (snap.newspapers() != null) newspapers.addAll(snap.newspapers());
             nextIssueNo = Math.max(1, snap.nextIssueNo());
@@ -249,7 +263,11 @@ public class ChronicleCouncilArenaService implements GameplayTickHook {
         List<Civilization> alive = world.aliveCivilizations();
         long totalPop = alive.stream().mapToLong(Civilization::getPopulation).sum();
         String era = topEraLabel(alive);
-        return new TimelineFrame(year, era, owners, alive.size(), totalPop);
+        double temp = Math.round(world.getPlanet().getTemperature() * 10.0) / 10.0;
+        double co2 = Math.round(world.getPlanet().getCarbonLevel() * 10.0) / 10.0;
+        int avgTech = alive.isEmpty() ? 0 : (int) Math.round(
+                alive.stream().mapToInt(Civilization::getTechLevel).average().orElse(0.0));
+        return new TimelineFrame(year, era, owners, alive.size(), totalPop, temp, co2, avgTech);
     }
 
     // ==================== #18 帝国公报与导出通史 ====================

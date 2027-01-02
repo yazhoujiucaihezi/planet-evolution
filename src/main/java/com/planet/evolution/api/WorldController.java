@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.dto.RegionView;
 import com.planet.evolution.dto.WorldStateResponse;
+import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
 import com.planet.evolution.model.ClimateZone;
@@ -30,10 +32,12 @@ import com.planet.evolution.service.PlayerService;
 import com.planet.evolution.service.SaveService;
 import com.planet.evolution.service.VoteService;
 import com.planet.evolution.service.WorldService;
+import com.planet.evolution.simulation.ClimateSystem;
 import com.planet.evolution.simulation.EventType;
 import com.planet.evolution.simulation.EvolutionEngine;
 import com.planet.evolution.simulation.GameEvent;
 import com.planet.evolution.simulation.TechTree;
+import com.planet.evolution.simulation.TerrainCalculator;
 
 /** 世界状态、玩家、投票、地形、科技树与时间控制接口。 */
 @RestController
@@ -56,6 +60,12 @@ public class WorldController {
     private final PlayerService playerService;
     private final VoteService voteService;
     private final WorldStateLock stateLock;
+    @Autowired(required = false)
+    private TradeGeoWarService tradeGeoWarService;
+
+    public void setTradeGeoWarService(TradeGeoWarService tradeGeoWarService) {
+        this.tradeGeoWarService = tradeGeoWarService;
+    }
 
     public WorldController(WorldService worldService, ClockService clockService, World world,
             EvolutionEngine engine, SaveService saveService, WorldMapper worldMapper,
@@ -389,6 +399,73 @@ public class WorldController {
         });
     }
 
+    /** 帝国年度产点明细（精确拆解基础值、地形、气候、破坏、文明倍率与商路/大桥收益）。 */
+    @GetMapping("/economy")
+    public EconomyResponse getEconomy(@RequestParam(required = false) String sessionId) {
+        return stateLock.withReadLock(() -> {
+            Planet p = world.getPlanet();
+            Civilization civ = playerCivilization(sessionId);
+            if (civ == null || civ.getPopulation() <= 0) {
+                return new EconomyResponse(false, world.getYear(), -1L, "", 0, 0,
+                        round2(p.getTemperature()), p.climatePhaseLabel(),
+                        0, 0, 0, 1.0, 1.0, 0, 0, List.of(), "", List.of());
+            }
+            TerrainCalculator.TerrainStats terrain = TerrainCalculator.terrainStatsOf(world, civ);
+            ClimateSystem.ClimateStats climate = ClimateSystem.climateStatsOf(world, civ);
+            double territory = civ.getTerritory().size();
+            double population = civ.getPopulation();
+            double tech = civ.getTechLevel();
+            double sab = engine != null ? engine.sabotageFactorOf(civ) : 1.0;
+            double tFood = TerrainCalculator.yieldMultiplier(terrain.avgFood());
+            double tProd = TerrainCalculator.yieldMultiplier(terrain.avgProduction());
+            double tSci = TerrainCalculator.yieldMultiplier(terrain.avgScience());
+            TradeGeoWarService.TradeBonusSummary trade = tradeGeoWarService != null
+                    ? tradeGeoWarService.estimateAnnualBonus(civ.getId())
+                    : new TradeGeoWarService.TradeBonusSummary(0, 0, 0, 0, 0);
+
+            List<YieldRow> yields = new ArrayList<>(5);
+            yields.add(buildYieldRow(civ, Civilization.POINT_FOOD,
+                    territory * 3 + population / 10000.0, tFood, climate.avgFoodMult(), sab, trade.foodPerYear()));
+            yields.add(buildYieldRow(civ, Civilization.POINT_PRODUCTION,
+                    territory * 2 + population / 50000.0, tProd, climate.avgProdMult(), sab, trade.prodPerYear()));
+            yields.add(buildYieldRow(civ, Civilization.POINT_SCIENCE,
+                    population / 30000.0 + tech / 500.0, tSci, climate.avgSciMult(), sab, 0.0));
+            yields.add(buildYieldRow(civ, Civilization.POINT_MILITARY,
+                    territory + population / 100000.0, 1.0, 1.0, 1.0, 0.0));
+            yields.add(buildYieldRow(civ, Civilization.POINT_CULTURE,
+                    territory + civ.getPeaceYears() * 0.5, 1.0, 1.0, 1.0, trade.culturePerYear()));
+
+            List<String> resources = new ArrayList<>();
+            for (int rid : civ.getTerritory()) {
+                Region r = world.getRegionMap().get(rid);
+                if (r != null && r.getStrategicResource() != null && !resources.contains(r.getStrategicResource())) {
+                    resources.add(r.getStrategicResource());
+                }
+            }
+            String scarcity = tradeGeoWarService != null ? tradeGeoWarService.strategicScarcityNote(civ.getId()) : "";
+            return new EconomyResponse(true, world.getYear(), civ.getId(), civ.getName(),
+                    civ.getTerritory().size(), civ.getPopulation(),
+                    round2(p.getTemperature()), p.climatePhaseLabel(),
+                    round2(terrain.avgFood()), round2(terrain.avgProduction()), round2(terrain.avgScience()),
+                    round2(climate.avgHabMult()), round2(sab),
+                    trade.activeRouteCount(), trade.bridgeCount(),
+                    resources, scarcity, yields);
+        });
+    }
+
+    private static YieldRow buildYieldRow(Civilization civ, String type, double base,
+            double terrainMult, double climateMult, double sabMult, double tradeBonus) {
+        double civMult = civ.getMultiplier(type);
+        double net = base * terrainMult * climateMult * sabMult * civMult + tradeBonus;
+        return new YieldRow(type, Civilization.pointLabel(type), civ.getPoints(type),
+                round2(base), round2(terrainMult), round2(climateMult),
+                round2(sabMult), round2(civMult), round2(tradeBonus), round2(net));
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
+    }
+
     /** 确定性一键接壤拓荒（无需 LLM 延迟）。 */
     @PostMapping("/regions/{id}/expand")
     public ApiResult expandRegion(@PathVariable int id, @RequestParam(required = false) String sessionId) {
@@ -619,6 +696,14 @@ public class WorldController {
             long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
             long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId) {}
     public record LedgerResponse(int year, long playerCivId, List<CivLedgerEntry> entries) {}
+    public record YieldRow(String type, String label, int currentPoints, double basePerYear,
+            double terrainMult, double climateMult, double sabotageMult, double civMult,
+            double tradeBonus, double netPerYear) {}
+    public record EconomyResponse(boolean ok, int year, long civId, String civName,
+            int territoryCount, long population, double globalTemp, String climatePhaseLabel,
+            double terrainAvgFood, double terrainAvgProd, double terrainAvgSci,
+            double climateHabMult, double sabotageFactor, int tradeRouteCount, int bridgeCount,
+            List<String> strategicResources, String scarcityNote, List<YieldRow> yields) {}
     public record CivStats(long population, int techLevel, int territoryCount) {}
     public record EventView(int year, String type, String description) {}
     public record SaveResult(boolean saved, String error) {}

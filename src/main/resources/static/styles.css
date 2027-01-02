@@ -957,6 +957,218 @@ button:disabled { opacity: 0.5; cursor: default; }
 .ledger-ops button { padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(229, 198, 120, 0.4); background: rgba(20, 42, 68, 0.9); color: #efe5cf; cursor: pointer; }
 .ledger-ops button:hover { border-color: var(--gold-bright); }
 
+/* ==================== 气候边缘氛围层 & 地图选中高亮 ==================== */
+.climate-atmosphere {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+.climate-atmosphere.atmo-ice {
+  opacity: 1;
+  box-shadow: inset 0 0 95px rgba(108, 184, 248, 0.34), inset 0 0 28px rgba(190, 228, 255, 0.22);
+}
+.climate-atmosphere.atmo-cool {
+  opacity: 1;
+  box-shadow: inset 0 0 75px rgba(120, 195, 242, 0.2);
+}
+.climate-atmosphere.atmo-warm {
+  opacity: 1;
+  box-shadow: inset 0 0 75px rgba(245, 166, 66, 0.22);
+}
+.climate-atmosphere.atmo-hot {
+  opacity: 1;
+  box-shadow: inset 0 0 95px rgba(239, 83, 64, 0.36), inset 0 0 32px rgba(255, 148, 77, 0.24);
+}
+.selected-region-ring {
+  fill: none;
+  stroke: #fff2b2;
+  stroke-width: 2.35;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+body.gfx-refined .selected-region-ring {
+  stroke-dasharray: none;
+  animation: sel-pulse 1.8s ease-in-out infinite;
+}
+@keyframes sel-pulse {
+  0%, 100% { stroke-opacity: 0.96; }
+  50% { stroke-opacity: 0.58; }
+}
+
+/* ==================== 顶栏产点按钮 & 静音按钮 ==================== */
+.stat-btn {
+  border: 1px solid rgba(201, 162, 75, 0.3);
+  background: rgba(14, 28, 47, 0.55);
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.stat-btn:hover {
+  border-color: var(--gold-bright);
+  background: rgba(229, 198, 120, 0.16);
+}
+.sfx-top-btn.is-muted {
+  opacity: 0.52;
+}
+
+/* ==================== 帝国年度产点明细浮层 ==================== */
+.economy-popover {
+  position: fixed;
+  top: 56px;
+  left: min(260px, 20vw);
+  width: min(92vw, 440px);
+  z-index: 160;
+  background: linear-gradient(180deg, rgba(16, 32, 54, 0.98), rgba(9, 19, 32, 0.98));
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: var(--trim-shadow);
+  color: var(--text);
+}
+.economy-popover[hidden] { display: none; }
+.eco-pop-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.25);
+}
+.eco-pop-title { font-family: var(--font-display); font-size: 15px; font-weight: 700; color: var(--gold-bright); }
+.eco-pop-sub { font-size: 11px; color: var(--civ-muted); margin-top: 2px; }
+.eco-pop-rows { display: flex; flex-direction: column; gap: 7px; }
+.eco-row {
+  background: rgba(7, 16, 28, 0.55);
+  border: 1px solid rgba(201, 162, 75, 0.18);
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+.eco-row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.eco-row-name { font-weight: 700; font-size: 12.5px; color: #f6ead0; }
+.eco-row-stock { font-size: 11px; color: var(--civ-muted); margin-left: 6px; font-weight: 400; }
+.eco-net { font-weight: 700; font-size: 12.5px; color: #7ae59d; }
+.eco-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; font-size: 10.5px; }
+.eco-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(30, 55, 88, 0.85);
+  border: 1px solid rgba(165, 205, 232, 0.2);
+  color: #d6e4f0;
+}
+.eco-chip.pos { border-color: rgba(122, 229, 157, 0.45); color: #9df0b8; }
+.eco-chip.neg { border-color: rgba(255, 123, 107, 0.5); color: #ffaaa0; }
+.eco-pop-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(201, 162, 75, 0.22);
+  font-size: 11px;
+  color: var(--civ-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.eco-res-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.eco-res-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(201, 162, 75, 0.18);
+  border: 1px solid rgba(229, 198, 120, 0.4);
+  color: var(--gold-bright);
+  font-size: 10.5px;
+}
+.eco-scarcity { color: #f5b971; }
+.eco-pop-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.eco-pop-actions button {
+  flex: 1 1 auto;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  border-radius: 5px;
+  border: 1px solid rgba(229, 198, 120, 0.42);
+  background: rgba(25, 52, 82, 0.85);
+  color: #f6ead0;
+  cursor: pointer;
+}
+.eco-pop-actions button:hover { border-color: var(--gold-bright); background: rgba(45, 82, 122, 0.95); }
+
+/* ==================== 列强榜历史曲线页签 ==================== */
+.ledger-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(201, 162, 75, 0.22);
+  padding-bottom: 8px;
+}
+.ledger-tab {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 162, 75, 0.32);
+  background: rgba(14, 28, 47, 0.72);
+  color: var(--civ-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ledger-tab.active {
+  background: linear-gradient(180deg, rgba(201, 162, 75, 0.32), rgba(138, 109, 48, 0.28));
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+.ledger-trend-pane[hidden] { display: none; }
+.trend-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.trend-pill {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(165, 205, 232, 0.25);
+  background: rgba(12, 24, 42, 0.8);
+  color: #cad8e6;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.trend-pill.active {
+  border-color: var(--cyan-glow);
+  background: rgba(79, 209, 255, 0.16);
+  color: #9be7ff;
+  font-weight: 600;
+}
+.ledger-trend-chart-wrap {
+  background: rgba(6, 14, 25, 0.76);
+  border: 1px solid rgba(201, 162, 75, 0.24);
+  border-radius: 8px;
+  padding: 10px;
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ledger-trend-svg { width: 100%; height: auto; max-height: 300px; display: block; }
+.ledger-trend-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11.5px;
+}
+.trend-stat-chip {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(18, 36, 60, 0.86);
+  border: 1px solid rgba(201, 162, 75, 0.24);
+  color: #f0eadc;
+}
+.trend-stat-chip b { color: var(--gold-bright); margin-left: 4px; }
+
 /* ==================== 右侧区域档案卡（位于回合轮盘上方） ==================== */
 .region-detail {
   position: fixed;

@@ -276,7 +276,7 @@ public class EvolutionEngine {
         return ids.isEmpty() ? Set.of((int) PLAYER_CIV_ID) : ids;
     }
 
-    boolean isPlayerControlledCiv(long civId) {
+    public boolean isPlayerControlledCiv(long civId) {
         ChronicleCouncilArenaService arena = resolvedArenaService();
         if (arena != null && arena.isSpectateMode()) { return false; }
         return playerControlledCivIds().contains((int) civId);
@@ -865,6 +865,11 @@ public class EvolutionEngine {
             }
             civilization.setWarThisYear(false);
         }
+    }
+
+    /** 供经济产点明细接口读取当前破坏减产倍率（1.0 表示无受灾）。 */
+    public double sabotageFactorOf(Civilization civ) {
+        return sabotageMultiplierOf(civ);
     }
 
     private double sabotageMultiplierOf(Civilization civ) {

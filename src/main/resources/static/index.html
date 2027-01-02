@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=14">
+  <link rel="stylesheet" href="/styles.css?v=15">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -126,6 +126,7 @@
     <g id="mapTerrainLayer"></g>
     <g id="mapTintLayer" pointer-events="none"></g>
     <g id="mapBorderLayer" pointer-events="none"></g>
+    <g id="mapSelectionLayer" pointer-events="none"></g>
     <g id="yieldOverlayLayer" pointer-events="none"></g>
     <g id="civLabelLayer" pointer-events="none"></g>
     <g id="tradeRouteLayer" pointer-events="none"></g>
@@ -133,6 +134,7 @@
     <g id="campaignLayer" pointer-events="none"></g>
     <g id="fxLayer" pointer-events="none"></g>
   </svg>
+  <div id="climateAtmosphere" class="climate-atmosphere" aria-hidden="true"></div>
 
   <!-- 顶部皇家海军蓝产出栏（50px） -->
   <header class="topbar">
@@ -163,13 +165,13 @@
         <span class="stat-label">科技</span> <b id="techTotal">-</b>
       </span>
       <span class="stat-sep">◆</span>
-      <span class="stat stat-points">
+      <button id="economyHudBtn" class="stat stat-points stat-btn" type="button" title="点击查看帝国年度产点明细（地形/气候/商路/政体加成）">
         <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
           <polygon points="10,2 17,6.5 17,13.5 10,18 3,13.5 3,6.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
           <circle cx="10" cy="10" r="2.8" fill="currentColor"/>
         </svg>
         <span class="stat-label" id="myPointsLabel">科技点</span> <b id="myTechPoints">-</b>
-      </span>
+      </button>
       <span class="stat-sep">◆</span>
       <span class="stat stat-era">
         <svg class="stat-icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -203,6 +205,7 @@
         <span id="playerName" class="player-name">-</span>
         <span class="player-civ">控制：<span id="playerCiv">-</span></span>
       </div>
+      <button id="toggleSfxBtn" class="icon-btn sfx-top-btn" type="button" title="音效开关（点击静音/开启）" aria-label="音效开关">🔊</button>
       <button id="openSaveSlots" class="icon-btn save-top-btn" type="button" title="多槽位存档管理" aria-label="多槽位存档管理">💾</button>
       <button id="openAiSettings" class="icon-btn ai-gear-btn" type="button" title="系统与 AI 设置" aria-label="系统与 AI 设置">⚙</button>
     </div>
@@ -210,6 +213,24 @@
 
   <!-- 错误/通知提示 -->
   <p id="error" class="error" hidden></p>
+
+  <!-- 帝国年度产点明细浮层 -->
+  <div id="economyPopover" class="economy-popover" hidden>
+    <div class="eco-pop-head">
+      <div>
+        <div id="ecoPopTitle" class="eco-pop-title">帝国年度产出明细</div>
+        <div id="ecoPopSub" class="eco-pop-sub">地形 · 气候 · 商路 · 政体综合结算</div>
+      </div>
+      <button id="closeEconomyPop" class="legend-close" type="button" title="关闭">×</button>
+    </div>
+    <div id="ecoPopRows" class="eco-pop-rows"></div>
+    <div id="ecoPopFooter" class="eco-pop-footer"></div>
+    <div class="eco-pop-actions">
+      <button id="ecoOpenTechBtn" type="button">科技树</button>
+      <button id="ecoOpenTradeBtn" type="button">商路与工程</button>
+      <button id="ecoRefreshBtn" type="button">刷新</button>
+    </div>
+  </div>
 
   <!-- 领袖外交快捷浮层（点击顶栏他国徽章弹出） -->
   <div id="leaderDipPopover" class="leader-dip-popover" hidden>
@@ -1175,24 +1196,40 @@
         </div>
       </div>
       <div class="exp-body">
-        <div class="ledger-table-wrap">
-          <table class="ledger-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>文明 / 性格</th>
-                <th>时代</th>
-                <th>人口</th>
-                <th>科技</th>
-                <th>领土</th>
-                <th>国力</th>
-                <th>信誉</th>
-                <th>关系/姿态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="ledgerTableBody"></tbody>
-          </table>
+        <div class="ledger-tabs">
+          <button id="ledgerTabRank" class="ledger-tab active" type="button">列强排行</button>
+          <button id="ledgerTabTrend" class="ledger-tab" type="button">历史曲线</button>
+        </div>
+        <div id="ledgerRankPane">
+          <div class="ledger-table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>文明 / 性格</th>
+                  <th>时代</th>
+                  <th>人口</th>
+                  <th>科技</th>
+                  <th>领土</th>
+                  <th>国力</th>
+                  <th>信誉</th>
+                  <th>关系/姿态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="ledgerTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="ledgerTrendPane" class="ledger-trend-pane" hidden>
+          <div class="trend-pills">
+            <button type="button" class="trend-pill active" data-metric="pop">全球人口</button>
+            <button type="button" class="trend-pill" data-metric="tech">平均科技</button>
+            <button type="button" class="trend-pill" data-metric="climate">气温 &amp; CO₂</button>
+            <button type="button" class="trend-pill" data-metric="civs">存活文明数</button>
+          </div>
+          <div id="ledgerTrendChartWrap" class="ledger-trend-chart-wrap"></div>
+          <div id="ledgerTrendSummary" class="ledger-trend-summary"></div>
         </div>
       </div>
     </div>
@@ -1210,7 +1247,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=14"></script>
-  <script src="/expansion.js?v=14"></script>
+  <script src="/app.js?v=15"></script>
+  <script src="/expansion.js?v=15"></script>
 </body>
 </html>

@@ -161,6 +161,9 @@ public class TradeGeoWarService implements GameplayTickHook {
         tickClimate(year);
         tickBridges();
         tickCampaigns(year);
+        if (year > 0 && year % 6 == 0) {
+            tickAiAutonomy(year);
+        }
     }
 
     @Override
@@ -745,6 +748,240 @@ public class TradeGeoWarService implements GameplayTickHook {
         if (playerService != null) return playerService.resolveCivId(sessionId);
         List<Civilization> alive = world.aliveCivilizations();
         return alive.isEmpty() ? 1L : alive.get(0).getId();
+    }
+
+    private boolean isPlayerCivLocked(long civId) {
+        if (engine != null) {
+            return engine.isPlayerControlledCiv(civId);
+        }
+        if (playerService != null) {
+            return playerService.getControlledCivIds().contains((int) civId);
+        }
+        return civId == 1L;
+    }
+
+    /** 供经济产点明细接口估算每年的商路与跨海大桥收益（与 tickTradeRoutes / tickBridges 完全一致）。 */
+    public record TradeBonusSummary(int activeRouteCount, int bridgeCount,
+            double foodPerYear, double prodPerYear, double culturePerYear) {}
+
+    public TradeBonusSummary estimateAnnualBonus(long civId) {
+        return stateLock.withReadLock(() -> {
+            double policyMult = hasPolicy("FREE_TRADE") ? 1.5 : 1.0;
+            int routeCount = 0;
+            double food = 0.0, prod = 0.0, culture = 0.0;
+            for (RouteState r : routes) {
+                if (!r.active) continue;
+                double val = r.valuePerYear * policyMult;
+                if (r.ownerCivId == civId) {
+                    routeCount++;
+                    prod += val * 0.4;
+                    culture += val * 0.25;
+                    if ("黑土".equals(r.resource) || "香料".equals(r.resource)) {
+                        food += val * 0.35;
+                    }
+                } else if (r.partnerCivId == civId) {
+                    routeCount++;
+                    prod += val * 0.2;
+                    culture += val * 0.15;
+                }
+            }
+            int bridges = 0;
+            for (int rid : bridgedRegions) {
+                Region region = world.getRegionMap().get(rid);
+                if (region != null && region.getOwnerCivId() == civId) {
+                    bridges++;
+                    prod += 0.5;
+                    food += 0.3;
+                }
+            }
+            return new TradeBonusSummary(routeCount, bridges, food, prod, culture);
+        });
+    }
+
+    /** 每 6 年驱动非玩家 AI 文明自主使用生态减碳工程、丝绸之路商路与多回合围城战役。 */
+    private void tickAiAutonomy(int year) {
+        stateLock.withWriteLock(() -> {
+            List<Civilization> alive = world.aliveCivilizations();
+            if (alive.isEmpty()) return;
+            final int maxActions = 2;
+            int actionsTaken = 0;
+            int offset = (year / 6) % alive.size();
+            Planet planet = world.getPlanet();
+            boolean climateUrgent = planet.getCarbonLevel() >= 340.0
+                    || globalWarmingIndex >= 40.0
+                    || "WARMING".equals(planet.getClimatePhase())
+                    || "EXTREME_HEAT".equals(planet.getClimatePhase());
+            Set<String> reforestTerrains = Set.of("plains", "desert", "mountain", "tundra");
+
+            for (int i = 0; i < alive.size() && actionsTaken < maxActions; i++) {
+                Civilization civ = alive.get((offset + i) % alive.size());
+                if (civ == null || civ.getPopulation() <= 0 || isPlayerCivLocked(civ.getId())) continue;
+                if (civ.getTerritory().isEmpty()) continue;
+
+                // 优先级 1：气候危机时自主建造清洁能源或生态造林
+                if (climateUrgent) {
+                    long cleanCount = projects.stream()
+                            .filter(gp -> gp.ownerCivId() == civ.getId() && "CLEAN_ENERGY".equals(gp.type()))
+                            .count();
+                    long reforestCount = projects.stream()
+                            .filter(gp -> gp.ownerCivId() == civ.getId() && "REFOREST".equals(gp.type()))
+                            .count();
+                    if (cleanCount < 2 && civ.getPoints(Civilization.POINT_PRODUCTION) >= 22
+                            && civ.getPoints(Civilization.POINT_SCIENCE) >= 14) {
+                        Region target = null;
+                        for (int rid : civ.getTerritory()) {
+                            Region r = world.getRegionMap().get(rid);
+                            if (r == null) continue;
+                            boolean exists = projects.stream()
+                                    .anyMatch(gp -> gp.regionId() == rid && "CLEAN_ENERGY".equals(gp.type()));
+                            if (!exists) { target = r; break; }
+                        }
+                        if (target != null) {
+                            civ.addPoints(Civilization.POINT_PRODUCTION, -18);
+                            civ.addPoints(Civilization.POINT_SCIENCE, -10);
+                            planet.setCarbonLevel(planet.getCarbonLevel() - 40.0);
+                            globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 18.0);
+                            GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                                    "CLEAN_ENERGY", target.getId(), target.getName(), null, null, civ.getId(), year,
+                                    "「" + target.getName() + "」建成清洁能源网（" + civ.getName() + "），大气 CO₂ -40ppm");
+                            projects.add(gp);
+                            syncPlanetFlagsLocked();
+                            emitEvent(year, EventType.AI_EVENT, 58, gp.summary(), target.getId());
+                            actionsTaken++;
+                            continue;
+                        }
+                    } else if (reforestCount < 2 && civ.getPoints(Civilization.POINT_PRODUCTION) >= 16) {
+                        Region target = null;
+                        for (int rid : civ.getTerritory()) {
+                            Region r = world.getRegionMap().get(rid);
+                            if (r == null) continue;
+                            String terr = r.getTerrain() == null ? "" : r.getTerrain().toLowerCase();
+                            if (!reforestTerrains.contains(terr)) continue;
+                            boolean exists = projects.stream()
+                                    .anyMatch(gp -> gp.ownerCivId() == civ.getId()
+                                            && gp.regionId() == rid && "REFOREST".equals(gp.type()));
+                            if (!exists) { target = r; break; }
+                        }
+                        if (target != null) {
+                            civ.addPoints(Civilization.POINT_PRODUCTION, -12);
+                            target.setFertility(target.getFertility() + 15);
+                            planet.setCarbonLevel(planet.getCarbonLevel() - 25.0);
+                            globalWarmingIndex = Math.max(0.0, globalWarmingIndex - 10.0);
+                            GeoProject gp = new GeoProject("GP-" + UUID.randomUUID().toString().substring(0, 6),
+                                    "REFOREST", target.getId(), target.getName(), null, null, civ.getId(), year,
+                                    "「" + target.getName() + "」完成生态造林（" + civ.getName() + "），肥力 +15，CO₂ -25ppm");
+                            projects.add(gp);
+                            emitEvent(year, EventType.AI_EVENT, 55, gp.summary(), target.getId());
+                            actionsTaken++;
+                            continue;
+                        }
+                    }
+                }
+
+                // 优先级 2：与友好/同盟文明自主开辟丝绸之路商路
+                long activeRoutes = routes.stream()
+                        .filter(r -> r.active && r.ownerCivId == civ.getId()).count();
+                if (activeRoutes < 2) {
+                    Civilization bestPartner = null;
+                    int bestScore = Integer.MIN_VALUE;
+                    for (Civilization other : alive) {
+                        if (other.getId() == civ.getId() || other.getTerritory().isEmpty()) continue;
+                        int rel = civ.relationTo(other.getId());
+                        boolean allied = civ.isAlliedWith(other.getId());
+                        if (!allied && rel < 15) continue;
+                        int score = rel + (allied ? 40 : 0)
+                                + (Civilization.PERSONALITY_MERCHANT.equals(other.getPersonality())
+                                || Civilization.PERSONALITY_PACIFIST.equals(other.getPersonality()) ? 25 : 0);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestPartner = other;
+                        }
+                    }
+                    if (bestPartner != null) {
+                        Region from = pickResourceRegion(civ.getTerritory());
+                        Region to = pickResourceRegion(bestPartner.getTerritory());
+                        if (from != null && to != null && from.getId() != to.getId()) {
+                            int toId = to.getId();
+                            boolean dup = routes.stream().anyMatch(
+                                    r -> r.active && r.ownerCivId == civ.getId() && r.toRegionId == toId);
+                            if (!dup) {
+                                String res = to.getStrategicResource() != null ? to.getStrategicResource()
+                                        : (from.getStrategicResource() != null ? from.getStrategicResource() : "丝绸与粮秣");
+                                int val = 3 + (from.getStrategicResource() != null ? 3 : 0)
+                                        + (to.getStrategicResource() != null ? 3 : 0)
+                                        + 2
+                                        + ((bridgedRegions.contains(from.getId()) || bridgedRegions.contains(toId)) ? 2 : 0);
+                                RouteState rs = new RouteState("TR-" + UUID.randomUUID().toString().substring(0, 6),
+                                        civ.getId(), from.getId(), toId, bestPartner.getId(), res, val);
+                                routes.add(rs);
+                                emitEvent(year, EventType.AI_EVENT, 52,
+                                        civ.getName() + " 开辟跨国商路：" + from.getName() + " → " + to.getName()
+                                                + "（" + res + "，年价值 " + val + "）", from.getId());
+                                actionsTaken++;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // 优先级 3：好战/扩张性格或周期性对敌对邻国发起多回合围城战役
+                boolean hasActiveCampaign = campaigns.stream()
+                        .anyMatch(c -> "ACTIVE".equals(c.status) && c.attackerCivId == civ.getId());
+                if (!hasActiveCampaign && civ.getPoints(Civilization.POINT_MILITARY) >= 15) {
+                    boolean aggressive = Civilization.PERSONALITY_WARMONGER.equals(civ.getPersonality())
+                            || Civilization.PERSONALITY_EXPANSIONIST.equals(civ.getPersonality())
+                            || (year % 12 == 0);
+                    if (aggressive) {
+                        Region fromFound = null;
+                        Region targetFound = null;
+                        Civilization defFound = null;
+                        for (int rid : civ.getTerritory()) {
+                            Region from = world.getRegionMap().get(rid);
+                            if (from == null) continue;
+                            for (int nid : from.getNeighbors()) {
+                                Region nbr = world.getRegionMap().get(nid);
+                                if (nbr == null || nbr.getOwnerCivId() <= 0 || nbr.getOwnerCivId() == civ.getId()) {
+                                    continue;
+                                }
+                                long defId = nbr.getOwnerCivId();
+                                if (civ.isAlliedWith(defId) || civ.relationTo(defId) > -35) continue;
+                                Civilization def = world.findCivilization(defId);
+                                if (def == null || def.getPopulation() <= 0) continue;
+                                fromFound = from;
+                                targetFound = nbr;
+                                defFound = def;
+                                break;
+                            }
+                            if (targetFound != null) break;
+                        }
+                        if (targetFound != null) {
+                            civ.addPoints(Civilization.POINT_MILITARY, -10);
+                            civ.adjustRelation(defFound.getId(), -10);
+                            defFound.adjustRelation(civ.getId(), -10);
+                            if (engine != null) engine.noteWar(civ, defFound);
+                            CampaignState cs = new CampaignState("CMP-" + UUID.randomUUID().toString().substring(0, 6),
+                                    civ.getId(), defFound.getId(), fromFound.getId(), targetFound.getId(), year);
+                            campaigns.add(cs);
+                            emitEvent(year, EventType.WAR, 68,
+                                    civ.getName() + " 自「" + fromFound.getName() + "」向「" + targetFound.getName() + "」发起围城战役！",
+                                    targetFound.getId());
+                            actionsTaken++;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    private Region pickResourceRegion(List<Integer> territory) {
+        Region fallback = null;
+        for (int rid : territory) {
+            Region r = world.getRegionMap().get(rid);
+            if (r == null) continue;
+            if (fallback == null) fallback = r;
+            if (r.getStrategicResource() != null) return r;
+        }
+        return fallback;
     }
 
     private void emitEvent(int year, EventType type, int rarity, String message, Integer regionId) {
