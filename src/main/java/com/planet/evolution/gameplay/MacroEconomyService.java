@@ -283,6 +283,19 @@ public class MacroEconomyService implements GameplayTickHook {
         });
     }
 
+    public double getTreasury(long civId) {
+        return stateLock.withReadLock(() -> statesByCiv.getOrDefault(civId, new CivMacroState()).treasury);
+    }
+
+    public boolean adjustTreasury(long civId, double delta) {
+        return stateLock.withWriteLock(() -> {
+            CivMacroState ms = statesByCiv.computeIfAbsent(civId, k -> new CivMacroState());
+            if (delta < 0 && ms.treasury < -delta) return false;
+            ms.treasury = round2(clamp(ms.treasury + delta, 0.0, 999999.0));
+            return true;
+        });
+    }
+
     public ActionResult setInterestRate(String sessionId, double rawRate) {
         return stateLock.withWriteLock(() -> {
             long pid = resolvePlayerCivId(sessionId);

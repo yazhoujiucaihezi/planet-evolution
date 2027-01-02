@@ -3764,6 +3764,18 @@ function initMapEvents() {
   $('macroLoanBtn')?.addEventListener('click', () => runMacroAction('/api/macro/loan', { sessionId: sessionId || '', targetCivId: Number($('macroLoanTarget')?.value || 0), principal: Number($('macroLoanAmount')?.value || 80) }));
   $('macroGoalAddBtn')?.addEventListener('click', () => runMacroAction('/api/macro/goal', { sessionId: sessionId || '', title: $('macroGoalTitle')?.value?.trim() || '', metric: $('macroGoalMetric')?.value || 'TERRITORY', targetValue: Number($('macroGoalTarget')?.value || 5) }));
 
+  // Wave 4：大宗商品市场与自由条约起草室绑定
+  $('marketEmbargoBtn')?.addEventListener('click', () => runMarketAction('/api/market/embargo', {
+    sessionId: sessionId || '',
+    targetCivId: Number($('marketEmbargoTarget')?.value || 0),
+    commodity: $('marketEmbargoComm')?.value || 'ENERGY',
+  }, true));
+  $('treatyTarget')?.addEventListener('change', () => { syncTreatyRegions(); evaluateTreatyDraft(); });
+  ['treatyOfferGold', 'treatyOfferFood', 'treatyOfferProd', 'treatyOfferTech', 'treatyDemandGold', 'treatyDemandRegion', 'treatyNonAgg', 'treatyDefPact']
+    .forEach((id) => $(id)?.addEventListener('change', evaluateTreatyDraft));
+  $('treatyEvalBtn')?.addEventListener('click', evaluateTreatyDraft);
+  $('treatySignBtn')?.addEventListener('click', signTreatyDraft);
+
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
   $('refreshLedgerBtn')?.addEventListener('click', () => {
@@ -5550,10 +5562,11 @@ function showNoCivNotice(aliveCivCount) {
 let _govState = null;
 let _blocState = null;
 let _macroState = null;
+let _marketState = null;
 let _govTab = 'policies';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro'].includes(tab) ? tab : 'policies';
+  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market'].includes(tab) ? tab : 'policies';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
@@ -5565,6 +5578,7 @@ function switchGovTab(tab) {
     bloc: $('govPaneBloc'),
     sandbox: $('govPaneSandbox'),
     macro: $('govPaneMacro'),
+    market: $('govPaneMarket'),
   };
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
@@ -5573,6 +5587,8 @@ function switchGovTab(tab) {
     loadBlocIntelState();
   } else if (_govTab === 'macro') {
     loadMacroState();
+  } else if (_govTab === 'market') {
+    loadMarketState();
   }
 }
 
@@ -5582,7 +5598,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState()]);
+  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState()]);
 }
 
 function closeGovernanceModal() {
@@ -6456,6 +6472,161 @@ function renderMacroPane() {
       card.innerHTML = `<b>${m.unlocked ? '🏆 ' : '🔒 '}${escapeHtml(m.title)}</b><div>${escapeHtml(m.condition)}</div><div style="opacity:0.78;margin-top:2px;">奖：${escapeHtml(m.reward)}</div>`;
       mGrid.appendChild(card);
     }
+  }
+}
+
+async function loadMarketState() {
+  try {
+    const data = await api(withSession('/api/market'), { cache: 'no-store' });
+    _marketState = data;
+    renderMarketPane();
+  } catch (err) {
+    showError('读取大宗商品市场失败：' + err.message);
+  }
+}
+
+async function runMarketAction(url, body, isWar = false) {
+  try {
+    const res = await post(url, body);
+    if (res && res.ok) {
+      if (isWar) SoundFX.war(); else SoundFX.expand();
+      showNotice(res.message || '交易已完成', 3800);
+      if (res.state) { _marketState = res.state; renderMarketPane(); }
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('市场操作失败：' + err.message);
+  }
+}
+
+function renderMarketPane() {
+  const st = _marketState;
+  if (!st || !st.ok) return;
+  if ($('marketTreasuryVal')) $('marketTreasuryVal').textContent = Math.round(st.treasury || 0);
+
+  const grid = $('marketCommoditiesGrid');
+  if (grid) {
+    grid.textContent = '';
+    for (const c of st.commodities || []) {
+      const pct = Number(c.changePct || 0);
+      const cls = pct > 0 ? 'market-price-up' : (pct < 0 ? 'market-price-down' : '');
+      const card = document.createElement('div');
+      card.className = 'market-card';
+      card.innerHTML =
+        `<div class="market-card-head"><span>${escapeHtml(c.label)}</span><span class="${cls}">${Number(c.price).toFixed(1)} (${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%)</span></div>` +
+        `<div>库存 <b>${c.playerStock}</b> · 年产 ${c.playerOutput}/${c.globalOutput}${c.cartelActive ? ` · <span class="vassal-badge">限产${c.cartelYearsLeft}y</span>` : ''}</div>` +
+        `<div style="opacity:0.75;font-size:10.5px;">${escapeHtml(c.consumeHint)}</div>`;
+      const ops = document.createElement('div');
+      ops.className = 'market-ops';
+      const mkBtn = (txt, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = txt;
+        b.addEventListener('click', fn);
+        ops.appendChild(b);
+      };
+      mkBtn('买入 1', () => runMarketAction('/api/market/trade', { sessionId: sessionId || '', commodity: c.id, side: 'BUY', quantity: 1 }));
+      mkBtn('卖出 1', () => runMarketAction('/api/market/trade', { sessionId: sessionId || '', commodity: c.id, side: 'SELL', quantity: 1 }));
+      mkBtn('转化国力', () => runMarketAction('/api/market/consume', { sessionId: sessionId || '', commodity: c.id, units: 1 }));
+      mkBtn('限产拉价', () => runMarketAction('/api/market/cartel', { sessionId: sessionId || '', commodity: c.id }, true));
+      card.appendChild(ops);
+      grid.appendChild(card);
+    }
+  }
+
+  const others = Array.isArray(st.otherCivs) ? st.otherCivs : [];
+  ['marketEmbargoTarget', 'treatyTarget'].forEach((id) => {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    for (const c of others) {
+      const op = document.createElement('option');
+      op.value = String(c.civId);
+      op.textContent = `${c.name}（关系${c.relation >= 0 ? '+' : ''}${c.relation} · ${c.personality}）`;
+      sel.appendChild(op);
+    }
+    if (prev && others.some((c) => String(c.civId) === prev)) sel.value = prev;
+  });
+  const eList = $('marketEmbargoesList');
+  if (eList) {
+    const ems = Array.isArray(st.embargoes) ? st.embargoes : [];
+    eList.textContent = ems.length === 0 ? '当前暂无生效的资源禁运。'
+      : '生效禁运：' + ems.map((e) => `${e.issuerName}↛${e.targetName}(${e.commodityLabel},剩${e.yearsLeft}y)`).join(' | ');
+  }
+  syncTreatyRegions();
+}
+
+function syncTreatyRegions() {
+  const sel = $('treatyDemandRegion');
+  if (!sel || !_marketState) return;
+  const tid = Number($('treatyTarget')?.value || 0);
+  const target = (_marketState.otherCivs || []).find((c) => Number(c.civId) === tid);
+  const prev = sel.value;
+  sel.textContent = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '（不索要领土）';
+  sel.appendChild(none);
+  for (const r of (target && target.cededableRegions) || []) {
+    const op = document.createElement('option');
+    op.value = String(r.id);
+    op.textContent = `${r.name} (防+${r.defenseBonus}%)`;
+    sel.appendChild(op);
+  }
+  if (prev) sel.value = prev;
+}
+
+function currentTreatyDraft() {
+  const rid = $('treatyDemandRegion')?.value || '';
+  return {
+    sessionId: sessionId || '',
+    targetCivId: Number($('treatyTarget')?.value || 0),
+    offerGold: Number($('treatyOfferGold')?.value || 0),
+    offerFood: Number($('treatyOfferFood')?.value || 0),
+    offerProd: Number($('treatyOfferProd')?.value || 0),
+    offerTechShare: Boolean($('treatyOfferTech')?.checked),
+    demandGold: Number($('treatyDemandGold')?.value || 0),
+    demandRegionId: rid ? Number(rid) : null,
+    includeNonAggression: Boolean($('treatyNonAgg')?.checked),
+    includeDefensePact: Boolean($('treatyDefPact')?.checked),
+  };
+}
+
+async function evaluateTreatyDraft() {
+  const banner = $('treatyEvalBanner');
+  if (!banner) return;
+  const draft = currentTreatyDraft();
+  if (!draft.targetCivId) { banner.className = 'treaty-eval-banner'; banner.textContent = '暂无可缔约的存活他国。'; return; }
+  try {
+    const ev = await post('/api/market/treaty/evaluate', draft);
+    banner.className = 'treaty-eval-banner ' + (ev && ev.acceptable ? 'ok' : 'no');
+    const detail = ev && Array.isArray(ev.breakdown) && ev.breakdown.length > 0 ? ' ｜ ' + ev.breakdown.join(' · ') : '';
+    banner.textContent = (ev && ev.verdict ? ev.verdict : '无法评估') + detail;
+  } catch (err) {
+    banner.textContent = '评估失败：' + err.message;
+  }
+}
+
+async function signTreatyDraft() {
+  const draft = currentTreatyDraft();
+  if (!draft.targetCivId) { showError('请先选择缔约对象'); return; }
+  try {
+    const res = await post('/api/market/treaty/sign', draft);
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '条约签署成功！', 4800);
+      if (res.state) { _marketState = res.state; renderMarketPane(); }
+      await refresh();
+      evaluateTreatyDraft();
+    } else {
+      showError((res && res.message) || '条约被拒签');
+      evaluateTreatyDraft();
+    }
+  } catch (err) {
+    showError('签约失败：' + err.message);
   }
 }
 

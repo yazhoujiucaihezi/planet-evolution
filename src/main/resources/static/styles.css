@@ -3052,3 +3052,77 @@ body.gfx-smooth .miracle-core-anim {
   background: linear-gradient(180deg, rgba(64, 52, 24, 0.85), rgba(16, 28, 44, 0.92));
 }
 .milestone-card b { display: block; color: #f6d586; margin-bottom: 2px; }
+
+/* ==================== Wave 4：大宗商品交易所 & 自由双边条约 ==================== */
+.market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.market-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 92, 0.34);
+  background: rgba(11, 24, 38, 0.88);
+  font-size: 11.5px;
+}
+.market-card-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  color: #f6d586;
+}
+.market-price-up { color: #ff8e8e; }
+.market-price-down { color: #7ef0a6; }
+.market-ops {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.market-ops button {
+  padding: 4px 5px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.treaty-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 92, 0.38);
+  background: rgba(11, 24, 40, 0.86);
+}
+.treaty-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+.treaty-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.treaty-col h4 { margin: 0 0 2px; color: #f6d586; font-size: 12.5px; }
+.treaty-col label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.treaty-col input[type="number"], .treaty-col select {
+  width: 120px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(145, 180, 214, 0.35);
+  background: rgba(8, 18, 30, 0.94);
+  color: #eef4fa;
+}
+.treaty-eval-banner {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: rgba(24, 38, 56, 0.85);
+  border: 1px solid rgba(145, 180, 214, 0.3);
+}
+.treaty-eval-banner.ok { border-color: #6bd68d; color: #b7f6c9; }
+.treaty-eval-banner.no { border-color: #e27474; color: #ffc8c8; }

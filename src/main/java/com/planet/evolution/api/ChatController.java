@@ -30,7 +30,9 @@ import com.planet.evolution.gameplay.CourtHeroService;
 import com.planet.evolution.gameplay.CreationForgeService;
 import com.planet.evolution.gameplay.DiplomacyEvaluator;
 import com.planet.evolution.gameplay.DiplomacyIntrigueService;
+import com.planet.evolution.gameplay.GlobalMarketService;
 import com.planet.evolution.gameplay.GovernanceService;
+import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.mapper.impl.WorldMapperImpl;
@@ -77,6 +79,11 @@ public class ChatController {
     private static final Pattern JOINT_EXERCISE_PATTERN = Pattern.compile("^(?:举行|开展|发起)?联合军演$");
     private static final Pattern COVERT_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:对|向)([^\\s，,。！!]{1,16}?)(窃取科技|策动内乱|颜色革命|网络破坏|瘫痪设施).*$");
+    private static final Pattern RATE_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:央行)?(?:加息|降息|调息)(?:至|到)?\\s*(\\d{1,2}(?:\\.\\d)?)%?$");
+    private static final Pattern QE_FAST_PATH_PATTERN = Pattern.compile("^(?:启动|开启)?(?:量化宽松|印钞|QE)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern COMMODITY_TRADE_PATTERN = Pattern.compile(
+            "^(买入|卖出|抛售)(\\d{1,2})?(?:单位|份)?(石油|能源|金属|钢铁|粮食|铀|核燃料|芯片)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -139,6 +146,8 @@ public class ChatController {
     @Autowired(required = false) private CourtHeroService courtHeroService;
     @Autowired(required = false) private GovernanceService governanceService;
     @Autowired(required = false) private BlocAndIntelService blocAndIntelService;
+    @Autowired(required = false) private MacroEconomyService macroEconomyService;
+    @Autowired(required = false) private GlobalMarketService globalMarketService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -151,6 +160,8 @@ public class ChatController {
     public void setCourtHeroService(CourtHeroService h) { this.courtHeroService = h; }
     public void setGovernanceService(GovernanceService g) { this.governanceService = g; }
     public void setBlocAndIntelService(BlocAndIntelService b) { this.blocAndIntelService = b; }
+    public void setMacroEconomyService(MacroEconomyService m) { this.macroEconomyService = m; }
+    public void setGlobalMarketService(GlobalMarketService g) { this.globalMarketService = g; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -358,6 +369,35 @@ public class ChatController {
                     var cr = blocAndIntelService.covertOp(sessionId, opType, targetId);
                     return new CommandResult(cr.ok() ? cr.message() : null, cr.ok() ? null : cr.message());
                 }
+            }
+        }
+        if (macroEconomyService != null) {
+            Matcher rateM = RATE_FAST_PATH_PATTERN.matcher(compact);
+            if (rateM.matches()) {
+                double rate = Double.parseDouble(rateM.group(1));
+                var r = macroEconomyService.setInterestRate(sessionId, rate);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            if (QE_FAST_PATH_PATTERN.matcher(compact).matches()) {
+                var r = macroEconomyService.setMonetaryPolicy(sessionId, MacroEconomyService.POLICY_QE);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+        }
+        if (globalMarketService != null) {
+            Matcher tm = COMMODITY_TRADE_PATTERN.matcher(compact);
+            if (tm.matches()) {
+                String side = "买入".equals(tm.group(1)) ? "BUY" : "SELL";
+                int qty = tm.group(2) == null ? 1 : Integer.parseInt(tm.group(2));
+                String raw = tm.group(3);
+                String comm = switch (raw) {
+                    case "石油", "能源" -> GlobalMarketService.COMM_ENERGY;
+                    case "金属", "钢铁" -> GlobalMarketService.COMM_METALS;
+                    case "粮食" -> GlobalMarketService.COMM_GRAIN;
+                    case "铀", "核燃料" -> GlobalMarketService.COMM_URANIUM;
+                    default -> GlobalMarketService.COMM_CHIPS;
+                };
+                var r = globalMarketService.tradeCommodity(sessionId, comm, side, qty);
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
             }
         }
         Matcher dm = DIPLOMACY_FAST_PATH_PATTERN.matcher(compact);
