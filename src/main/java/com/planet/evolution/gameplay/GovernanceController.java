@@ -26,6 +26,9 @@ public class GovernanceController {
     public record RenameReq(String sessionId, String name, String motto) {}
     public record CedeReq(String sessionId, long targetCivId) {}
     public record ForeignOpReq(String sessionId, String opType, long targetCivId, Long secondCivId) {}
+    public record ReleaseVassalReq(String sessionId, String name) {}
+    public record UltimatumReq(String sessionId, long targetCivId, String demandType, Integer regionId) {}
+    public record EmergencyReq(String sessionId, String action) {}
 
     @GetMapping
     public GovernanceService.GovernanceState getState(@RequestParam(required = false) String sessionId) {
@@ -97,5 +100,42 @@ public class GovernanceController {
     public GovernanceService.ActionResult foreignOp(@RequestBody(required = false) ForeignOpReq req) {
         if (req == null) return new GovernanceService.ActionResult(false, "请求体不能为空", null);
         return governanceService.foreignOp(req.sessionId(), req.opType(), req.targetCivId(), req.secondCivId());
+    }
+
+    @PostMapping("/region/{id}/release-vassal")
+    public GovernanceService.ActionResult releaseVassal(@PathVariable int id,
+            @RequestBody(required = false) ReleaseVassalReq req) {
+        String sid = req == null ? null : req.sessionId();
+        String name = req == null ? null : req.name();
+        return governanceService.releaseVassal(sid, id, name);
+    }
+
+    @PostMapping("/vassal/{id}/annex")
+    public GovernanceService.ActionResult annexVassal(@PathVariable long id,
+            @RequestParam(required = false) String sessionId) {
+        return governanceService.annexVassal(sessionId, id);
+    }
+
+    @PostMapping("/vassal/{id}/liberate")
+    public GovernanceService.ActionResult liberateVassal(@PathVariable long id,
+            @RequestParam(required = false) String sessionId) {
+        return governanceService.liberateVassal(sessionId, id);
+    }
+
+    @PostMapping("/independence")
+    public GovernanceService.ActionResult declareIndependence(@RequestParam(required = false) String sessionId) {
+        return governanceService.declareIndependence(sessionId);
+    }
+
+    @PostMapping("/ultimatum")
+    public GovernanceService.UltimatumResult issueUltimatum(@RequestBody(required = false) UltimatumReq req) {
+        if (req == null) return new GovernanceService.UltimatumResult(false, false, false, "请求体不能为空", null);
+        return governanceService.issueUltimatum(req.sessionId(), req.targetCivId(), req.demandType(), req.regionId());
+    }
+
+    @PostMapping("/emergency")
+    public GovernanceService.ActionResult emergencyAction(@RequestBody(required = false) EmergencyReq req) {
+        if (req == null) return new GovernanceService.ActionResult(false, "请求体不能为空", null);
+        return governanceService.emergencyAction(req.sessionId(), req.action());
     }
 }

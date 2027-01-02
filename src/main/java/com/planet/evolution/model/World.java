@@ -39,6 +39,19 @@ public class World {
         return civ;
     }
 
+    /** 在指定区域创建一个新文明（用于分封附庸、边疆自治独立或自定义建国）。 */
+    public Civilization spawnCivilizationAtRegion(String name, long initialPopulation, int regionId) {
+        Civilization civ = new Civilization(nextCivilizationId++, name, year, Math.max(100L, initialPopulation));
+        civilizations.add(civ);
+        Region region = regionMap.get(regionId);
+        if (region != null) {
+            region.setOwnerCivId((int) civ.getId());
+            civ.addRegion(region.getId());
+            exploreAround(civ);
+        }
+        return civ;
+    }
+
     public RegionMap getRegionMap() { return regionMap; }
     public void tick() { year++; }
     public int getYear() { return year; }

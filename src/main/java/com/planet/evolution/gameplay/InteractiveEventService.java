@@ -39,6 +39,7 @@ public class InteractiveEventService implements GameplayTickHook {
     private final WorldStateLock stateLock;
     private final PlayerService playerService;
     @Autowired(required = false) private WorldBroadcaster broadcaster;
+    private volatile java.util.function.BiConsumer<Long, Integer> autonomyCallback;
 
     private InteractiveEvent pendingEvent;
     private int nextTriggerYear = 18;
@@ -83,7 +84,25 @@ public class InteractiveEventService implements GameplayTickHook {
                     List.of(
                             new ChoiceOption("expo", "万国博览", "扬名天下促交流", "文化 +40 · 国际信誉 +8 · 科学点 +14"),
                             new ChoiceOption("frontier", "开疆筹资", "积蓄粮产备拓荒", "工业点 +16 · 农业点 +16"),
-                            new ChoiceOption("codex", "编修典籍", "总结前贤启后世", "科技 +40 · 威望 +20")))
+                            new ChoiceOption("codex", "编修典籍", "总结前贤启后世", "科技 +40 · 威望 +20"))),
+            new Template("DOMESTIC_SEPARATISM", "边疆分离公投危机",
+                    "高企的民怨令边疆行省掀起自治与独立公投浪潮，地方议会要求中央立刻回应。",
+                    List.of(
+                            new ChoiceOption("suppress", "武力铁腕镇压", "强行取缔分离议会", "军事点 +10 · 民怨 +8 · 国际信誉 -10 · 威望 +8"),
+                            new ChoiceOption("autonomy", "分封自治附庸", "和平改制为宗主附庸国", "边疆转为附庸国 · 民怨 -26 · 民生 +10 · 信誉 +8"),
+                            new ChoiceOption("buyoff", "财政让利安抚", "减税拨款收买地方", "工业点 -15 · 农业点 -12 · 民怨 -20 · 文化 +15"))),
+            new Template("DOMESTIC_COUP", "总参将领干政危机",
+                    "军方高层对朝廷政策极为不满，数名实权将领在都城外集结兵力施压。",
+                    List.of(
+                            new ChoiceOption("purge", "雷霆清洗军头", "重申文官统军底线", "军事点 -15 · 民怨 +10 · 国际信誉 +6 · 威望 +10"),
+                            new ChoiceOption("budget", "扩增军费妥协", "大幅让利换取军方效忠", "军事点 +22 · 农业点 -14 · 民怨 +6 · 军力 +8"),
+                            new ChoiceOption("reform", "军政分权改革", "借危机推进现代国防改制", "文化点 -10 · 科技 +20 · 民怨 -8 · 军力 +4"))),
+            new Template("DOMESTIC_STRIKE", "全国总罢工与金融挤兑",
+                    "底层民众与商界同时陷入恐慌，工厂停摆、钱庄挤兑，全国经济濒临停滞。",
+                    List.of(
+                            new ChoiceOption("bailout", "央行注资纾困", "牺牲国库存量稳住金融", "工业点 -16 · 民怨 -18 · 民生 +10"),
+                            new ChoiceOption("deregulate", "减税松绑谈判", "向商会与工会让利复工", "农业点 -10 · 工业点 +14 · 民怨 -10 · 威望 -5"),
+                            new ChoiceOption("crackdown", "强令戒严复工", "军警接管要害工厂", "工业点 +18 · 民怨 +14 · 国际信誉 -8")))
     );
 
     private static final List<Template> TEMPLATES = List.of(
@@ -172,6 +191,10 @@ public class InteractiveEventService implements GameplayTickHook {
 
     public void setBroadcaster(WorldBroadcaster broadcaster) {
         this.broadcaster = broadcaster;
+    }
+
+    public void setAutonomyCallback(java.util.function.BiConsumer<Long, Integer> cb) {
+        this.autonomyCallback = cb;
     }
 
     @Override
@@ -358,6 +381,23 @@ public class InteractiveEventService implements GameplayTickHook {
             case "GOLDEN_OPPORTUNITY:expo" -> { p.addCulture(40); p.adjustCredibility(8); addPt(p, Civilization.POINT_SCIENCE, 14); }
             case "GOLDEN_OPPORTUNITY:frontier" -> { addPt(p, Civilization.POINT_PRODUCTION, 16); addPt(p, Civilization.POINT_FOOD, 16); }
             case "GOLDEN_OPPORTUNITY:codex" -> { p.gainTech(40); p.addPrestige(20); }
+            case "DOMESTIC_SEPARATISM:suppress" -> { addPt(p, Civilization.POINT_MILITARY, 10); p.addUnrest(8); p.adjustCredibility(-10); p.addPrestige(8); }
+            case "DOMESTIC_SEPARATISM:autonomy" -> {
+                p.addUnrest(-26);
+                p.setWelfare(p.getWelfare() + 10);
+                p.adjustCredibility(8);
+                if (p.getTerritory().size() >= 2 && autonomyCallback != null) {
+                    int rid = p.getTerritory().get(p.getTerritory().size() - 1);
+                    autonomyCallback.accept(p.getId(), rid);
+                }
+            }
+            case "DOMESTIC_SEPARATISM:buyoff" -> { addPt(p, Civilization.POINT_PRODUCTION, -15); addPt(p, Civilization.POINT_FOOD, -12); p.addUnrest(-20); p.addCulture(15); }
+            case "DOMESTIC_COUP:purge" -> { addPt(p, Civilization.POINT_MILITARY, -15); p.addUnrest(10); p.adjustCredibility(6); p.addPrestige(10); }
+            case "DOMESTIC_COUP:budget" -> { addPt(p, Civilization.POINT_MILITARY, 22); addPt(p, Civilization.POINT_FOOD, -14); p.addUnrest(6); p.setMilitary(p.getMilitary() + 8); }
+            case "DOMESTIC_COUP:reform" -> { addPt(p, Civilization.POINT_CULTURE, -10); p.gainTech(20); p.addUnrest(-8); p.setMilitary(p.getMilitary() + 4); }
+            case "DOMESTIC_STRIKE:bailout" -> { addPt(p, Civilization.POINT_PRODUCTION, -16); p.addUnrest(-18); p.setWelfare(p.getWelfare() + 10); }
+            case "DOMESTIC_STRIKE:deregulate" -> { addPt(p, Civilization.POINT_FOOD, -10); addPt(p, Civilization.POINT_PRODUCTION, 14); p.addUnrest(-10); p.addPrestige(-5); }
+            case "DOMESTIC_STRIKE:crackdown" -> { addPt(p, Civilization.POINT_PRODUCTION, 18); p.addUnrest(14); p.adjustCredibility(-8); }
             default -> p.addPrestige(5);
         }
     }

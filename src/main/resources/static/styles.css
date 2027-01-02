@@ -2622,3 +2622,247 @@ body.gfx-smooth .miracle-core-anim {
   .turn-wheel-cluster { bottom: 108px; transform: scale(0.84); transform-origin: right bottom; }
   .events-panel-float { left: 12px; right: 12px; bottom: 104px; }
 }
+
+/* ==================== 真国霸权：紧急红钮 / 附庸体系 / 自定义建国 / 战略地图图标 ==================== */
+.gov-emergency-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+.gov-emergency-btn {
+  flex: 1 1 180px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(224, 96, 96, 0.55);
+  background: linear-gradient(180deg, rgba(112, 32, 32, 0.85), rgba(62, 18, 22, 0.92));
+  color: #ffd7d7;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.gov-emergency-btn:hover {
+  border-color: #ff8e8e;
+  transform: translateY(-1px);
+}
+.gov-emergency-btn.active {
+  border-color: #f6c95f;
+  background: linear-gradient(180deg, rgba(168, 42, 42, 0.95), rgba(96, 22, 24, 0.96));
+  color: #fff2cc;
+  box-shadow: 0 0 10px rgba(246, 178, 72, 0.35);
+}
+.gov-emergency-btn:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+.gov-vassal-section {
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gov-vassal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(229, 198, 120, 0.5);
+  background: rgba(38, 28, 14, 0.72);
+  font-size: 12.5px;
+  color: #f6e7be;
+}
+.gov-vassal-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+}
+.gov-vassal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 92, 0.38);
+  background: rgba(12, 26, 42, 0.8);
+  font-size: 12px;
+}
+.gov-vassal-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #f6d586;
+  font-weight: 700;
+}
+.gov-vassal-card-ops {
+  display: flex;
+  gap: 6px;
+}
+.gov-vassal-card-ops button {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.vassal-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: rgba(212, 175, 92, 0.22);
+  border: 1px solid rgba(212, 175, 92, 0.55);
+  color: #f6d586;
+}
+
+.custom-start-dialog {
+  width: min(760px, calc(100vw - 28px));
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+}
+.custom-start-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(212, 175, 92, 0.28);
+}
+.custom-start-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+.custom-start-row > .gov-id-field {
+  flex: 1 1 200px;
+}
+.custom-name-wrap {
+  display: flex;
+  gap: 6px;
+}
+.custom-name-wrap input {
+  flex: 1;
+}
+.custom-name-wrap button {
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(212, 175, 92, 0.45);
+  background: rgba(20, 42, 66, 0.9);
+  color: #f6d586;
+  cursor: pointer;
+}
+.custom-section-label {
+  font-size: 12px;
+  color: #e5c678;
+  font-weight: 700;
+}
+.archetype-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+}
+.archetype-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(145, 175, 205, 0.28);
+  background: rgba(11, 24, 38, 0.85);
+  color: #d6e4f2;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.archetype-card b { font-size: 12.5px; color: #f4dfab; }
+.archetype-card span { font-size: 11px; opacity: 0.82; }
+.archetype-card.active {
+  border-color: #f0c869;
+  background: linear-gradient(180deg, rgba(66, 52, 24, 0.9), rgba(26, 36, 52, 0.95));
+  box-shadow: 0 0 0 1px rgba(240, 200, 105, 0.35);
+}
+.custom-civ-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.custom-civ-row input[type="range"] { flex: 1; }
+.custom-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.custom-start-sliders select {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(212, 175, 92, 0.4);
+  background: rgba(10, 21, 34, 0.94);
+  color: #eef4fa;
+}
+.custom-start-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+#eraPickerList button.active {
+  border-color: #f0c869;
+  background: linear-gradient(180deg, rgba(168, 126, 48, 0.9), rgba(92, 66, 22, 0.92));
+  color: #fff6d9;
+}
+
+.strategic-vassal-link {
+  stroke: #f0c869;
+  stroke-width: 1.15;
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.76;
+  fill: none;
+}
+.strategic-cap-star {
+  font-size: 10px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: #07111e;
+  stroke-width: 2.2px;
+}
+.strategic-fort-badge-bg {
+  fill: rgba(18, 42, 68, 0.92);
+  stroke: #7ec8ff;
+  stroke-width: 0.7;
+}
+.strategic-fort-badge-txt {
+  fill: #d8f0ff;
+  font-size: 5.5px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+.strategic-infra-dot {
+  fill: #f5cd6a;
+  stroke: #1b2a3d;
+  stroke-width: 0.45;
+}
+
+.qa-ultimatum {
+  border-color: rgba(245, 166, 68, 0.75) !important;
+  color: #ffe0a8 !important;
+}
+.qa-vassal {
+  border-color: rgba(235, 196, 102, 0.72) !important;
+  color: #f7df99 !important;
+}
+.ledger-ops .btn-tag-switch {
+  border-color: rgba(232, 186, 86, 0.65);
+  color: #f7d98c;
+}

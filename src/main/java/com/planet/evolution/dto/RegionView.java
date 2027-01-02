@@ -30,7 +30,23 @@ public record RegionView(
         double localTemp,
         int rainfall,
         double climateFoodMult,
-        double climateAttrition) {
+        double climateAttrition,
+        int fortBonus,
+        int infraLevel,
+        boolean isCapital,
+        long suzerainCivId) {
+
+    /** 向后兼容旧 23 参构造器。 */
+    public RegionView(int id, String name, int ownerCivId, String ownerCivName, boolean explored,
+            String terrain, String terrainLabel, int foodYield, int productionYield, int scienceYield,
+            int defenseBonus, double moveCost, double habitability, int elevation, int fertility,
+            String strategicResource, List<Integer> neighbors, String climate, String climateLabel,
+            double localTemp, int rainfall, double climateFoodMult, double climateAttrition) {
+        this(id, name, ownerCivId, ownerCivName, explored, terrain, terrainLabel, foodYield,
+                productionYield, scienceYield, defenseBonus, moveCost, habitability, elevation,
+                fertility, strategicResource, neighbors, climate, climateLabel, localTemp, rainfall,
+                climateFoodMult, climateAttrition, 0, 0, false, 0L);
+    }
 
     /** 向后兼容旧 17 参构造器。 */
     public RegionView(int id, String name, int ownerCivId, String ownerCivName, boolean explored,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -127,6 +127,7 @@
     <g id="mapTintLayer" pointer-events="none"></g>
     <g id="mapBorderLayer" pointer-events="none"></g>
     <g id="mapSelectionLayer" pointer-events="none"></g>
+    <g id="mapStrategicLayer" pointer-events="none"></g>
     <g id="yieldOverlayLayer" pointer-events="none"></g>
     <g id="civLabelLayer" pointer-events="none"></g>
     <g id="tradeRouteLayer" pointer-events="none"></g>
@@ -709,15 +710,59 @@
     </div>
   </div>
 
-  <!-- 开局选时代 -->
+  <!-- 自定义建国 & 开局工坊 -->
   <div id="eraPicker" class="tech-overlay" hidden>
-    <div class="tech-dialog modal-compact">
+    <div class="tech-dialog custom-start-dialog">
       <div class="tech-head">
-        <h2>选择开局时代</h2>
+        <h2>自定义建国 &amp; 开局工坊</h2>
         <button id="closeEraPicker" class="tech-close" type="button">关闭</button>
       </div>
-      <p class="note">选一个时代重开一局（会清空当前世界，无法恢复）。</p>
+      <p class="note">选择开局时代，自由定制你的国号、国训、政体基因与世界格局（会清空当前世界）。</p>
       <div id="eraPickerList" class="era-picker-grid"></div>
+      <div class="custom-start-form">
+        <div class="custom-start-row">
+          <label class="gov-id-field">国号
+            <div class="custom-name-wrap">
+              <input id="customNationName" type="text" maxlength="20" placeholder="例如：大华联邦 / 泰拉共和">
+              <button id="customRandomNameBtn" type="button" title="随机生成国号">🎲</button>
+            </div>
+          </label>
+          <label class="gov-id-field gov-id-motto">国家格言 / 国训
+            <input id="customNationMotto" type="text" maxlength="60" placeholder="例如：海纳百川，强军兴邦">
+          </label>
+        </div>
+        <div class="custom-section-label">政体基因（初始国策与优势倾向）</div>
+        <div id="customArchetypeGrid" class="archetype-grid">
+          <button type="button" class="archetype-card active" data-arch="BALANCED"><b>⚖ 均衡联邦</b><span>稳健起步，百业俱兴</span></button>
+          <button type="button" class="archetype-card" data-arch="INDUSTRY_HEGEMON"><b>⚙ 重工霸权</b><span>重工+保护主义 · 产+20</span></button>
+          <button type="button" class="archetype-card" data-arch="TECH_CITYSTATE"><b>🔬 科研城邦</b><span>科教+言论自由 · 科+22</span></button>
+          <button type="button" class="archetype-card" data-arch="TRADE_FEDERATION"><b>⛵ 商贸同盟</b><span>自贸+轻税 · 文+15 粮+15</span></button>
+          <button type="button" class="archetype-card" data-arch="MILITARY_EMPIRE"><b>⚔ 铁血帝国</b><span>兵役+军工+要塞 · 军+25</span></button>
+          <button type="button" class="archetype-card" data-arch="ECO_UTOPIA"><b>🌿 生态乌托邦</b><span>绿政+福利+轻税 · 粮+18 科+12</span></button>
+        </div>
+        <div class="custom-start-row custom-start-sliders">
+          <label class="gov-id-field">
+            <span>列强数量：<b id="customCivCountVal">时代默认</b></span>
+            <div class="custom-civ-row">
+              <input id="customCivCount" type="range" min="4" max="24" value="10" disabled>
+              <label class="custom-check"><input id="customCivDefault" type="checkbox" checked>默认</label>
+            </div>
+          </label>
+          <label class="gov-id-field">
+            <span>资源模式</span>
+            <select id="customResourceScale">
+              <option value="0.5">硬核写实 (0.5×)</option>
+              <option value="1.0" selected>标准均衡 (1.0×)</option>
+              <option value="2.5">富足沙盒 (2.5×)</option>
+              <option value="5.0">无限自由 (5.0×)</option>
+            </select>
+          </label>
+        </div>
+        <div class="custom-start-actions">
+          <button id="startDefaultEraBtn" type="button">⚡ 直接按该时代默认开局</button>
+          <button id="startCustomGameBtn" class="btn-primary-gold" type="button">以此建国 · 开启新纪元</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1204,7 +1249,7 @@
           <button type="button" class="gov-tab active" data-gov-tab="policies">国策杠杆</button>
           <button type="button" class="gov-tab" data-gov-tab="decrees">自由政令</button>
           <button type="button" class="gov-tab" data-gov-tab="factions">国内民意</button>
-          <button type="button" class="gov-tab" data-gov-tab="foreign">国际暗棋</button>
+          <button type="button" class="gov-tab" data-gov-tab="foreign">强权外交与附庸</button>
         </div>
 
         <!-- 页签 1：国策杠杆 & 国家身份 -->
@@ -1219,6 +1264,7 @@
             <button id="govSaveIdentityBtn" class="btn-primary-gold" type="button">保存身份</button>
           </div>
           <div id="govBonusPreview" class="gov-bonus-preview"></div>
+          <div id="govEmergencyBar" class="gov-emergency-bar"></div>
           <div id="govLeversGrid" class="gov-levers-grid"></div>
         </div>
 
@@ -1251,9 +1297,31 @@
           <div id="govFactionsList" class="gov-factions-list"></div>
         </div>
 
-        <!-- 页签 4：国际主权暗棋 -->
+        <!-- 页签 4：强权外交与附庸体系 -->
         <div id="govPaneForeign" class="gov-pane" hidden>
+          <div id="govVassalSection" class="gov-vassal-section"></div>
           <div class="gov-foreign-grid">
+            <div class="gov-foreign-card" id="govUltimatumCard">
+              <h3>⚡ 最后通牒</h3>
+              <p class="exp-hint">凭国力与信誉威慑强迫他国屈服：割让领土(1.55×)、勒索纳贡(1.25×)或逼迫称臣(1.85×)；遭拒将关系骤降 -45 并引爆战火！</p>
+              <select id="govUltimatumTarget"></select>
+              <select id="govUltimatumType">
+                <option value="DEMAND_REGION">索要边境领土 (需实力比 ≥1.55)</option>
+                <option value="DEMAND_TRIBUTE">勒索战争赔款 (需实力比 ≥1.25)</option>
+                <option value="DEMAND_VASSAL">逼迫称臣附庸 (需实力比 ≥1.85)</option>
+              </select>
+              <button id="govUltimatumBtn" class="btn-war-sm" type="button">发出最后通牒</button>
+            </div>
+            <div class="gov-foreign-card" id="govProxyCard">
+              <h3>📦 代理人军援</h3>
+              <p class="exp-hint">耗费 14 军/产向受益国秘密输血对抗其宿敌：受益方军+18 产+10 并直接推进前线围城进度！</p>
+              <div class="gov-instigate-row">
+                <select id="govProxyBeneficiary" title="受益国"></select>
+                <span>打</span>
+                <select id="govProxyRival" title="宿敌"></select>
+              </div>
+              <button id="govProxyBtn" class="btn-primary-gold" type="button">秘密军援</button>
+            </div>
             <div class="gov-foreign-card">
               <h3>🤝 对外援助</h3>
               <p class="exp-hint">拨付 12 农业/工业点资助他国：双边关系 +18，信誉 +4，威望 +5。</p>
@@ -1344,7 +1412,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=16"></script>
-  <script src="/expansion.js?v=16"></script>
+  <script src="/app.js?v=17"></script>
+  <script src="/expansion.js?v=17"></script>
 </body>
 </html>

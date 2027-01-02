@@ -973,6 +973,64 @@ public class TradeGeoWarService implements GameplayTickHook {
         });
     }
 
+    /** 供国家执政台（如最后通牒遭拒）发起系统围城战役，不额外扣除玩家点数。 */
+    public boolean launchSystemCampaign(long attackerCivId, int fromRegionId, int targetRegionId) {
+        return stateLock.withWriteLock(() -> {
+            Civilization att = world.findCivilization(attackerCivId);
+            Region from = world.getRegionMap().get(fromRegionId);
+            Region target = world.getRegionMap().get(targetRegionId);
+            if (att == null || att.getPopulation() <= 0 || from == null || target == null) return false;
+            if (from.getOwnerCivId() != attackerCivId || target.getOwnerCivId() == attackerCivId) return false;
+            if (!from.getNeighbors().contains(targetRegionId)) return false;
+            boolean dup = campaigns.stream().anyMatch(c -> "ACTIVE".equals(c.status)
+                    && c.attackerCivId == attackerCivId && c.targetRegionId == targetRegionId);
+            if (dup) return false;
+            if (target.getOwnerCivId() > 0) {
+                Civilization def = world.findCivilization(target.getOwnerCivId());
+                if (def != null && def.getPopulation() > 0) {
+                    att.breakAlliance(def.getId());
+                    def.breakAlliance(att.getId());
+                    att.adjustRelation(def.getId(), -20);
+                    def.adjustRelation(att.getId(), -20);
+                    if (engine != null) engine.noteWar(att, def);
+                }
+            }
+            CampaignState cs = new CampaignState("CMP-" + UUID.randomUUID().toString().substring(0, 6),
+                    attackerCivId, Math.max(0L, target.getOwnerCivId()), fromRegionId, targetRegionId, world.getYear());
+            campaigns.add(cs);
+            emitEvent(world.getYear(), EventType.WAR, RARITY_WAR,
+                    att.getName() + " 自「" + from.getName() + "」向「" + target.getName() + "」发起围城战役！", targetRegionId);
+            return true;
+        });
+    }
+
+    /** 代理人战争军售支援：推进受益方对宿敌的围城进度，同时削弱宿敌攻势补给。 */
+    public int boostProxyCampaign(long beneficiaryCivId, long rivalCivId) {
+        return stateLock.withWriteLock(() -> {
+            int impacted = 0;
+            List<CampaignState> completed = new ArrayList<>();
+            for (CampaignState cs : campaigns) {
+                if (!"ACTIVE".equals(cs.status)) continue;
+                if (cs.attackerCivId == beneficiaryCivId && cs.defenderCivId == rivalCivId) {
+                    cs.siegeProgress = Math.min(100, cs.siegeProgress + 20);
+                    cs.supply = Math.min(100, cs.supply + 20);
+                    if (cs.siegeProgress >= 100) completed.add(cs);
+                    impacted++;
+                } else if (cs.attackerCivId == rivalCivId && cs.defenderCivId == beneficiaryCivId) {
+                    cs.supply = Math.max(0, cs.supply - 25);
+                    cs.siegeProgress = Math.max(0, cs.siegeProgress - 12);
+                    impacted++;
+                }
+            }
+            for (CampaignState cs : completed) {
+                if ("ACTIVE".equals(cs.status)) {
+                    completeSiege(cs, world.getYear());
+                }
+            }
+            return impacted;
+        });
+    }
+
     private Region pickResourceRegion(List<Integer> territory) {
         Region fallback = null;
         for (int rid : territory) {

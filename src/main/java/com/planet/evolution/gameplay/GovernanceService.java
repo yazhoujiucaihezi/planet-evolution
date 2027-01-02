@@ -8,8 +8,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import jakarta.annotation.PostConstruct;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -124,15 +127,24 @@ public class GovernanceService implements GameplayTickHook {
 
     public record ForeignCivBrief(long civId, String name, int relation, boolean allied, int territoryCount) {}
 
+    public record VassalView(long civId, String name, int territoryCount, long population, int relation,
+            double tributeFood, double tributeProd, double tributeMil) {}
+
+    public record EmergencyView(int bondYearsLeft, int mobilizationYearsLeft, boolean martialLawActive) {
+        public static final EmergencyView IDLE = new EmergencyView(0, 0, false);
+    }
+
     public record GovernanceState(boolean ok, long civId, String civName, String motto,
             Integer capitalRegionId, String capitalRegionName,
             Map<String, String> policies, Map<String, String> leverLabels,
             Map<String, List<PolicyOption>> policyCatalog,
             List<ActiveDecree> decrees, List<FactionView> factions,
-            int avgApproval, GovBonusSummary annualBonus, List<ForeignCivBrief> otherCivs) {}
+            int avgApproval, GovBonusSummary annualBonus, List<ForeignCivBrief> otherCivs,
+            long suzerainCivId, String suzerainName, List<VassalView> vassals, EmergencyView emergency) {}
 
     public record ActionResult(boolean ok, String message, GovernanceState state) {}
     public record DecreeResult(boolean ok, String message, ActiveDecree decree, GovernanceState state) {}
+    public record UltimatumResult(boolean ok, boolean accepted, boolean warStarted, String message, GovernanceState state) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class CivGovState {
@@ -147,6 +159,11 @@ public class GovernanceService implements GameplayTickHook {
         public Map<String, Integer> factionTempBonus = new LinkedHashMap<>();
         public Map<String, Integer> suppressedUntilYear = new LinkedHashMap<>();
         public Map<String, Double> negativeCarry = new LinkedHashMap<>();
+        public long suzerainCivId = 0L;
+        public int emergencyBondYearsLeft = 0;
+        public int mobilizationYearsLeft = 0;
+        public boolean martialLawActive = false;
+        public int lastCrisisYear = -100;
 
         public Map<String, String> policyMap() {
             Map<String, String> m = new LinkedHashMap<>();
@@ -171,6 +188,58 @@ public class GovernanceService implements GameplayTickHook {
     private final AiNarrator aiNarrator;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Map<Long, CivGovState> statesByCiv = new ConcurrentHashMap<>();
+    private volatile ObjectProvider<InteractiveEventService> interactiveEventProvider;
+    private volatile InteractiveEventService directInteractiveEventService;
+    private volatile ObjectProvider<TradeGeoWarService> tradeGeoWarProvider;
+    private volatile TradeGeoWarService directTradeGeoWarService;
+
+    @Autowired(required = false)
+    public void setInteractiveEventProvider(ObjectProvider<InteractiveEventService> provider) {
+        this.interactiveEventProvider = provider;
+    }
+
+    public void setInteractiveEventService(InteractiveEventService svc) {
+        this.directInteractiveEventService = svc;
+        if (svc != null) {
+            svc.setAutonomyCallback((suzerainId, regionId) ->
+                    stateLock.withWriteLock(() -> releaseVassalInternalLocked(suzerainId, regionId, null)));
+        }
+    }
+
+    @Autowired(required = false)
+    public void setTradeGeoWarProvider(ObjectProvider<TradeGeoWarService> provider) {
+        this.tradeGeoWarProvider = provider;
+    }
+
+    public void setTradeGeoWarService(TradeGeoWarService svc) {
+        this.directTradeGeoWarService = svc;
+    }
+
+    @PostConstruct
+    void registerCallbacks() {
+        InteractiveEventService iev = resolvedInteractiveEvents();
+        if (iev != null) {
+            iev.setAutonomyCallback((suzerainId, regionId) ->
+                    stateLock.withWriteLock(() -> releaseVassalInternalLocked(suzerainId, regionId, null)));
+        }
+    }
+
+    private InteractiveEventService resolvedInteractiveEvents() {
+        if (directInteractiveEventService != null) return directInteractiveEventService;
+        return interactiveEventProvider != null ? interactiveEventProvider.getIfAvailable() : null;
+    }
+
+    private TradeGeoWarService resolvedTradeGeoWar() {
+        if (directTradeGeoWarService != null) return directTradeGeoWarService;
+        return tradeGeoWarProvider != null ? tradeGeoWarProvider.getIfAvailable() : null;
+    }
+
+    public long getSuzerainId(long civId) {
+        CivGovState gs = statesByCiv.get(civId);
+        if (gs == null || gs.suzerainCivId <= 0) return 0L;
+        Civilization suz = world.findCivilization(gs.suzerainCivId);
+        return (suz != null && suz.getPopulation() > 0) ? gs.suzerainCivId : 0L;
+    }
 
     @Autowired
     public GovernanceService(WorldStateLock stateLock, World world, WorldMapper worldMapper,
@@ -203,6 +272,26 @@ public class GovernanceService implements GameplayTickHook {
             if (!hasCustom && !hasInfra && !isPlayer) continue;
 
             CivGovState gs = statesByCiv.computeIfAbsent(cid, k -> new CivGovState());
+            if (gs.suzerainCivId > 0) {
+                Civilization suz = world.findCivilization(gs.suzerainCivId);
+                if (suz == null || suz.getPopulation() <= 0) {
+                    gs.suzerainCivId = 0L;
+                }
+            }
+            if (gs.emergencyBondYearsLeft > 0) {
+                gs.emergencyBondYearsLeft--;
+                if (gs.emergencyBondYearsLeft == 0 && isPlayer) {
+                    emitEvent(year, EventType.PLAYER_COMMAND, RARITY_GOV,
+                            civ.getName() + " 紧急主权国债已全部偿还完毕，财政重归轻装！");
+                }
+            }
+            if (gs.mobilizationYearsLeft > 0) {
+                gs.mobilizationYearsLeft--;
+                if (gs.mobilizationYearsLeft == 0 && isPlayer) {
+                    emitEvent(year, EventType.PLAYER_COMMAND, RARITY_GOV,
+                            civ.getName() + " 全国总动员令期满解除，社会逐步转回常态。");
+                }
+            }
             if (gs.decrees != null && !gs.decrees.isEmpty()) {
                 List<ActiveDecree> expired = new ArrayList<>();
                 gs.decrees.removeIf(d -> {
@@ -227,7 +316,27 @@ public class GovernanceService implements GameplayTickHook {
             if (year > 0 && year % 5 == 0) {
                 if (bonus.unrestPer5Yr() != 0) civ.addUnrest(bonus.unrestPer5Yr());
                 decayFactionTemp(gs);
-                applyFactionFrictionLocked(civ, gs, year, isPlayer);
+                if (gs.martialLawActive) {
+                    civ.adjustCredibility(-2);
+                } else {
+                    applyFactionFrictionLocked(civ, gs, year, isPlayer);
+                }
+                if (gs.suzerainCivId > 0) {
+                    Civilization suz = world.findCivilization(gs.suzerainCivId);
+                    if (suz != null && suz.getPopulation() > 0 && civ.relationTo(suz.getId()) <= -30) {
+                        long oldSuz = gs.suzerainCivId;
+                        gs.suzerainCivId = 0L;
+                        civ.breakAlliance(oldSuz);
+                        suz.breakAlliance(cid);
+                        civ.adjustRelation(oldSuz, -25);
+                        suz.adjustRelation(cid, -25);
+                        emitEvent(year, EventType.WAR, RARITY_FOREIGN + 8,
+                                "【附庸叛乱】" + civ.getName() + " 不满 " + suz.getName() + " 的统治，正式揭竿独立！");
+                    }
+                }
+                if (isPlayer && !gs.martialLawActive && year >= gs.lastCrisisYear + 15) {
+                    maybeTriggerDomesticCrisisLocked(civ, gs, year);
+                }
             }
             if (year > 0 && year % 10 == 0) {
                 if ("FREE_PRESS".equals(gs.mediaPolicy)) civ.adjustCredibility(1);
@@ -279,6 +388,11 @@ public class GovernanceService implements GameplayTickHook {
                 c.factionTempBonus = new LinkedHashMap<>(gs.factionTempBonus == null ? Map.of() : gs.factionTempBonus);
                 c.suppressedUntilYear = new LinkedHashMap<>(gs.suppressedUntilYear == null ? Map.of() : gs.suppressedUntilYear);
                 c.negativeCarry = new LinkedHashMap<>(gs.negativeCarry == null ? Map.of() : gs.negativeCarry);
+                c.suzerainCivId = gs.suzerainCivId;
+                c.emergencyBondYearsLeft = gs.emergencyBondYearsLeft;
+                c.mobilizationYearsLeft = gs.mobilizationYearsLeft;
+                c.martialLawActive = gs.martialLawActive;
+                c.lastCrisisYear = gs.lastCrisisYear;
                 copy.put(cid, c);
             });
             Map<Integer, Integer> forts = new LinkedHashMap<>();
@@ -307,6 +421,9 @@ public class GovernanceService implements GameplayTickHook {
                     if (gs.suppressedUntilYear == null) gs.suppressedUntilYear = new LinkedHashMap<>();
                     if (gs.negativeCarry == null) gs.negativeCarry = new LinkedHashMap<>();
                     if (gs.motto == null) gs.motto = "";
+                    gs.emergencyBondYearsLeft = Math.max(0, gs.emergencyBondYearsLeft);
+                    gs.mobilizationYearsLeft = Math.max(0, gs.mobilizationYearsLeft);
+                    if (gs.suzerainCivId < 0) gs.suzerainCivId = 0L;
                     statesByCiv.put(cid, gs);
                 });
             }
@@ -769,9 +886,446 @@ public class GovernanceService implements GameplayTickHook {
                     emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 1, msg);
                     yield new ActionResult(true, msg, buildStateLocked(pid));
                 }
+                case "PROXY_ARMS" -> {
+                    if (secondCivId == null || secondCivId <= 0 || secondCivId == targetCivId || secondCivId == pid) {
+                        yield new ActionResult(false, "代理人军援需要选择受益国与宿敌两个不同的外国文明", buildStateLocked(pid));
+                    }
+                    Civilization rival = world.findCivilization(secondCivId);
+                    if (rival == null || rival.getPopulation() <= 0) {
+                        yield new ActionResult(false, "宿敌文明不存在或已灭亡", buildStateLocked(pid));
+                    }
+                    if (actor.getPoints(Civilization.POINT_MILITARY) >= 14) actor.addPoints(Civilization.POINT_MILITARY, -14);
+                    else if (actor.getPoints(Civilization.POINT_PRODUCTION) >= 14) actor.addPoints(Civilization.POINT_PRODUCTION, -14);
+                    else yield new ActionResult(false, "秘密军援需要 14 军事点或 14 工业点", buildStateLocked(pid));
+                    target.addPoints(Civilization.POINT_MILITARY, 18);
+                    target.addPoints(Civilization.POINT_PRODUCTION, 10);
+                    actor.adjustRelation(target.getId(), 15);
+                    target.adjustRelation(pid, 15);
+                    target.adjustRelation(rival.getId(), -15);
+                    rival.adjustRelation(target.getId(), -15);
+                    actor.adjustRelation(rival.getId(), -12);
+                    rival.adjustRelation(pid, -12);
+                    actor.adjustCredibility(-3);
+                    TradeGeoWarService tgw = resolvedTradeGeoWar();
+                    int boosted = tgw != null ? tgw.boostProxyCampaign(target.getId(), rival.getId()) : 0;
+                    String msg = actor.getName() + " 向 " + target.getName() + " 秘密军援（对抗 " + rival.getName()
+                            + "）：受益方军+18 产+10" + (boosted > 0 ? "，推进 " + boosted + " 条前线战役！" : "。");
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 2, msg);
+                    yield new ActionResult(true, msg, buildStateLocked(pid));
+                }
                 default -> new ActionResult(false, "未知国际操作：" + op, buildStateLocked(pid));
             };
         });
+    }
+
+    // ==================== 政体基因 / 附庸傀儡 / 最后通牒 / 应急红钮 ====================
+
+    public void applyArchetypeForCiv(long civId, String motto, String rawArchetype) {
+        String arch = rawArchetype == null ? "BALANCED" : rawArchetype.trim().toUpperCase();
+        stateLock.withWriteLock(() -> {
+            Civilization civ = world.findCivilization(civId);
+            if (civ == null) return;
+            CivGovState gs = statesByCiv.computeIfAbsent(civId, id -> new CivGovState());
+            if (motto != null && !motto.isBlank()) {
+                String clean = motto.trim();
+                gs.motto = clean.length() > 60 ? clean.substring(0, 60) : clean;
+            }
+            switch (arch) {
+                case "INDUSTRY_HEGEMON" -> {
+                    gs.spendingFocus = "INDUSTRY";
+                    gs.environmentPolicy = "COAL_BOOM";
+                    gs.tradeOpenness = "PROTECTIONISM";
+                    civ.addPoints(Civilization.POINT_PRODUCTION, 20);
+                }
+                case "TECH_CITYSTATE" -> {
+                    gs.spendingFocus = "EDUCATION";
+                    gs.mediaPolicy = "FREE_PRESS";
+                    gs.militaryPosture = "DISARMED";
+                    civ.addPoints(Civilization.POINT_SCIENCE, 22);
+                }
+                case "TRADE_FEDERATION" -> {
+                    gs.tradeOpenness = "FREE_TRADE";
+                    gs.taxPolicy = "LOW";
+                    gs.mediaPolicy = "FREE_PRESS";
+                    civ.addPoints(Civilization.POINT_CULTURE, 15);
+                    civ.addPoints(Civilization.POINT_FOOD, 15);
+                }
+                case "MILITARY_EMPIRE" -> {
+                    gs.militaryPosture = "CONSCRIPTION";
+                    gs.spendingFocus = "MILITARY_FIRST";
+                    gs.taxPolicy = "HIGH";
+                    civ.addPoints(Civilization.POINT_MILITARY, 25);
+                    if (!civ.getTerritory().isEmpty()) {
+                        Region cap = world.getRegionMap().get(civ.getTerritory().get(0));
+                        if (cap != null) cap.setFortBonus(10);
+                    }
+                }
+                case "ECO_UTOPIA" -> {
+                    gs.environmentPolicy = "GREEN_NEW_DEAL";
+                    gs.spendingFocus = "WELFARE";
+                    gs.taxPolicy = "LOW";
+                    civ.addPoints(Civilization.POINT_FOOD, 18);
+                    civ.addPoints(Civilization.POINT_SCIENCE, 12);
+                }
+                default -> {
+                    gs.spendingFocus = "BALANCED";
+                    gs.taxPolicy = "NORMAL";
+                }
+            }
+        });
+    }
+
+    public ActionResult releaseVassal(String sessionId, int regionId, String customName) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization civ = world.findCivilization(pid);
+            if (civ == null || civ.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            if (civ.getTerritory().size() <= 1) {
+                return new ActionResult(false, "至少需要保留一块核心领土，不能将最后领土分封！", buildStateLocked(pid));
+            }
+            Region r = world.getRegionMap().get(regionId);
+            if (r == null || r.getOwnerCivId() != pid) {
+                return new ActionResult(false, "只能将己方控制的行省分封为附庸国", buildStateLocked(pid));
+            }
+            Civilization vassal = releaseVassalInternalLocked(pid, regionId, customName);
+            if (vassal == null) return new ActionResult(false, "分封附庸失败", buildStateLocked(pid));
+            return new ActionResult(true,
+                    "已将「" + r.getName() + "」分封为附庸国「" + vassal.getName() + "」（年进贡 粮+1.2 产+1.2 军+0.8，民怨 -10）",
+                    buildStateLocked(pid));
+        });
+    }
+
+    private Civilization releaseVassalInternalLocked(long suzerainId, int regionId, String customName) {
+        Civilization suz = world.findCivilization(suzerainId);
+        Region r = world.getRegionMap().get(regionId);
+        if (suz == null || suz.getPopulation() <= 0 || r == null || r.getOwnerCivId() != suzerainId) return null;
+        if (suz.getTerritory().size() <= 1) return null;
+
+        suz.removeRegion(regionId);
+        String vName = (customName != null && !customName.isBlank())
+                ? customName.trim() : (r.getName() + "自治领");
+        if (vName.length() > 20) vName = vName.substring(0, 20);
+        long vPop = Math.max(500L, suz.getPopulation() / Math.max(2, suz.getTerritory().size() + 2));
+        Civilization vassal = world.spawnCivilizationAtRegion(vName, vPop, regionId);
+        vassal.setTechLevel(Math.max(1, (int) Math.round(suz.getTechLevel() * 0.85)));
+        for (String pt : Civilization.POINT_TYPES) {
+            vassal.setPoints(pt, 15);
+        }
+        suz.adjustRelation(vassal.getId(), 75);
+        vassal.adjustRelation(suzerainId, 75);
+        suz.formAlliance(vassal.getId());
+        vassal.formAlliance(suzerainId);
+        suz.addUnrest(-10);
+        suz.addPrestige(8);
+        CivGovState vs = statesByCiv.computeIfAbsent(vassal.getId(), id -> new CivGovState());
+        vs.suzerainCivId = suzerainId;
+        world.exploreAround(suz);
+        world.exploreAround(vassal);
+        emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN,
+                "【分封自治】" + suz.getName() + " 将「" + r.getName() + "」改制分封为附庸国「" + vassal.getName() + "」！");
+        return vassal;
+    }
+
+    public ActionResult annexVassal(String sessionId, long vassalCivId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization suz = world.findCivilization(pid);
+            Civilization vassal = world.findCivilization(vassalCivId);
+            if (suz == null || suz.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            if (vassal == null || vassal.getPopulation() <= 0 || getSuzerainId(vassalCivId) != pid) {
+                return new ActionResult(false, "目标不是你的有效附庸国", buildStateLocked(pid));
+            }
+            if (suz.relationTo(vassalCivId) < 30) {
+                return new ActionResult(false, "附庸关系不足 30（当前 " + suz.relationTo(vassalCivId) + "），请先援助或拉拢改善关系",
+                        buildStateLocked(pid));
+            }
+            if (suz.getPoints(Civilization.POINT_CULTURE) >= 15) {
+                suz.addPoints(Civilization.POINT_CULTURE, -15);
+            } else if (suz.getPoints(Civilization.POINT_PRODUCTION) >= 15) {
+                suz.addPoints(Civilization.POINT_PRODUCTION, -15);
+            } else if (suz.totalPoints() >= 15) {
+                deductTotalPoints(suz, 15);
+            } else {
+                return new ActionResult(false, "吞并附庸国需要 15 文化点/工业点（或总点数 ≥15）", buildStateLocked(pid));
+            }
+            List<Integer> moved = new ArrayList<>(vassal.getTerritory());
+            for (Integer rid : moved) {
+                Region r = world.getRegionMap().get(rid);
+                if (r != null) {
+                    r.setOwnerCivId((int) pid);
+                    suz.addRegion(rid);
+                    vassal.removeRegion(rid);
+                }
+            }
+            suz.setPopulation(suz.getPopulation() + Math.round(vassal.getPopulation() * 0.8));
+            CivGovState vs = statesByCiv.get(vassalCivId);
+            if (vs != null) vs.suzerainCivId = 0L;
+            String vName = vassal.getName();
+            world.extinguishCivilization(vassal);
+            world.exploreAround(suz);
+            suz.addPrestige(10);
+            suz.addUnrest(5);
+            suz.adjustCredibility(-3);
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 2,
+                    "【和平吞并】" + suz.getName() + " 正式并入附庸国「" + vName + "」（收回 " + moved.size() + " 处行省）！");
+            return new ActionResult(true, "已成功吞并附庸国「" + vName + "」（收回 " + moved.size() + " 处领土）",
+                    buildStateLocked(pid));
+        });
+    }
+
+    public ActionResult liberateVassal(String sessionId, long vassalCivId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization suz = world.findCivilization(pid);
+            Civilization vassal = world.findCivilization(vassalCivId);
+            if (suz == null || suz.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            if (vassal == null || vassal.getPopulation() <= 0 || getSuzerainId(vassalCivId) != pid) {
+                return new ActionResult(false, "目标不是你的有效附庸国", buildStateLocked(pid));
+            }
+            CivGovState vs = statesByCiv.get(vassalCivId);
+            if (vs != null) vs.suzerainCivId = 0L;
+            suz.adjustRelation(vassalCivId, 25);
+            vassal.adjustRelation(pid, 25);
+            suz.adjustCredibility(8);
+            suz.addPrestige(10);
+            emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN,
+                    "【主权归还】" + suz.getName() + " 宣布释放附庸国「" + vassal.getName() + "」恢复完全独立（信誉 +8，关系 +25）。");
+            return new ActionResult(true, "已释放「" + vassal.getName() + "」独立（信誉 +8，威望 +10）",
+                    buildStateLocked(pid));
+        });
+    }
+
+    public ActionResult declareIndependence(String sessionId) {
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization civ = world.findCivilization(pid);
+            if (civ == null || civ.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            CivGovState gs = statesByCiv.get(pid);
+            long suzId = gs == null ? 0L : gs.suzerainCivId;
+            if (suzId <= 0L) return new ActionResult(false, "当前国家本就是主权独立国家", buildStateLocked(pid));
+            gs.suzerainCivId = 0L;
+            Civilization suz = world.findCivilization(suzId);
+            String suzName = suz != null ? suz.getName() : ("文明-" + suzId);
+            civ.breakAlliance(suzId);
+            if (suz != null) {
+                suz.breakAlliance(pid);
+                suz.adjustRelation(pid, -35);
+            }
+            civ.adjustRelation(suzId, -35);
+            civ.addPrestige(15);
+            emitEvent(world.getYear(), EventType.WAR, RARITY_FOREIGN + 6,
+                    "【独立宣言】" + civ.getName() + " 宣布摆脱 " + suzName + " 宗主控制，恢复完全独立！");
+            return new ActionResult(true, "已宣布脱离「" + suzName + "」独立（威望 +15，双边关系 -35）",
+                    buildStateLocked(pid));
+        });
+    }
+
+    public UltimatumResult issueUltimatum(String sessionId, long targetCivId, String rawDemand, Integer regionId) {
+        String demand = rawDemand == null ? "DEMAND_REGION" : rawDemand.trim().toUpperCase();
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization actor = world.findCivilization(pid);
+            if (actor == null || actor.getPopulation() <= 0) {
+                return new UltimatumResult(false, false, false, "找不到存活文明", null);
+            }
+            Civilization target = world.findCivilization(targetCivId);
+            if (target == null || target.getPopulation() <= 0 || target.getId() == pid) {
+                return new UltimatumResult(false, false, false, "请选择有效的外国目标", buildStateLocked(pid));
+            }
+            Region targetRegion = null;
+            if ("DEMAND_REGION".equals(demand)) {
+                if (target.getTerritory().size() <= 1) {
+                    return new UltimatumResult(false, false, false,
+                            target.getName() + " 仅剩最后一块领土，请改用「逼迫称臣（附庸）」！", buildStateLocked(pid));
+                }
+                if (regionId != null && regionId > 0) {
+                    Region req = world.getRegionMap().get(regionId);
+                    if (req != null && req.getOwnerCivId() == target.getId()) targetRegion = req;
+                }
+                if (targetRegion == null) {
+                    targetRegion = world.borderRegionBetween(actor, target);
+                }
+                if (targetRegion == null) {
+                    int lastRid = target.getTerritory().get(target.getTerritory().size() - 1);
+                    targetRegion = world.getRegionMap().get(lastRid);
+                }
+                if (targetRegion == null) {
+                    return new UltimatumResult(false, false, false, "找不到可索要的领土", buildStateLocked(pid));
+                }
+            }
+
+            double actorPower = militaryPowerOf(actor);
+            double targetPower = Math.max(1.0, militaryPowerOf(target));
+            boolean hasStrongAlly = target.getAllies().stream()
+                    .filter(id -> id != null && id != pid)
+                    .map(world::findCivilization)
+                    .anyMatch(a -> a != null && a.getPopulation() > 0);
+            if (hasStrongAlly) targetPower *= 1.25;
+            String pers = target.getPersonality();
+            if (Civilization.PERSONALITY_WARMONGER.equals(pers) || Civilization.PERSONALITY_ZEALOT.equals(pers)) {
+                targetPower *= 1.15;
+            }
+            if ("DEMAND_VASSAL".equals(demand)) targetPower *= 1.20;
+            double effectiveRatio = (actorPower / targetPower) + (actor.getCredibility() - 60) * 0.004;
+
+            double threshold = switch (demand) {
+                case "DEMAND_TRIBUTE" -> 1.25;
+                case "DEMAND_VASSAL" -> 1.85;
+                default -> 1.55;
+            };
+            if (effectiveRatio >= threshold) {
+                String msg;
+                if ("DEMAND_TRIBUTE".equals(demand)) {
+                    int f = Math.min(25, target.getPoints(Civilization.POINT_FOOD));
+                    int p = Math.min(25, target.getPoints(Civilization.POINT_PRODUCTION));
+                    int m = Math.min(15, target.getPoints(Civilization.POINT_MILITARY));
+                    target.addPoints(Civilization.POINT_FOOD, -f);
+                    target.addPoints(Civilization.POINT_PRODUCTION, -p);
+                    target.addPoints(Civilization.POINT_MILITARY, -m);
+                    actor.addPoints(Civilization.POINT_FOOD, f);
+                    actor.addPoints(Civilization.POINT_PRODUCTION, p);
+                    actor.addPoints(Civilization.POINT_MILITARY, m);
+                    actor.adjustRelation(target.getId(), -18);
+                    target.adjustRelation(pid, -18);
+                    actor.addPrestige(10);
+                    msg = target.getName() + " 慑于我方军威屈服纳贡：粮+" + f + " 产+" + p + " 军+" + m + "（实力比 " + String.format("%.2f", effectiveRatio) + "）！";
+                } else if ("DEMAND_VASSAL".equals(demand)) {
+                    CivGovState ts = statesByCiv.computeIfAbsent(target.getId(), id -> new CivGovState());
+                    ts.suzerainCivId = pid;
+                    actor.formAlliance(target.getId());
+                    target.formAlliance(pid);
+                    actor.adjustRelation(target.getId(), -10);
+                    target.adjustRelation(pid, -10);
+                    actor.addPrestige(18);
+                    msg = target.getName() + " 慑于强权被迫称臣纳贡，正式成为我国附庸国（实力比 " + String.format("%.2f", effectiveRatio) + "）！";
+                } else {
+                    target.removeRegion(targetRegion.getId());
+                    targetRegion.setOwnerCivId((int) pid);
+                    actor.addRegion(targetRegion.getId());
+                    world.exploreAround(actor);
+                    actor.adjustRelation(target.getId(), -28);
+                    target.adjustRelation(pid, -28);
+                    actor.addPrestige(14);
+                    msg = target.getName() + " 在最后通牒下和平割让「" + targetRegion.getName() + "」（实力比 " + String.format("%.2f", effectiveRatio) + "）！";
+                }
+                emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 6,
+                        "【最后通牒屈服】" + actor.getName() + " → " + msg);
+                return new UltimatumResult(true, true, false, msg, buildStateLocked(pid));
+            }
+
+            actor.breakAlliance(target.getId());
+            target.breakAlliance(pid);
+            actor.adjustRelation(target.getId(), -45);
+            target.adjustRelation(pid, -45);
+            actor.addTension(20);
+            target.addTension(20);
+            actor.adjustCredibility(-4);
+
+            boolean startedCampaign = false;
+            Region enemyBorder = world.borderRegionBetween(actor, target);
+            if (enemyBorder != null) {
+                Integer fromRid = null;
+                for (Integer ownedId : actor.getTerritory()) {
+                    if (enemyBorder.getNeighbors().contains(ownedId)) {
+                        fromRid = ownedId;
+                        break;
+                    }
+                }
+                TradeGeoWarService tgw = resolvedTradeGeoWar();
+                if (fromRid != null && tgw != null) {
+                    startedCampaign = tgw.launchSystemCampaign(pid, fromRid, enemyBorder.getId());
+                }
+            }
+            String msg = target.getName() + " 断然拒绝了最后通牒（实力比 " + String.format("%.2f", effectiveRatio)
+                    + " < " + String.format("%.2f", threshold) + "），双边关系 -45，正式走向对抗"
+                    + (startedCampaign ? "并拉响边境围城战火！" : "！");
+            emitEvent(world.getYear(), EventType.WAR, RARITY_FOREIGN + 8,
+                    "【通牒破裂】" + actor.getName() + " 对 " + target.getName() + "：" + msg);
+            return new UltimatumResult(true, false, true, msg, buildStateLocked(pid));
+        });
+    }
+
+    public ActionResult emergencyAction(String sessionId, String rawAction) {
+        String action = rawAction == null ? "" : rawAction.trim().toUpperCase();
+        return stateLock.withWriteLock(() -> {
+            long pid = resolvePlayerCivId(sessionId);
+            Civilization civ = world.findCivilization(pid);
+            if (civ == null || civ.getPopulation() <= 0) return new ActionResult(false, "找不到存活文明", null);
+            CivGovState gs = statesByCiv.computeIfAbsent(pid, id -> new CivGovState());
+            return switch (action) {
+                case "EMERGENCY_BOND" -> {
+                    if (gs.emergencyBondYearsLeft > 0) {
+                        yield new ActionResult(false, "上一笔紧急主权国债尚在偿还中（剩 " + gs.emergencyBondYearsLeft + " 年）", buildStateLocked(pid));
+                    }
+                    gs.emergencyBondYearsLeft = 8;
+                    civ.addPoints(Civilization.POINT_PRODUCTION, 28);
+                    civ.addPoints(Civilization.POINT_FOOD, 24);
+                    civ.addPoints(Civilization.POINT_MILITARY, 18);
+                    String msg = "已紧急发行主权国债：产+28 粮+24 军+18（未来 8 年每年偿债 产-2.0 粮-1.5）。";
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN,
+                            civ.getName() + " " + msg);
+                    yield new ActionResult(true, msg, buildStateLocked(pid));
+                }
+                case "GENERAL_MOBILIZATION" -> {
+                    if (gs.mobilizationYearsLeft > 0) {
+                        yield new ActionResult(false, "全国总动员令正在执行中（剩 " + gs.mobilizationYearsLeft + " 年）", buildStateLocked(pid));
+                    }
+                    gs.mobilizationYearsLeft = 6;
+                    civ.addPoints(Civilization.POINT_MILITARY, 35);
+                    civ.addUnrest(10);
+                    addTempBonus(gs, FACTION_CITIZENS, -15);
+                    String msg = "已发布全国总动员：军+35（未来 6 年年产 军+2.5 产+1.0 粮-1.2），民怨 +10。";
+                    emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 2,
+                            civ.getName() + " " + msg);
+                    yield new ActionResult(true, msg, buildStateLocked(pid));
+                }
+                case "MARTIAL_LAW" -> {
+                    gs.martialLawActive = !gs.martialLawActive;
+                    if (gs.martialLawActive) {
+                        civ.adjustCredibility(-6);
+                        civ.addUnrest(-10);
+                        String msg = "已宣布全国戒严：民怨 -10，暂时冻结罢工/兵变/危机触发（信誉 -6，持续期间 科-1.5/年 文-1.0/年）。";
+                        emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_FOREIGN + 3,
+                                civ.getName() + " " + msg);
+                        yield new ActionResult(true, msg, buildStateLocked(pid));
+                    } else {
+                        civ.adjustCredibility(4);
+                        String msg = "已解除全国戒严状态，社会与学术重回正轨（信誉 +4）。";
+                        emitEvent(world.getYear(), EventType.PLAYER_COMMAND, RARITY_GOV,
+                                civ.getName() + " " + msg);
+                        yield new ActionResult(true, msg, buildStateLocked(pid));
+                    }
+                }
+                default -> new ActionResult(false, "未知应急指令：" + action, buildStateLocked(pid));
+            };
+        });
+    }
+
+    private void maybeTriggerDomesticCrisisLocked(Civilization civ, CivGovState gs, int year) {
+        InteractiveEventService iev = resolvedInteractiveEvents();
+        if (iev == null) return;
+        List<FactionView> factions = computeFactionsLocked(civ, gs, year);
+        String crisisCat = null;
+        if (civ.getUnrest() >= 55 && civ.getTerritory().size() >= 3) {
+            crisisCat = "DOMESTIC_SEPARATISM";
+        } else {
+            boolean milAngry = factions.stream().anyMatch(f -> FACTION_MILITARY.equals(f.id()) && f.approval() < 25 && !f.suppressed());
+            boolean ecoAngry = factions.stream().anyMatch(f ->
+                    (FACTION_CITIZENS.equals(f.id()) || FACTION_MERCHANTS.equals(f.id())) && f.approval() < 25 && !f.suppressed());
+            if (milAngry) crisisCat = "DOMESTIC_COUP";
+            else if (ecoAngry) crisisCat = "DOMESTIC_STRIKE";
+        }
+        if (crisisCat != null && iev.triggerForPlayer(crisisCat, year)) {
+            gs.lastCrisisYear = year;
+        }
+    }
+
+    private static double militaryPowerOf(Civilization c) {
+        return c.getPopulation() / 200.0
+                + c.getTechLevel() * 1.5
+                + c.getPoints(Civilization.POINT_MILITARY) * 8.0
+                + c.getMilitary() * 4.0
+                + c.getTerritory().size() * 60.0;
     }
 
     // ==================== 内部结算 ====================
@@ -780,7 +1334,8 @@ public class GovernanceService implements GameplayTickHook {
         Civilization civ = world.findCivilization(civId);
         if (civ == null || civ.getPopulation() <= 0) {
             return new GovernanceState(false, -1L, "", "", null, "", Map.of(), LEVER_LABELS,
-                    POLICY_CATALOG, List.of(), List.of(), 0, GovBonusSummary.ZERO, List.of());
+                    POLICY_CATALOG, List.of(), List.of(), 0, GovBonusSummary.ZERO, List.of(),
+                    0L, "", List.of(), EmergencyView.IDLE);
         }
         CivGovState gs = statesByCiv.getOrDefault(civId, new CivGovState());
         Integer capId = civ.getTerritory().isEmpty() ? null : civ.getTerritory().get(0);
@@ -792,15 +1347,27 @@ public class GovernanceService implements GameplayTickHook {
         List<FactionView> factions = computeFactionsLocked(civ, gs, world.getYear());
         GovBonusSummary bonus = computeBonusLocked(civ, gs, world.getYear());
         List<ForeignCivBrief> others = new ArrayList<>();
+        List<VassalView> vassals = new ArrayList<>();
         for (Civilization c : world.aliveCivilizations()) {
             if (c.getId() == civId) continue;
             others.add(new ForeignCivBrief(c.getId(), c.getName(), civ.relationTo(c.getId()),
                     civ.isAlliedWith(c.getId()), c.getTerritory().size()));
+            if (getSuzerainId(c.getId()) == civId) {
+                vassals.add(new VassalView(c.getId(), c.getName(), c.getTerritory().size(),
+                        c.getPopulation(), civ.relationTo(c.getId()), 1.2, 1.2, 0.8));
+            }
         }
+        long suzId = getSuzerainId(civId);
+        String suzName = "";
+        if (suzId > 0) {
+            Civilization sc = world.findCivilization(suzId);
+            if (sc != null) suzName = sc.getName();
+        }
+        EmergencyView emergency = new EmergencyView(gs.emergencyBondYearsLeft, gs.mobilizationYearsLeft, gs.martialLawActive);
         return new GovernanceState(true, civId, civ.getName(), gs.motto == null ? "" : gs.motto,
                 capId, capName, gs.policyMap(), LEVER_LABELS, POLICY_CATALOG,
                 List.copyOf(gs.decrees == null ? List.of() : gs.decrees),
-                factions, bonus.avgApproval(), bonus, others);
+                factions, bonus.avgApproval(), bonus, others, suzId, suzName, vassals, emergency);
     }
 
     private List<FactionView> computeFactionsLocked(Civilization civ, CivGovState gs, int year) {
@@ -873,6 +1440,11 @@ public class GovernanceService implements GameplayTickHook {
                     add(scores, notes, fid, delta, delta > 0 ? "近期安抚" : "近期整肃");
                 }
             });
+        }
+        if (gs.martialLawActive) {
+            add(scores, notes, FACTION_CITIZENS, -15, "全国戒严");
+            add(scores, notes, FACTION_ACADEMIA, -15, "戒严管制");
+            add(scores, notes, FACTION_MILITARY, 10, "军管扩权");
         }
 
         List<FactionView> out = new ArrayList<>(5);
@@ -948,6 +1520,31 @@ public class GovernanceService implements GameplayTickHook {
             food += lv * 0.6;
             prod += lv * 0.6;
             sci += lv * 0.4;
+        }
+
+        // 附庸国岁贡收入
+        long cid = civ.getId();
+        for (Civilization other : world.aliveCivilizations()) {
+            if (other.getId() != cid && getSuzerainId(other.getId()) == cid) {
+                food += 1.2;
+                prod += 1.2;
+                mil += 0.8;
+            }
+        }
+        if (gs.emergencyBondYearsLeft > 0) {
+            prod -= 2.0;
+            food -= 1.5;
+        }
+        if (gs.mobilizationYearsLeft > 0) {
+            mil += 2.5;
+            prod += 1.0;
+            food -= 1.2;
+        }
+        if (gs.martialLawActive) {
+            mil += 1.0;
+            sci -= 1.5;
+            cul -= 1.0;
+            unrest -= 3;
         }
 
         List<FactionView> factions = computeFactionsLocked(civ, gs, year);

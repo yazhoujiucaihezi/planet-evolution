@@ -2492,6 +2492,84 @@ public class EvolutionEngine {
         return "已按「" + cfg.label() + "」开局：" + total + " 个国家，玩家五种资源点各 " + cfg.points() + "。";
     }
 
+    public record CustomStartConfig(String startEra, String nationName, String motto,
+            String archetype, Integer civCount, Double resourceScale) {
+    }
+
+    public String newGameCustom(CustomStartConfig cfg) {
+        try {
+            if (!acquireTickLock()) {
+                return null;
+            }
+            try {
+                return newGameCustomImpl(cfg);
+            } finally {
+                stateLock.unlockWrite();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    private String newGameCustomImpl(CustomStartConfig cfg) {
+        String eraKey = (cfg == null || cfg.startEra() == null || cfg.startEra().isBlank())
+                ? "ancient" : cfg.startEra().trim().toLowerCase();
+        StartEra eraCfg = startEraByKey(eraKey);
+        if (eraCfg == null) { return null; }
+        resetWorldImpl();
+
+        Civilization player = world.findCivilization(PLAYER_CIV_ID);
+        if (player != null && cfg != null && cfg.nationName() != null && !cfg.nationName().isBlank()) {
+            String cleanName = cfg.nationName().trim();
+            if (cleanName.length() > 20) cleanName = cleanName.substring(0, 20);
+            player.setName(cleanName);
+        }
+
+        int total;
+        if (cfg != null && cfg.civCount() != null) {
+            total = Math.max(2, Math.min(30, cfg.civCount()));
+        } else {
+            total = eraCfg.minCivs() + random.nextInt(eraCfg.maxCivs() - eraCfg.minCivs() + 1);
+        }
+        Set<String> usedNames = new LinkedHashSet<>();
+        for (Civilization existing : world.getCivilizations()) {
+            if (existing.getName() != null) usedNames.add(existing.getName());
+        }
+        for (int i = 2; i <= total; i++) {
+            String civName = CivNameGenerator.pickUniqueName(usedNames, random);
+            world.spawnCivilization(civName, 1000L);
+        }
+
+        double scale = (cfg == null || cfg.resourceScale() == null) ? 1.0
+                : Math.max(0.25, Math.min(6.0, cfg.resourceScale()));
+        int playerPts = (eraCfg.points() == 0 && scale > 1.0)
+                ? (int) Math.round(30 * scale)
+                : (int) Math.round(eraCfg.points() * scale);
+
+        int eraThreshold = (int) ERA_THRESHOLDS[
+                Math.max(0, Math.min(ERA_THRESHOLDS.length - 1, eraCfg.eraIndex()))];
+        for (Civilization civilization : world.getCivilizations()) {
+            boolean isPlayer = civilization.getId() == PLAYER_CIV_ID;
+            int pts = isPlayer ? Math.max(0, playerPts)
+                    : (int) Math.round(eraCfg.points() * (0.5 + random.nextDouble()));
+            for (String type : Civilization.POINT_TYPES) {
+                civilization.setPoints(type, Math.max(0, pts));
+            }
+            civilization.setTechLevel(eraThreshold);
+        }
+        for (Civilization civilization : world.getCivilizations()) {
+            world.exploreAround(civilization);
+        }
+        for (Civilization civilization : world.getCivilizations()) {
+            if (civilization.getId() == PLAYER_CIV_ID && scale > 1.5) continue;
+            autoSpendStartingPoints(civilization);
+        }
+        currentEraIndex = Math.max(0, Math.min(ERAS.length - 1, eraCfg.eraIndex()));
+        String pName = player != null ? player.getName() : "人类";
+        return "已创建「" + pName + "」（" + eraCfg.label() + "时代 · " + total + " 国 · 初始五维各 " + Math.max(0, playerPts) + "）。";
+    }
+
     private void autoSpendStartingPoints(Civilization civilization) {
         while (true) {
             TechNode next = null;

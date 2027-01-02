@@ -300,6 +300,9 @@ public class WorldController {
             List<RegionView> views = new ArrayList<>();
             for (Region r : world.getRegionMap().all()) {
                 int ownerId = r.getOwnerCivId();
+                Civilization owner = ownerId == Region.UNOWNED ? null : world.findCivilization(ownerId);
+                boolean isCap = owner != null && !owner.getTerritory().isEmpty() && owner.getTerritory().get(0) == r.getId();
+                long suzerainId = (governanceService != null && ownerId > 0) ? governanceService.getSuzerainId(ownerId) : 0L;
                 views.add(new RegionView(r.getId(), r.getName(), ownerId, ownerNameOf(ownerId),
                         visible.contains(r.getId()), r.getTerrain(), r.getTerrainLabel(),
                         r.getFoodYield(), r.getProductionYield(), r.getScienceYield(),
@@ -308,7 +311,8 @@ public class WorldController {
                         new ArrayList<>(r.getNeighbors()),
                         r.getClimateCode(), r.getClimateLabel(),
                         r.effectiveTemperature(globalTemp), r.effectiveRainfall(globalTemp),
-                        r.climateFoodMultiplier(globalTemp), r.climateMoveAttrition(globalTemp)));
+                        r.climateFoodMultiplier(globalTemp), r.climateMoveAttrition(globalTemp),
+                        r.getFortBonus(), r.getInfraLevel(), isCap, suzerainId));
             }
             return views;
         });
@@ -390,10 +394,11 @@ public class WorldController {
                         : (rel <= -30 ? "hostile"
                         : (rel >= 25 ? "friendly" : "neutral")));
                 Integer capitalId = c.getTerritory().isEmpty() ? null : c.getTerritory().get(0);
+                long suzerainId = governanceService != null ? governanceService.getSuzerainId(c.getId()) : 0L;
                 raw.add(new CivLedgerEntry(0, c.getId(), c.getName(), c.personalityLabel(),
                         c.currentEra(), c.getEraIndex(), c.getPopulation(), c.getTechLevel(),
                         c.getTerritory().size(), c.getCredibility(), c.getPrestige(), c.getCulture(),
-                        powerScore, rel, allied, stance, capitalId));
+                        powerScore, rel, allied, stance, capitalId, suzerainId));
             }
             raw.sort((a, b) -> Long.compare(b.powerScore(), a.powerScore()));
             List<CivLedgerEntry> ranked = new ArrayList<>(raw.size());
@@ -402,7 +407,7 @@ public class WorldController {
                 ranked.add(new CivLedgerEntry(i + 1, e.civId(), e.name(), e.personality(),
                         e.era(), e.eraIndex(), e.population(), e.techLevel(), e.territoryCount(),
                         e.credibility(), e.prestige(), e.culture(), e.powerScore(),
-                        e.relation(), e.allied(), e.stance(), e.capitalRegionId()));
+                        e.relation(), e.allied(), e.stance(), e.capitalRegionId(), e.suzerainCivId()));
             }
             return new LedgerResponse(world.getYear(), pid, ranked);
         });
@@ -627,6 +632,20 @@ public class WorldController {
                 : new NewGameResult(message, saveService == null ? null : saveService.saveWithResult());
     }
 
+    @PostMapping("/new-game-custom")
+    public NewGameResult newGameCustom(@RequestBody(required = false) CustomNewGameRequest req) {
+        var cfg = req == null
+                ? new EvolutionEngine.CustomStartConfig("ancient", null, null, "BALANCED", null, 1.0)
+                : new EvolutionEngine.CustomStartConfig(req.startEra(), req.nationName(), req.motto(),
+                        req.archetype(), req.civCount(), req.resourceScale());
+        String message = engine.newGameCustom(cfg);
+        if (message == null) return new NewGameResult(null, "未知的开局时代：" + cfg.startEra());
+        if (governanceService != null) {
+            governanceService.applyArchetypeForCiv(PLAYER_CIV_ID, cfg.motto(), cfg.archetype());
+        }
+        return new NewGameResult(message, saveService == null ? null : saveService.saveWithResult());
+    }
+
     @GetMapping("/research-mode")
     public ResearchModeResult researchMode() {
         return new ResearchModeResult(stateLock.withReadLock(engine::getResearchMode), null);
@@ -706,7 +725,15 @@ public class WorldController {
             boolean explored, CivStats ownerStats, List<EventView> recentEvents, Map<String, Object> terrainDetail) {}
     public record CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
             long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
-            long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId) {}
+            long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId,
+            long suzerainCivId) {
+        public CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
+                long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
+                long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId) {
+            this(rank, civId, name, personality, era, eraIndex, population, techLevel, territoryCount,
+                    credibility, prestige, culture, powerScore, relation, allied, stance, capitalRegionId, 0L);
+        }
+    }
     public record LedgerResponse(int year, long playerCivId, List<CivLedgerEntry> entries) {}
     public record YieldRow(String type, String label, int currentPoints, double basePerYear,
             double terrainMult, double climateMult, double sabotageMult, double civMult,
@@ -725,6 +752,8 @@ public class WorldController {
     public record SkipEraRequest(int targetEraIndex) {}
     public record NewGameResult(String result, String error) {}
     public record NewGameWithEraRequest(String startEra) {}
+    public record CustomNewGameRequest(String startEra, String nationName, String motto,
+            String archetype, Integer civCount, Double resourceScale) {}
     public record ResearchModeRequest(String mode) {}
     public record ResearchModeResult(String mode, String error) {}
     public record AiLevelRequest(String level) {}

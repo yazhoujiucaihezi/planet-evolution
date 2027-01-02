@@ -64,6 +64,11 @@ public class ChatController {
             "^(?:迁都至|迁都到|迁都)\\s*([^\\s，,。！!]{1,16})$");
     private static final Pattern DECREE_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:颁布政令|颁布法案|下令颁布|颁布国策)[:：\\s]+(.{2,160})$");
+    private static final Pattern EMERGENCY_BOND_PATTERN = Pattern.compile("^(?:发行)?(?:主权|战争)?国债$");
+    private static final Pattern GENERAL_MOB_PATTERN = Pattern.compile("^(?:发布|启动)?全国总动员$");
+    private static final Pattern MARTIAL_LAW_PATTERN = Pattern.compile("^(?:宣布|开启|解除)?全国戒严$");
+    private static final Pattern ULTIMATUM_FAST_PATH_PATTERN = Pattern.compile(
+            "^(?:向|对)([^\\s，,。！!]{1,16}?)(?:发出最后通牒|逼迫称臣|通牒割地|勒索纳贡)(.*)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -246,6 +251,39 @@ public class ChatController {
             String decreeText = decM.group(1).trim();
             var dr = governanceService.enactDecree(sessionId, null, decreeText);
             return new CommandResult(dr.ok() ? dr.message() : null, dr.ok() ? null : dr.message());
+        }
+        if (governanceService != null) {
+            if (EMERGENCY_BOND_PATTERN.matcher(compact).matches()) {
+                var r = governanceService.emergencyAction(sessionId, "EMERGENCY_BOND");
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            if (GENERAL_MOB_PATTERN.matcher(compact).matches()) {
+                var r = governanceService.emergencyAction(sessionId, "GENERAL_MOBILIZATION");
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            if (MARTIAL_LAW_PATTERN.matcher(compact).matches()) {
+                var r = governanceService.emergencyAction(sessionId, "MARTIAL_LAW");
+                return new CommandResult(r.ok() ? r.message() : null, r.ok() ? null : r.message());
+            }
+            Matcher um = ULTIMATUM_FAST_PATH_PATTERN.matcher(compact);
+            if (um.matches()) {
+                String rawTarget = um.group(1).trim();
+                String tail = um.group(2) == null ? "" : um.group(2);
+                String full = compact;
+                String demandType = (full.contains("称臣") || full.contains("附庸")) ? "DEMAND_VASSAL"
+                        : ((full.contains("纳贡") || full.contains("赔款")) ? "DEMAND_TRIBUTE" : "DEMAND_REGION");
+                Long targetId = stateLock.withReadLock(() -> {
+                    Civilization p = playerCivilization(sessionId);
+                    if (p == null) return null;
+                    List<Civilization> others = world.aliveCivilizations().stream().filter(c -> c.getId() != p.getId()).toList();
+                    List<Long> ids = resolveOneTarget(rawTarget, p.getId(), others);
+                    return ids.isEmpty() ? null : ids.get(0);
+                });
+                if (targetId != null) {
+                    var ur = governanceService.issueUltimatum(sessionId, targetId, demandType, null);
+                    return new CommandResult(ur.ok() ? ur.message() : null, ur.ok() ? null : ur.message());
+                }
+            }
         }
         if (clockService != null) {
             boolean isPause = "暂停".equals(compact) || "暂停时间".equals(compact);

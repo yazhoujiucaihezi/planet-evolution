@@ -1033,6 +1033,22 @@ const START_ERAS = [
   { key: 'interstellar', label: '星际' },
 ];
 
+const RANDOM_NATION_NAMES = [
+  '大华联邦', '星辰共和', '苍穹帝国', '泰拉合众国', '昆仑神朝', '新长安城邦',
+  '北境铁盟', '东海贸易联邦', '曙光共同体', '极昼议会', '炎黄圣邦', '青冥王朝',
+  '赤潮联合体', '翡翠行省联盟', '黄金海岸共和', '凛冬大公国',
+];
+let _selectedStartEra = 'ancient';
+let _selectedArchetype = 'BALANCED';
+
+function syncCustomCivSliderUi() {
+  const isDef = $('customCivDefault')?.checked ?? true;
+  const slider = $('customCivCount');
+  const lbl = $('customCivCountVal');
+  if (slider) slider.disabled = isDef;
+  if (lbl) lbl.textContent = isDef ? '时代默认' : `${slider ? slider.value : 10} 国`;
+}
+
 function openEraPicker() {
   const list = $('eraPickerList');
   list.textContent = '';
@@ -1040,9 +1056,15 @@ function openEraPicker() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = era.label;
-    btn.addEventListener('click', () => startNewGame(era.key));
+    btn.classList.toggle('active', era.key === _selectedStartEra);
+    btn.addEventListener('click', () => {
+      _selectedStartEra = era.key;
+      list.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
     list.appendChild(btn);
   }
+  syncCustomCivSliderUi();
   $('eraPicker').hidden = false;
 }
 
@@ -1061,6 +1083,35 @@ async function startNewGame(key) {
       return;
     }
     showNotice(result && result.result ? result.result : '已重开一局。', 5000);
+    notifyWorldReset();
+  });
+  if (!$('techPanel').hidden) await loadTechTree();
+}
+
+async function startCustomNewGame() {
+  const nationName = $('customNationName')?.value?.trim() || '';
+  const motto = $('customNationMotto')?.value?.trim() || '';
+  const useDefaultCiv = $('customCivDefault')?.checked ?? true;
+  const civCount = useDefaultCiv ? null : Number($('customCivCount')?.value || 10);
+  const resourceScale = Number($('customResourceScale')?.value || 1.0);
+  closeEraPicker();
+  $('gameOverOverlay').hidden = true;
+  hasAutoCenteredOnPlayer = false;
+  await run(async () => {
+    const result = await post('/api/world/new-game-custom', {
+      startEra: _selectedStartEra || 'ancient',
+      nationName: nationName || null,
+      motto: motto || null,
+      archetype: _selectedArchetype || 'BALANCED',
+      civCount,
+      resourceScale,
+    });
+    if (result && result.error) {
+      showError('自定义建国失败：' + result.error);
+      return;
+    }
+    SoundFX.expand();
+    showNotice(result && result.result ? result.result : '自定义帝国已建国！', 5500);
     notifyWorldReset();
   });
   if (!$('techPanel').hidden) await loadTechTree();
@@ -2139,9 +2190,11 @@ function renderLedgerModal() {
     const stance = escapeHtml(e.stance || 'neutral');
     const stanceLabel = STANCE_LABELS[e.stance] || '中立';
     const relText = isSelf ? '—' : `${e.relation >= 0 ? '+' : ''}${e.relation} · ${stanceLabel}`;
+    const vassalTag = (e.suzerainCivId && Number(e.suzerainCivId) > 0)
+      ? ' <span class="vassal-badge">⛓ 附庸</span>' : '';
     tr.innerHTML =
       `<td>${e.rank}</td>` +
-      `<td><b>${escapeHtml(e.name)}</b> <span style="opacity:0.7;font-size:11px;">(${escapeHtml(e.personality || '-')})</span></td>` +
+      `<td><b>${escapeHtml(e.name)}</b>${vassalTag} <span style="opacity:0.7;font-size:11px;">(${escapeHtml(e.personality || '-')})</span></td>` +
       `<td>${escapeHtml(e.era || '-')}</td>` +
       `<td>${num(e.population)}</td>` +
       `<td>${num(e.techLevel)}</td>` +
@@ -2180,6 +2233,17 @@ function renderLedgerModal() {
         }
       });
       ops.appendChild(negBtn);
+      const tagBtn = document.createElement('button');
+      tagBtn.type = 'button';
+      tagBtn.className = 'btn-tag-switch';
+      tagBtn.textContent = '切换执政';
+      tagBtn.addEventListener('click', async () => {
+        const ok = await openConfirmModal('切换执政国家', `确定接管并切换执政「${e.name}」吗？（P社式实时切国，可随时切回）`, '确认接管', '取消');
+        if (!ok) return;
+        closeLedgerModal();
+        await switchToCiv(e.civId, e.name);
+      });
+      ops.appendChild(tagBtn);
     }
     tbody.appendChild(tr);
   }
@@ -2263,6 +2327,32 @@ function renderRegionQuickActions(detail, regionObj) {
         proposeDiplomacy(ownerId, detail.ownerCivName || ('文明-' + ownerId), 'alliance');
       }
     });
+    addBtn('⚡ 通牒割地', 'qa-ultimatum', async () => {
+      const ok = await openConfirmModal(
+        `向「${detail.ownerCivName || ownerId}」发出最后通牒`,
+        `强迫对方和平割让「${detail.name || rid}」？（若实力比不足，关系 -45 并直接拉响战火！）`,
+        '发出通牒', '取消'
+      );
+      if (!ok) return;
+      try {
+        const res = await post('/api/governance/ultimatum', {
+          sessionId: sessionId || '',
+          targetCivId: ownerId,
+          demandType: 'DEMAND_REGION',
+          regionId: rid,
+        });
+        if (res && res.ok) {
+          if (res.accepted) SoundFX.expand(); else SoundFX.war();
+          showNotice(res.message || '通牒已送达', 4500);
+          await refresh();
+          onRegionClick(rid);
+        } else {
+          showError((res && res.message) || '通牒失败');
+        }
+      } catch (err) {
+        showError('通牒失败：' + err.message);
+      }
+    });
   } else if (ownerId === playerCivId) {
     const td = (detail && detail.terrainDetail) || {};
     const fortBonus = Number(td.fortBonus || 0);
@@ -2300,6 +2390,31 @@ function renderRegionQuickActions(detail, regionObj) {
     addBtn('🌾 开仓赈济 (10粮)', 'qa-gov', () => runGov(withSession(`/api/governance/region/${rid}/pacify`), 'POST', {}));
     const ownedCount = (lastRegions || []).filter((r) => r && r.ownerCivId === playerCivId).length;
     if (ownedCount > 1) {
+      addBtn('👑 分封附庸', 'qa-vassal', async () => {
+        const vName = await openInputModal(
+          `将「${detail.name || rid}」分封为附庸国`,
+          '输入附庸国/自治领名称（年进贡 粮+1.2 产+1.2 军+0.8，本国民怨 -10）',
+          `${detail.name || rid}自治领`,
+          `${detail.name || rid}自治领`
+        );
+        if (vName === null) return;
+        try {
+          const res = await post(`/api/governance/region/${rid}/release-vassal`, {
+            sessionId: sessionId || '',
+            name: vName.trim(),
+          });
+          if (res && res.ok) {
+            SoundFX.expand();
+            showNotice(res.message || '已分封附庸国！', 4000);
+            await refresh();
+            onRegionClick(rid);
+          } else {
+            showError((res && res.message) || '分封失败');
+          }
+        } catch (err) {
+          showError('分封失败：' + err.message);
+        }
+      });
       addBtn('🎁 和平赠地', 'qa-gov', async () => {
         const others = ((lastWorldState && lastWorldState.civilizations) || [])
           .filter((c) => c && c.population > 0 && Number(c.id) !== playerCivId);
@@ -2780,7 +2895,7 @@ function computeMapSignature(regions) {
     for (let i = 0; i < regions.length; i++) {
       const r = regions[i];
       if (!r) continue;
-      sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}`;
+      sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}:${r.fortBonus || 0}:${r.infraLevel || 0}:${r.isCapital ? 1 : 0}:${r.suzerainCivId || 0}`;
       if (currentLens === 'climate') {
         sig += `:${r.climate || ''}:${Math.round(Number(r.localTemp) || 0)}`;
       } else if (currentLens === 'diplomacy') {
@@ -2985,6 +3100,7 @@ function renderMainMap(regions, force = false) {
     _regionCentersReady = true;
   }
   renderYieldOverlay(regions);
+  renderStrategicOverlay(regions);
   renderCivLabels(regions);
   if (_selectedRegionId != null) renderSelectedRegionHighlight(_selectedRegionId);
   for (const fn of _mapOverlayCallbacks) {
@@ -3167,6 +3283,84 @@ function renderYieldOverlay(regions) {
   layer.appendChild(frag);
 }
 
+function renderStrategicOverlay(regions) {
+  const layer = $('mapStrategicLayer');
+  if (!layer) return;
+  layer.textContent = '';
+  const list = Array.isArray(regions) ? regions : [];
+  if (list.length === 0) return;
+
+  const capByCiv = new Map();
+  for (const r of list) {
+    if (r && r.explored !== false && r.ownerCivId > 0 && r.isCapital) {
+      const c = REGION_CENTERS[r.id];
+      if (c) capByCiv.set(Number(r.ownerCivId), { x: c.x, y: c.y, suzerainCivId: Number(r.suzerainCivId || 0) });
+    }
+  }
+
+  const frag = document.createDocumentFragment();
+  // 附庸-宗主金色虚线（零 SVG filter 保丝滑）
+  for (const [cid, info] of capByCiv.entries()) {
+    if (info.suzerainCivId > 0 && info.suzerainCivId !== cid) {
+      const suz = capByCiv.get(info.suzerainCivId);
+      if (suz) {
+        const path = document.createElementNS(SVG_NS, 'path');
+        const mx = (info.x + suz.x) / 2;
+        const my = (info.y + suz.y) / 2 - 14;
+        path.setAttribute('d', `M ${info.x.toFixed(1)} ${info.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${suz.x.toFixed(1)} ${suz.y.toFixed(1)}`);
+        path.setAttribute('class', 'strategic-vassal-link');
+        frag.appendChild(path);
+      }
+    }
+  }
+
+  // 首都金星 / 要塞盾牌 / 基建菱形
+  for (const r of list) {
+    if (!r || r.explored === false) continue;
+    const c = REGION_CENTERS[r.id];
+    if (!c) continue;
+    if (r.isCapital && r.ownerCivId > 0) {
+      const star = document.createElementNS(SVG_NS, 'text');
+      star.setAttribute('x', c.x.toFixed(1));
+      star.setAttribute('y', (c.y - 11.5).toFixed(1));
+      star.setAttribute('fill', playerCivId != null && r.ownerCivId === playerCivId ? '#ffd466' : '#e0eaf8');
+      star.setAttribute('class', 'strategic-cap-star');
+      star.textContent = '★';
+      frag.appendChild(star);
+    }
+    const fort = Number(r.fortBonus || 0);
+    if (fort > 0) {
+      const fg = document.createElementNS(SVG_NS, 'g');
+      fg.setAttribute('transform', `translate(${(c.x - 16).toFixed(1)}, ${(c.y + 10.5).toFixed(1)})`);
+      const bg = document.createElementNS(SVG_NS, 'rect');
+      bg.setAttribute('x', '-10');
+      bg.setAttribute('y', '-4.2');
+      bg.setAttribute('width', '20');
+      bg.setAttribute('height', '8.4');
+      bg.setAttribute('rx', '3');
+      bg.setAttribute('class', 'strategic-fort-badge-bg');
+      const txt = document.createElementNS(SVG_NS, 'text');
+      txt.setAttribute('class', 'strategic-fort-badge-txt');
+      txt.textContent = `🛡${fort}`;
+      fg.appendChild(bg);
+      fg.appendChild(txt);
+      frag.appendChild(fg);
+    }
+    const infra = Number(r.infraLevel || 0);
+    if (infra > 0) {
+      for (let i = 0; i < Math.min(3, infra); i++) {
+        const dx = c.x + 12 + i * 5.2;
+        const dy = c.y + 10.5;
+        const poly = document.createElementNS(SVG_NS, 'polygon');
+        poly.setAttribute('points', `${dx},${dy - 2.6} ${dx + 2.4},${dy} ${dx},${dy + 2.6} ${dx - 2.4},${dy}`);
+        poly.setAttribute('class', 'strategic-infra-dot');
+        frag.appendChild(poly);
+      }
+    }
+  }
+  layer.appendChild(frag);
+}
+
 function renderCivLabels(regions) {
   const layer = $('civLabelLayer');
   if (!layer) return;
@@ -3178,9 +3372,10 @@ function renderCivLabels(regions) {
     if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
     let g = groups.get(r.ownerCivId);
     if (!g) {
-      g = { id: r.ownerCivId, name: r.ownerCivName || ('文明-' + r.ownerCivId), sumX: 0, sumY: 0, count: 0 };
+      g = { id: r.ownerCivId, name: r.ownerCivName || ('文明-' + r.ownerCivId), sumX: 0, sumY: 0, count: 0, isVassal: false };
       groups.set(r.ownerCivId, g);
     }
+    if (Number(r.suzerainCivId || 0) > 0) g.isVassal = true;
     g.sumX += c.x;
     g.sumY += c.y;
     g.count += 1;
@@ -3189,7 +3384,7 @@ function renderCivLabels(regions) {
   for (const g of groups.values()) {
     const isPlayer = playerCivId != null && g.id === playerCivId;
     const cx = g.sumX / g.count;
-    const cy = (g.sumY / g.count) - 10;
+    const cy = (g.sumY / g.count) - 20;
     const fontSize = Math.min(11.5, Math.max(7.5, 7.2 + g.count * 0.7));
     const txt = document.createElementNS(SVG_NS, 'text');
     txt.setAttribute('x', cx.toFixed(1));
@@ -3198,7 +3393,8 @@ function renderCivLabels(regions) {
     txt.setAttribute('dominant-baseline', 'middle');
     txt.setAttribute('font-size', fontSize.toFixed(1));
     txt.setAttribute('class', isPlayer ? 'civ-map-label self' : 'civ-map-label');
-    txt.textContent = `${isPlayer ? '♛ ' : '★ '}${g.name}`;
+    const icon = g.isVassal ? '⛓ ' : (isPlayer ? '♛ ' : '★ ');
+    txt.textContent = `${icon}${g.name}`;
     frag.appendChild(txt);
   }
   layer.appendChild(frag);
@@ -3497,6 +3693,25 @@ function initMapEvents() {
   $('govAidBtn')?.addEventListener('click', () => runGovForeignOp('FOREIGN_AID'));
   $('govSanctionBtn')?.addEventListener('click', () => runGovForeignOp('SANCTION'));
   $('govInstigateBtn')?.addEventListener('click', () => runGovForeignOp('INSTIGATE'));
+  $('govProxyBtn')?.addEventListener('click', () => runGovForeignOp('PROXY_ARMS'));
+  $('govUltimatumBtn')?.addEventListener('click', runGovUltimatum);
+
+  // 自定义建国工坊绑定
+  $('customRandomNameBtn')?.addEventListener('click', () => {
+    const pick = RANDOM_NATION_NAMES[Math.floor(Math.random() * RANDOM_NATION_NAMES.length)];
+    if ($('customNationName')) $('customNationName').value = pick;
+  });
+  document.querySelectorAll('.archetype-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      _selectedArchetype = card.dataset.arch || 'BALANCED';
+      document.querySelectorAll('.archetype-card').forEach((c) => c.classList.remove('active'));
+      card.classList.add('active');
+    });
+  });
+  $('customCivDefault')?.addEventListener('change', syncCustomCivSliderUi);
+  $('customCivCount')?.addEventListener('input', syncCustomCivSliderUi);
+  $('startDefaultEraBtn')?.addEventListener('click', () => startNewGame(_selectedStartEra || 'ancient'));
+  $('startCustomGameBtn')?.addEventListener('click', startCustomNewGame);
 
   $('openLedgerModal')?.addEventListener('click', openLedgerModal);
   $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
@@ -5361,6 +5576,38 @@ function renderGovernanceModal() {
       `<span class="eco-chip">生效国策 ${b.activeDecreeCount ?? 0}/8</span>`;
   }
 
+  // 国家紧急红钮栏
+  const emBar = $('govEmergencyBar');
+  if (emBar) {
+    emBar.textContent = '';
+    const em = st.emergency || {};
+    const bondLeft = Number(em.bondYearsLeft || 0);
+    const mobLeft = Number(em.mobilizationYearsLeft || 0);
+    const martial = Boolean(em.martialLawActive);
+
+    const makeEmBtn = (label, active, disabled, action) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'gov-emergency-btn' + (active ? ' active' : '');
+      b.disabled = disabled;
+      b.textContent = label;
+      b.addEventListener('click', () => runGovEmergency(action));
+      emBar.appendChild(b);
+    };
+    makeEmBtn(
+      bondLeft > 0 ? `💸 主权国债偿还中（剩 ${bondLeft} 年）` : '💸 发行主权国债 (产+28 粮+24 军+18)',
+      bondLeft > 0, bondLeft > 0, 'EMERGENCY_BOND'
+    );
+    makeEmBtn(
+      mobLeft > 0 ? `🚨 全国总动员中（剩 ${mobLeft} 年）` : '🚨 全国总动员 (军+35 · 6年战时 Buff)',
+      mobLeft > 0, mobLeft > 0, 'GENERAL_MOBILIZATION'
+    );
+    makeEmBtn(
+      martial ? '🛑 解除全国戒严（当前军管维稳中）' : '🛑 宣布全国戒严 (冻结危机/罢工 · 信誉-6)',
+      martial, false, 'MARTIAL_LAW'
+    );
+  }
+
   // 六大政策杠杆
   const grid = $('govLeversGrid');
   if (grid) {
@@ -5459,9 +5706,64 @@ function renderGovernanceModal() {
     }
   }
 
+  // 附庸国与宗主国状态
+  const vSec = $('govVassalSection');
+  if (vSec) {
+    vSec.textContent = '';
+    if (st.suzerainCivId && Number(st.suzerainCivId) > 0) {
+      const banner = document.createElement('div');
+      banner.className = 'gov-vassal-banner';
+      banner.innerHTML = `<span>⛓ 当前我国处于宗主国 <b>${escapeHtml(st.suzerainName || ('文明-' + st.suzerainCivId))}</b> 管辖之下（每年进贡）。</span>`;
+      const indepBtn = document.createElement('button');
+      indepBtn.type = 'button';
+      indepBtn.className = 'btn-war-sm';
+      indepBtn.textContent = '⚔ 宣布独立';
+      indepBtn.addEventListener('click', runGovIndependence);
+      banner.appendChild(indepBtn);
+      vSec.appendChild(banner);
+    }
+    const vassals = Array.isArray(st.vassals) ? st.vassals : [];
+    const header = document.createElement('div');
+    header.className = 'exp-section-title';
+    header.textContent = `下辖附庸国（${vassals.length}）· 可在地图点击己方非首都行省「👑 分封附庸」或通过「最后通牒」逼迫称臣`;
+    vSec.appendChild(header);
+    if (vassals.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'opacity:0.7;font-size:12px;padding:4px 0 6px;';
+      empty.textContent = '暂无附庸国。';
+      vSec.appendChild(empty);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'gov-vassal-list';
+      for (const v of vassals) {
+        const card = document.createElement('div');
+        card.className = 'gov-vassal-card';
+        card.innerHTML =
+          `<div class="gov-vassal-card-head"><span>⛓ ${escapeHtml(v.name)}</span><span>关系 ${v.relation >= 0 ? '+' : ''}${v.relation}</span></div>` +
+          `<div style="opacity:0.86;">领土 ${v.territoryCount} · 人口 ${num(v.population)} · 岁贡 粮+${v.tributeFood}/产+${v.tributeProd}/军+${v.tributeMil}</div>`;
+        const ops = document.createElement('div');
+        ops.className = 'gov-vassal-card-ops';
+        const annexBtn = document.createElement('button');
+        annexBtn.type = 'button';
+        annexBtn.className = 'btn-primary-gold';
+        annexBtn.textContent = '和平吞并 (15点)';
+        annexBtn.addEventListener('click', () => runGovVassalAction(v.civId, v.name, 'annex'));
+        const libBtn = document.createElement('button');
+        libBtn.type = 'button';
+        libBtn.textContent = '释放独立 (信誉+8)';
+        libBtn.addEventListener('click', () => runGovVassalAction(v.civId, v.name, 'liberate'));
+        ops.appendChild(annexBtn);
+        ops.appendChild(libBtn);
+        card.appendChild(ops);
+        list.appendChild(card);
+      }
+      vSec.appendChild(list);
+    }
+  }
+
   // 国际暗棋目标下拉
   const others = Array.isArray(st.otherCivs) ? st.otherCivs : [];
-  ['govAidTarget', 'govSanctionTarget', 'govInstigateA', 'govInstigateB'].forEach((id, idx) => {
+  ['govAidTarget', 'govSanctionTarget', 'govInstigateA', 'govInstigateB', 'govUltimatumTarget', 'govProxyBeneficiary', 'govProxyRival'].forEach((id) => {
     const sel = $(id);
     if (!sel) return;
     const prev = sel.value;
@@ -5480,7 +5782,7 @@ function renderGovernanceModal() {
       sel.appendChild(op);
     });
     if (prev && others.some((c) => String(c.civId) === prev)) sel.value = prev;
-    else if (id === 'govInstigateB' && others.length > 1) sel.value = String(others[1].civId);
+    else if ((id === 'govInstigateB' || id === 'govProxyRival') && others.length > 1) sel.value = String(others[1].civId);
   });
 }
 
@@ -5593,6 +5895,9 @@ async function runGovForeignOp(opType) {
   else if (opType === 'INSTIGATE') {
     targetCivId = Number($('govInstigateA')?.value || 0);
     secondCivId = Number($('govInstigateB')?.value || 0);
+  } else if (opType === 'PROXY_ARMS') {
+    targetCivId = Number($('govProxyBeneficiary')?.value || 0);
+    secondCivId = Number($('govProxyRival')?.value || 0);
   }
   if (!targetCivId) {
     showError('请先选择有效的外国目标');
@@ -5616,6 +5921,86 @@ async function runGovForeignOp(opType) {
     }
   } catch (err) {
     showError('国际操作失败：' + err.message);
+  }
+}
+
+async function runGovEmergency(action) {
+  try {
+    const res = await post('/api/governance/emergency', { sessionId: sessionId || '', action });
+    if (res && res.ok) {
+      if (action === 'MARTIAL_LAW') SoundFX.war(); else SoundFX.expand();
+      showNotice(res.message || '应急指令已执行', 4200);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '执行应急指令失败');
+    }
+  } catch (err) {
+    showError('执行应急指令失败：' + err.message);
+  }
+}
+
+async function runGovUltimatum() {
+  const targetCivId = Number($('govUltimatumTarget')?.value || 0);
+  const demandType = $('govUltimatumType')?.value || 'DEMAND_REGION';
+  if (!targetCivId) { showError('请先选择有效的外国目标'); return; }
+  const ok = await openConfirmModal('发出最后通牒', '对方将依据综合军力对比与我国信誉决定屈服还是开战。确认发送？', '发出通牒', '取消');
+  if (!ok) return;
+  try {
+    const res = await post('/api/governance/ultimatum', {
+      sessionId: sessionId || '', targetCivId, demandType, regionId: null,
+    });
+    if (res && res.ok) {
+      if (res.accepted) SoundFX.expand(); else SoundFX.war();
+      showNotice(res.message || '最后通牒已答复', 4800);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '最后通牒失败');
+    }
+  } catch (err) {
+    showError('最后通牒失败：' + err.message);
+  }
+}
+
+async function runGovVassalAction(vassalCivId, name, action) {
+  const label = action === 'annex' ? `和平吞并附庸「${name}」` : `释放附庸「${name}」独立`;
+  const ok = await openConfirmModal(label, `确定执行「${label}」吗？`, '确认执行', '取消');
+  if (!ok) return;
+  try {
+    const res = await post(withSession(`/api/governance/vassal/${vassalCivId}/${action}`), {});
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '操作已完成', 4000);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '操作失败');
+    }
+  } catch (err) {
+    showError('附庸操作失败：' + err.message);
+  }
+}
+
+async function runGovIndependence() {
+  const ok = await openConfirmModal('宣布独立', '确定脱离宗主国独立吗？（双边关系 -35，威望 +15）', '宣布独立', '取消');
+  if (!ok) return;
+  try {
+    const res = await post(withSession('/api/governance/independence'), {});
+    if (res && res.ok) {
+      SoundFX.war();
+      showNotice(res.message || '已宣布独立！', 4000);
+      if (res.state) _govState = res.state;
+      renderGovernanceModal();
+      await refresh();
+    } else {
+      showError((res && res.message) || '独立宣言失败');
+    }
+  } catch (err) {
+    showError('独立宣言失败：' + err.message);
   }
 }
 
