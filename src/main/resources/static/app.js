@@ -1644,7 +1644,250 @@ const TERRAIN_LABELS = {
 
 let terrainDefs = DEFAULT_TERRAINS.slice();
 let terrainById = new Map(terrainDefs.map((t) => [t.id, t]));
-let currentLens = 'terrain'; // 'terrain' | 'political' | 'defense' | 'climate'
+let currentLens = 'terrain'; // 'terrain' | 'political' | 'defense' | 'climate' | 'diplomacy'
+let _ledgerCache = [];
+let _ledgerByCivId = new Map();
+
+const DIPLOMACY_COLORS = {
+  self: '#d9a441',
+  allied: '#2ecc71',
+  friendly: '#4aa3df',
+  neutral: '#64748b',
+  hostile: '#d94343',
+  war: '#d94343',
+  diplomacy: '#9b72cf',
+};
+
+const DIPLOMACY_LEGEND = [
+  { id: 'self', label: '己方帝国', colorHex: '#d9a441', desc: '玩家当前控制的疆域（帝王金）' },
+  { id: 'allied', label: '同盟邦国', colorHex: '#2ecc71', desc: '已缔结同盟，共同防御并共享战略利益' },
+  { id: 'friendly', label: '友好邻邦', colorHex: '#4aa3df', desc: '关系 ≥ +25，利于贸易与结盟谈判' },
+  { id: 'neutral', label: '中立列强', colorHex: '#64748b', desc: '态度尚不明朗，可主动外交拉拢' },
+  { id: 'hostile', label: '敌对/交战', colorHex: '#d94343', desc: '关系 ≤ -30 或正处于战争状态' },
+];
+
+function civStanceForMap(ownerId) {
+  if (!ownerId) return 'unowned';
+  if (playerCivId != null && ownerId === playerCivId) return 'self';
+  const entry = _ledgerByCivId.get(Number(ownerId));
+  if (entry && entry.stance) return entry.stance;
+  return diplomaticStanceOf(Number(ownerId));
+}
+
+function diplomacyRegionColor(region) {
+  const ownerId = region ? (region.ownerCivId || 0) : 0;
+  if (!ownerId) return '#324152';
+  const stance = civStanceForMap(ownerId);
+  return DIPLOMACY_COLORS[stance] || DIPLOMACY_COLORS.neutral;
+}
+
+async function loadLedger(refreshMap = false) {
+  try {
+    const data = await api(withSession('/api/world/ledger'), { cache: 'no-store' });
+    const entries = (data && Array.isArray(data.entries)) ? data.entries : [];
+    _ledgerCache = entries;
+    _ledgerByCivId = new Map(entries.map((e) => [Number(e.civId), e]));
+    if (!$('ledgerModal')?.hidden) renderLedgerModal();
+    if (refreshMap && currentLens === 'diplomacy' && lastRegions.length > 0 && mapSvgSource) {
+      renderMiniMap(lastRegions, true);
+      renderMainMap(lastRegions, true);
+    }
+    return entries;
+  } catch (e) {
+    return _ledgerCache;
+  }
+}
+
+function openLedgerModal() {
+  const modal = $('ledgerModal');
+  if (!modal) return;
+  modal.hidden = false;
+  renderLedgerModal();
+  loadLedger(false);
+}
+
+function closeLedgerModal() {
+  const modal = $('ledgerModal');
+  if (modal) modal.hidden = true;
+}
+
+const STANCE_LABELS = {
+  self: '己方',
+  allied: '同盟',
+  friendly: '友好',
+  neutral: '中立',
+  hostile: '敌对',
+};
+
+function renderLedgerModal() {
+  const tbody = $('ledgerTableBody');
+  if (!tbody) return;
+  tbody.textContent = '';
+  if (!Array.isArray(_ledgerCache) || _ledgerCache.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;opacity:0.7;">暂无列强数据，点击刷新重试</td></tr>';
+    return;
+  }
+  for (const e of _ledgerCache) {
+    const tr = document.createElement('tr');
+    const isSelf = e.stance === 'self' || (playerCivId != null && Number(e.civId) === playerCivId);
+    if (isSelf) tr.className = 'is-self';
+    const stance = escapeHtml(e.stance || 'neutral');
+    const stanceLabel = STANCE_LABELS[e.stance] || '中立';
+    const relText = isSelf ? '—' : `${e.relation >= 0 ? '+' : ''}${e.relation} · ${stanceLabel}`;
+    tr.innerHTML =
+      `<td>${e.rank}</td>` +
+      `<td><b>${escapeHtml(e.name)}</b> <span style="opacity:0.7;font-size:11px;">(${escapeHtml(e.personality || '-')})</span></td>` +
+      `<td>${escapeHtml(e.era || '-')}</td>` +
+      `<td>${num(e.population)}</td>` +
+      `<td>${num(e.techLevel)}</td>` +
+      `<td>${e.territoryCount}</td>` +
+      `<td><b>${num(e.powerScore)}</b></td>` +
+      `<td>${e.credibility}/100</td>` +
+      `<td><span class="ledger-stance ${stance}">${escapeHtml(relText)}</span></td>` +
+      `<td class="ledger-ops"></td>`;
+    const ops = tr.querySelector('.ledger-ops');
+    const locBtn = document.createElement('button');
+    locBtn.type = 'button';
+    locBtn.textContent = '定位';
+    locBtn.addEventListener('click', () => {
+      closeLedgerModal();
+      focusCivilization(e.civId, e.name);
+    });
+    ops.appendChild(locBtn);
+    if (!isSelf) {
+      const chatBtn = document.createElement('button');
+      chatBtn.type = 'button';
+      chatBtn.textContent = '私聊';
+      chatBtn.addEventListener('click', () => {
+        closeLedgerModal();
+        openDirectChatWith(e.civId, e.name);
+      });
+      ops.appendChild(chatBtn);
+      const negBtn = document.createElement('button');
+      negBtn.type = 'button';
+      negBtn.textContent = '谈判';
+      negBtn.addEventListener('click', () => {
+        closeLedgerModal();
+        if (typeof window.PlanetOpenIntrigue === 'function') {
+          window.PlanetOpenIntrigue('neg', e.civId);
+        } else {
+          proposeDiplomacy(e.civId, e.name, 'alliance');
+        }
+      });
+      ops.appendChild(negBtn);
+    }
+    tbody.appendChild(tr);
+  }
+}
+
+function findBorderingOwnedRegion(regionId) {
+  if (!playerCivId || !Array.isArray(lastRegions)) return null;
+  const target = lastRegions.find((r) => r && r.id === Number(regionId));
+  if (!target) return null;
+  const nbrs = Array.isArray(target.neighbors) && target.neighbors.length > 0
+    ? target.neighbors
+    : (REGION_NEIGHBORS[target.id] || []);
+  for (const nid of nbrs) {
+    const r = lastRegions.find((x) => x && x.id === Number(nid));
+    if (r && r.ownerCivId === playerCivId) return r;
+  }
+  return null;
+}
+
+function renderRegionQuickActions(detail, regionObj) {
+  const box = $('regionQuickActions');
+  if (!box) return;
+  box.textContent = '';
+  const rid = Number(detail && detail.id);
+  const ownerId = Number((detail && detail.ownerCivId) || 0);
+  if (!rid || !playerCivId) {
+    box.hidden = true;
+    return;
+  }
+  const addBtn = (label, cls, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener('click', onClick);
+    box.appendChild(b);
+  };
+  const borderOwned = findBorderingOwnedRegion(rid);
+
+  if (ownerId === 0 && borderOwned) {
+    addBtn('🏴 拓荒占领 (12粮/产)', 'qa-expand', async () => {
+      try {
+        const res = await post(withSession(`/api/world/regions/${rid}/expand`), {});
+        if (res && res.ok) {
+          showNotice(res.message || '拓荒成功！', 3000);
+          await refresh();
+          onRegionClick(rid);
+        } else {
+          showError((res && res.message) || '拓荒失败');
+        }
+      } catch (err) {
+        showError('拓荒失败：' + err.message);
+      }
+    });
+  } else if (ownerId > 0 && ownerId !== playerCivId) {
+    if (borderOwned) {
+      addBtn('⚔ 发起围城', 'qa-siege', async () => {
+        try {
+          const res = await post('/api/war/campaign', {
+            sessionId: playerSessionId || '',
+            fromRegionId: borderOwned.id,
+            targetRegionId: rid,
+          });
+          if (res && res.ok) {
+            showNotice(res.message || '已发起围城战役！', 3200);
+            await refresh();
+          } else {
+            showError((res && (res.message || res.error)) || '发起围城失败');
+          }
+        } catch (err) {
+          showError('发起围城失败：' + err.message);
+        }
+      });
+    }
+    addBtn('📜 上谈判桌', '', () => {
+      if (typeof window.PlanetOpenIntrigue === 'function') {
+        window.PlanetOpenIntrigue('neg', ownerId);
+      } else {
+        proposeDiplomacy(ownerId, detail.ownerCivName || ('文明-' + ownerId), 'alliance');
+      }
+    });
+  } else if (ownerId === playerCivId) {
+    const terr = String((regionObj && regionObj.terrain) || (detail.terrainDetail && detail.terrainDetail.terrain) || 'plains').toLowerCase();
+    const runGeo = async (projectType, okMsg) => {
+      try {
+        const res = await post('/api/geo/project', {
+          sessionId: playerSessionId || '',
+          projectType,
+          regionId: rid,
+          targetRegionId: null,
+        });
+        if (res && res.ok) {
+          showNotice(res.message || okMsg, 3200);
+          await refresh();
+          onRegionClick(rid);
+        } else {
+          showError((res && (res.message || res.error)) || '工程建造失败');
+        }
+      } catch (err) {
+        showError('工程建造失败：' + err.message);
+      }
+    };
+    if (terr === 'desert') {
+      addBtn('🌱 沙漠绿化 (15产)', 'qa-eco', () => runGeo('GREENING', '沙漠绿化成功！'));
+    }
+    if (['plains', 'desert', 'mountain', 'tundra'].includes(terr)) {
+      addBtn('🌳 生态造林 (12产)', 'qa-eco', () => runGeo('REFOREST', '生态造林完成！'));
+    }
+    addBtn('⚡ 清洁能源 (18产10科)', 'qa-eco', () => runGeo('CLEAN_ENERGY', '清洁能源网建成！'));
+  }
+
+  box.hidden = box.children.length === 0;
+}
 let showYieldOverlay = true;
 let mapDecorBuilt = false;
 
@@ -1726,7 +1969,23 @@ function renderTerrainLegend() {
   const titleEl = $('terrainLegendTitle');
   const scale = $('defenseScaleNote');
   const cScale = $('climateScaleNote');
+  const dScale = $('diplomacyScaleNote');
   if (!body) return;
+
+  if (currentLens === 'diplomacy') {
+    if (titleEl) titleEl.textContent = '外交姿态镜片图例';
+    body.innerHTML = DIPLOMACY_LEGEND.map((d) => (
+      `<div class="legend-row">` +
+        `<span class="legend-swatch climate-swatch" style="background:${escapeHtml(d.colorHex)}" aria-hidden="true"></span>` +
+        `<span class="legend-name">${escapeHtml(d.label)}</span>` +
+        `<div class="legend-desc">${escapeHtml(d.desc)}</div>` +
+      `</div>`
+    )).join('');
+    if (scale) scale.hidden = true;
+    if (cScale) cScale.hidden = true;
+    if (dScale) dScale.hidden = false;
+    return;
+  }
 
   if (currentLens === 'climate') {
     if (titleEl) titleEl.textContent = '六大气候带数值图例';
@@ -1751,6 +2010,7 @@ function renderTerrainLegend() {
     }).join('');
     if (scale) scale.hidden = true;
     if (cScale) cScale.hidden = false;
+    if (dScale) dScale.hidden = true;
     return;
   }
 
@@ -1782,6 +2042,7 @@ function renderTerrainLegend() {
 
   if (scale) scale.hidden = currentLens !== 'defense';
   if (cScale) cScale.hidden = true;
+  if (dScale) dScale.hidden = true;
 }
 
 function defenseHeatColor(rt) {
@@ -1996,6 +2257,7 @@ function miniRegionFill(region) {
   if (region && region.explored === false) return FOG_COLOR;
   const rt = resolveRegionTerrain(region);
   const ownerId = region ? region.ownerCivId : 0;
+  if (currentLens === 'diplomacy') return diplomacyRegionColor(region);
   if (currentLens === 'climate') return climateRegionColor(region);
   if (currentLens === 'defense') return defenseHeatColor(rt);
   if (currentLens === 'political' && ownerId) return colorForCiv(ownerId);
@@ -2045,6 +2307,8 @@ function computeMapSignature(regions) {
       sig += `;${r.id}:${r.ownerCivId || 0}:${r.explored === false ? 0 : 1}:${r.terrain || ''}:${r.strategicResource || ''}`;
       if (currentLens === 'climate') {
         sig += `:${r.climate || ''}:${Math.round(Number(r.localTemp) || 0)}`;
+      } else if (currentLens === 'diplomacy') {
+        sig += `:${civStanceForMap(r.ownerCivId || 0)}`;
       }
     }
   }
@@ -2155,7 +2419,10 @@ function renderMainMap(regions, force = false) {
 
     let tintFill = null;
     let tintOpacity = 0;
-    if (currentLens === 'climate') {
+    if (currentLens === 'diplomacy') {
+      tintFill = diplomacyRegionColor(region);
+      tintOpacity = ownerId ? 0.66 : 0.34;
+    } else if (currentLens === 'climate') {
       tintFill = climateRegionColor(region);
       tintOpacity = 0.62;
     } else if (currentLens === 'defense') {
@@ -2242,6 +2509,7 @@ function renderMainMap(regions, force = false) {
     _regionCentersReady = true;
   }
   renderYieldOverlay(regions);
+  renderCivLabels(regions);
   for (const fn of _mapOverlayCallbacks) {
     try { fn(regions); } catch (e) { /* ignore overlay errors */ }
   }
@@ -2420,12 +2688,52 @@ function renderYieldOverlay(regions) {
   layer.appendChild(frag);
 }
 
+function renderCivLabels(regions) {
+  const layer = $('civLabelLayer');
+  if (!layer) return;
+  layer.textContent = '';
+  const groups = new Map();
+  for (const r of Array.isArray(regions) ? regions : []) {
+    if (!r || r.explored === false || !r.ownerCivId || r.ownerCivId <= 0) continue;
+    const c = REGION_CENTERS[r.id];
+    if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
+    let g = groups.get(r.ownerCivId);
+    if (!g) {
+      g = { id: r.ownerCivId, name: r.ownerCivName || ('文明-' + r.ownerCivId), sumX: 0, sumY: 0, count: 0 };
+      groups.set(r.ownerCivId, g);
+    }
+    g.sumX += c.x;
+    g.sumY += c.y;
+    g.count += 1;
+  }
+  const frag = document.createDocumentFragment();
+  for (const g of groups.values()) {
+    const isPlayer = playerCivId != null && g.id === playerCivId;
+    const cx = g.sumX / g.count;
+    const cy = (g.sumY / g.count) - 10;
+    const fontSize = Math.min(11.5, Math.max(7.5, 7.2 + g.count * 0.7));
+    const txt = document.createElementNS(SVG_NS, 'text');
+    txt.setAttribute('x', cx.toFixed(1));
+    txt.setAttribute('y', cy.toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('dominant-baseline', 'middle');
+    txt.setAttribute('font-size', fontSize.toFixed(1));
+    txt.setAttribute('class', isPlayer ? 'civ-map-label self' : 'civ-map-label');
+    txt.textContent = `${isPlayer ? '♛ ' : '★ '}${g.name}`;
+    frag.appendChild(txt);
+  }
+  layer.appendChild(frag);
+}
+
 function setMapLens(lens) {
   currentLens = lens;
   document.querySelectorAll('[data-lens]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.lens === lens);
   });
   renderTerrainLegend();
+  if (lens === 'diplomacy') {
+    loadLedger(true);
+  }
   if (lastRegions.length > 0 && mapSvgSource) {
     renderMiniMap(lastRegions, true);
     renderMainMap(lastRegions, true);
@@ -2688,6 +2996,13 @@ function initMapEvents() {
   $('lensPolitical').addEventListener('click', () => setMapLens('political'));
   $('lensDefense').addEventListener('click', () => setMapLens('defense'));
   $('lensClimate')?.addEventListener('click', () => setMapLens('climate'));
+  $('lensDiplomacy')?.addEventListener('click', () => setMapLens('diplomacy'));
+  $('openLedgerModal')?.addEventListener('click', openLedgerModal);
+  $('closeLedgerModal')?.addEventListener('click', closeLedgerModal);
+  $('refreshLedgerBtn')?.addEventListener('click', () => loadLedger(true));
+  $('ledgerModal')?.addEventListener('click', (e) => {
+    if (e.target === $('ledgerModal')) closeLedgerModal();
+  });
   $('toggleYields').addEventListener('click', toggleYieldOverlay);
   $('toggleTerrainLegend').addEventListener('click', () => {
     const legend = $('terrainLegend');
@@ -2724,7 +3039,7 @@ function isAnyModalOpen() {
   if (document.querySelector('.tech-overlay:not([hidden])')) return true;
   const modalIds = ['techPanel', 'eraPicker', 'aiSettingsModal', 'saveSlotsModal', 'appModal', 'gameOverOverlay',
     'interactiveEventModal', 'arenaModal', 'councilModal', 'gazetteModal', 'crisisVictoryModal',
-    'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal'];
+    'warModal', 'tradeGeoModal', 'courtModal', 'intrigueModal', 'forgeModal', 'ledgerModal'];
   for (const id of modalIds) {
     const el = $(id);
     if (el && !el.hidden) return true;
@@ -2899,6 +3214,7 @@ function showRegionDetail(detail) {
   }
 
   const regionObj = (lastRegions || []).find((r) => r && r.id === Number(detail.id));
+  renderRegionQuickActions(detail, regionObj);
   const merged = Object.assign({}, regionObj || {}, (detail && detail.terrainDetail) || {});
   const rt = resolveRegionTerrain(merged);
   const tCard = $('regionTerrainStats');
@@ -4444,6 +4760,7 @@ startAutoRefresh();
 loadAiLevel();
 loadTerrains();
 loadClimates();
+loadLedger(false);
 refreshTechRingSilently();
 
 if (document.readyState === 'loading') {

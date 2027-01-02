@@ -349,6 +349,89 @@ public class WorldController {
         });
     }
 
+    /** 列强综合国力与外交姿态排行榜。 */
+    @GetMapping("/ledger")
+    public LedgerResponse getLedger(@RequestParam(required = false) String sessionId) {
+        return stateLock.withReadLock(() -> {
+            Civilization player = playerCivilization(sessionId);
+            long pid = player == null ? -1L : player.getId();
+            List<CivLedgerEntry> raw = new ArrayList<>();
+            for (Civilization c : world.aliveCivilizations()) {
+                long powerScore = Math.round(
+                        c.getPopulation() / 200.0
+                                + c.getTechLevel() * 2.5
+                                + c.getTerritory().size() * 600.0
+                                + c.getPrestige() * 12.0
+                                + c.getCredibility() * 8.0);
+                boolean isSelf = c.getId() == pid;
+                boolean allied = !isSelf && player != null && player.isAlliedWith(c.getId());
+                int rel = isSelf ? 100 : (player == null ? 0 : player.relationTo(c.getId()));
+                String stance = isSelf ? "self"
+                        : (allied ? "allied"
+                        : (rel <= -30 ? "hostile"
+                        : (rel >= 25 ? "friendly" : "neutral")));
+                Integer capitalId = c.getTerritory().isEmpty() ? null : c.getTerritory().get(0);
+                raw.add(new CivLedgerEntry(0, c.getId(), c.getName(), c.personalityLabel(),
+                        c.currentEra(), c.getEraIndex(), c.getPopulation(), c.getTechLevel(),
+                        c.getTerritory().size(), c.getCredibility(), c.getPrestige(), c.getCulture(),
+                        powerScore, rel, allied, stance, capitalId));
+            }
+            raw.sort((a, b) -> Long.compare(b.powerScore(), a.powerScore()));
+            List<CivLedgerEntry> ranked = new ArrayList<>(raw.size());
+            for (int i = 0; i < raw.size(); i++) {
+                CivLedgerEntry e = raw.get(i);
+                ranked.add(new CivLedgerEntry(i + 1, e.civId(), e.name(), e.personality(),
+                        e.era(), e.eraIndex(), e.population(), e.techLevel(), e.territoryCount(),
+                        e.credibility(), e.prestige(), e.culture(), e.powerScore(),
+                        e.relation(), e.allied(), e.stance(), e.capitalRegionId()));
+            }
+            return new LedgerResponse(world.getYear(), pid, ranked);
+        });
+    }
+
+    /** 确定性一键接壤拓荒（无需 LLM 延迟）。 */
+    @PostMapping("/regions/{id}/expand")
+    public ApiResult expandRegion(@PathVariable int id, @RequestParam(required = false) String sessionId) {
+        return stateLock.withWriteLock(() -> {
+            Civilization player = playerCivilization(sessionId);
+            if (player == null || player.getPopulation() <= 0) {
+                return new ApiResult(false, "找不到存活的玩家文明");
+            }
+            Region r = world.getRegionMap().get(id);
+            if (r == null) {
+                return new ApiResult(false, "目标区域不存在");
+            }
+            if (!r.isUnowned()) {
+                return new ApiResult(false, "「" + r.getName() + "」已有归属，无法和平拓荒");
+            }
+            boolean bordering = false;
+            for (int nid : r.getNeighbors()) {
+                Region nbr = world.getRegionMap().get(nid);
+                if (nbr != null && nbr.getOwnerCivId() == player.getId()) {
+                    bordering = true;
+                    break;
+                }
+            }
+            if (!bordering) {
+                return new ApiResult(false, "只能拓荒与己方领土直接接壤的无主区域");
+            }
+            final int cost = 12;
+            if (player.getPoints(Civilization.POINT_FOOD) >= cost) {
+                player.addPoints(Civilization.POINT_FOOD, -cost);
+            } else if (player.getPoints(Civilization.POINT_PRODUCTION) >= cost) {
+                player.addPoints(Civilization.POINT_PRODUCTION, -cost);
+            } else {
+                return new ApiResult(false, "拓荒需要 12 农业点或 12 工业点");
+            }
+            r.setOwnerCivId((int) player.getId());
+            player.addRegion(r.getId());
+            world.exploreAround(player);
+            worldMapper.insertEvent(new GameEvent(world.getYear(), EventType.PLAYER_COMMAND,
+                    player.getName() + " 派出拓荒队和平占领无主之地「" + r.getName() + "」。", 55));
+            return new ApiResult(true, "已成功拓荒占领「" + r.getName() + "」");
+        });
+    }
+
     // ==================== 科技树 ====================
 
     @GetMapping("/tech-tree")
@@ -532,6 +615,10 @@ public class WorldController {
             double habitabilityMod, String colorHex, String description) {}
     public record RegionDetail(int id, String name, int ownerCivId, String ownerCivName, List<String> neighbors,
             boolean explored, CivStats ownerStats, List<EventView> recentEvents, Map<String, Object> terrainDetail) {}
+    public record CivLedgerEntry(int rank, long civId, String name, String personality, String era, int eraIndex,
+            long population, int techLevel, int territoryCount, int credibility, int prestige, int culture,
+            long powerScore, int relation, boolean allied, String stance, Integer capitalRegionId) {}
+    public record LedgerResponse(int year, long playerCivId, List<CivLedgerEntry> entries) {}
     public record CivStats(long population, int techLevel, int territoryCount) {}
     public record EventView(int year, String type, String description) {}
     public record SaveResult(boolean saved, String error) {}

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=13">
+  <link rel="stylesheet" href="/styles.css?v=14">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -127,6 +127,7 @@
     <g id="mapTintLayer" pointer-events="none"></g>
     <g id="mapBorderLayer" pointer-events="none"></g>
     <g id="yieldOverlayLayer" pointer-events="none"></g>
+    <g id="civLabelLayer" pointer-events="none"></g>
     <g id="tradeRouteLayer" pointer-events="none"></g>
     <g id="wonderLayer" pointer-events="none"></g>
     <g id="campaignLayer" pointer-events="none"></g>
@@ -232,6 +233,7 @@
 
   <!-- 扩展功能浮坞（科技树圆章右侧，不遮挡侧栏/小地图/底栏/回合轮） -->
   <nav id="expansionDock" class="expansion-dock" aria-label="扩展玩法">
+    <button id="openLedgerModal" class="dock-pill dock-pill-gold" type="button" title="世界列强综合国力与外交格局总览">列强榜</button>
     <button id="openIntrigueModal" class="dock-pill" type="button" title="多轮谈判、密约日记与间谍暗战">谈判/谍战</button>
     <button id="openForgeModal" class="dock-pill" type="button" title="AI 奇观地标、创教立法与自定义兵种">造物工坊</button>
     <button id="openCourtModal" class="dock-pill" type="button" title="四大政体、四臣议政与活人伟人">朝堂伟人</button>
@@ -377,6 +379,7 @@
         <button id="lensPolitical" class="lens-btn" type="button" data-lens="political" title="突出国家政治版图">政治</button>
         <button id="lensDefense" class="lens-btn" type="button" data-lens="defense" title="按防御加成与海拔着色">防御</button>
         <button id="lensClimate" class="lens-btn" type="button" data-lens="climate" title="按六大气候带与实时气温着色">气候</button>
+        <button id="lensDiplomacy" class="lens-btn" type="button" data-lens="diplomacy" title="按同盟/友好/中立/敌对外交姿态着色">外交</button>
       </div>
     </div>
     <div class="mini-map-subbar">
@@ -410,6 +413,13 @@
       <span class="scale-bar climate-scale-bar"></span>
       <span class="scale-label">酷热</span>
     </div>
+    <div id="diplomacyScaleNote" class="diplomacy-scale-note" hidden>
+      <span class="dip-dot self">己方</span>
+      <span class="dip-dot allied">同盟</span>
+      <span class="dip-dot friendly">友好</span>
+      <span class="dip-dot neutral">中立</span>
+      <span class="dip-dot hostile">敌对</span>
+    </div>
   </div>
 
   <!-- 右侧区域档案卡（位于回合轮盘上方） -->
@@ -426,6 +436,7 @@
       <p>领土 <span id="civTerr">-</span></p>
     </div>
     <div id="regionDipActions" class="region-dip-actions" hidden></div>
+    <div id="regionQuickActions" class="region-quick-actions" hidden></div>
     <div id="regionTerrainStats" class="terrain-detail-card" hidden></div>
     <div id="regionExpansionInfo" class="region-exp-info" hidden></div>
     <div class="neighbors-section">
@@ -1153,6 +1164,40 @@
     </div>
   </div>
 
+  <!-- 世界列强排行榜弹窗 -->
+  <div id="ledgerModal" class="tech-overlay" hidden>
+    <div class="tech-dialog exp-dialog ledger-dialog">
+      <div class="tech-head">
+        <h2>世界列强格局与排行榜</h2>
+        <div class="ledger-head-actions">
+          <button id="refreshLedgerBtn" type="button">刷新</button>
+          <button id="closeLedgerModal" class="tech-close" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="exp-body">
+        <div class="ledger-table-wrap">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>文明 / 性格</th>
+                <th>时代</th>
+                <th>人口</th>
+                <th>科技</th>
+                <th>领土</th>
+                <th>国力</th>
+                <th>信誉</th>
+                <th>关系/姿态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="ledgerTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 互动国策抉择卡弹窗 -->
   <div id="interactiveEventModal" class="tech-overlay" hidden>
     <div class="tech-dialog modal-compact interactive-event-dialog">
@@ -1165,7 +1210,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=13"></script>
-  <script src="/expansion.js?v=13"></script>
+  <script src="/app.js?v=14"></script>
+  <script src="/expansion.js?v=14"></script>
 </body>
 </html>

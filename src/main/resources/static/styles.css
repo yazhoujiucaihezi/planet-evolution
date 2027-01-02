@@ -675,8 +675,8 @@ button:disabled { opacity: 0.5; cursor: default; }
   border-bottom: 1px solid rgba(201, 162, 75, 0.3);
   background: rgba(10, 20, 34, 0.92);
 }
-.lens-group { display: flex; gap: 3px; width: 100%; }
-.lens-group .lens-btn { flex: 1 1 0; text-align: center; padding: 3px 4px; font-size: 11px; }
+.lens-group { display: flex; gap: 2px; width: 100%; }
+.lens-group .lens-btn { flex: 1 1 0; text-align: center; padding: 3px 2px; font-size: 10.5px; }
 .mini-map-subbar {
   display: flex;
   align-items: center;
@@ -882,6 +882,80 @@ button:disabled { opacity: 0.5; cursor: default; }
 .geo-climate-cell .lbl { display: block; font-size: 10px; color: var(--civ-muted); }
 .geo-climate-cell b { display: block; font-size: 13px; color: var(--gold-bright); margin-top: 2px; }
 .geo-anomaly-badge { margin-bottom: 6px; color: #f2c06b; }
+.dock-pill-gold {
+  border-color: rgba(243, 219, 160, 0.78) !important;
+  background: linear-gradient(180deg, rgba(166, 128, 42, 0.42), rgba(74, 54, 18, 0.65)) !important;
+  color: #fce8b2 !important;
+}
+.civ-map-label {
+  font-family: "Microsoft YaHei", "PingFang SC", Georgia, serif;
+  font-weight: 700;
+  fill: #f1f5f9;
+  stroke: #08121f;
+  stroke-width: 2.2px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+  letter-spacing: 0.4px;
+  pointer-events: none;
+}
+.civ-map-label.self {
+  fill: #f7df94;
+  stroke: #401313;
+  stroke-width: 2.6px;
+}
+.diplomacy-scale-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(201, 162, 75, 0.24);
+  font-size: 10.5px;
+}
+.diplomacy-scale-note[hidden] { display: none; }
+.dip-dot { padding: 1px 6px; border-radius: 999px; color: #fff; font-weight: 600; }
+.dip-dot.self { background: #b58429; }
+.dip-dot.allied { background: #229954; }
+.dip-dot.friendly { background: #2e86c1; }
+.dip-dot.neutral { background: #566573; }
+.dip-dot.hostile { background: #c0392b; }
+.region-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0 8px;
+}
+.region-quick-actions[hidden] { display: none; }
+.region-quick-actions button {
+  flex: 1 1 auto;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid rgba(229, 198, 120, 0.45);
+  background: rgba(25, 52, 82, 0.85);
+  color: #f6ead0;
+  cursor: pointer;
+}
+.region-quick-actions button:hover { border-color: var(--gold-bright); background: rgba(45, 82, 122, 0.95); }
+.region-quick-actions button.qa-expand { background: linear-gradient(180deg, #2e7d4f, #1f5a38); border-color: #7bd39a; }
+.region-quick-actions button.qa-siege { background: linear-gradient(180deg, #9b2d2d, #6f1c1c); border-color: #f1948a; }
+.region-quick-actions button.qa-eco { background: linear-gradient(180deg, #256f75, #184e54); border-color: #76d7c4; }
+.ledger-dialog { width: min(94vw, 940px); max-height: 82vh; }
+.ledger-head-actions { display: flex; gap: 6px; align-items: center; }
+.ledger-table-wrap { overflow: auto; max-height: 62vh; }
+.ledger-table { width: 100%; border-collapse: collapse; font-size: 12px; color: #ece6d8; }
+.ledger-table th, .ledger-table td { padding: 7px 8px; border-bottom: 1px solid rgba(201, 162, 75, 0.18); text-align: left; white-space: nowrap; }
+.ledger-table th { color: var(--gold-bright); background: rgba(9, 20, 34, 0.9); position: sticky; top: 0; z-index: 1; }
+.ledger-table tr.is-self { background: rgba(217, 164, 65, 0.12); }
+.ledger-stance { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; color: #fff; }
+.ledger-stance.self { background: #b58429; }
+.ledger-stance.allied { background: #229954; }
+.ledger-stance.friendly { background: #2e86c1; }
+.ledger-stance.neutral { background: #566573; }
+.ledger-stance.hostile { background: #c0392b; }
+.ledger-ops { display: flex; gap: 4px; }
+.ledger-ops button { padding: 2px 6px; font-size: 11px; border-radius: 4px; border: 1px solid rgba(229, 198, 120, 0.4); background: rgba(20, 42, 68, 0.9); color: #efe5cf; cursor: pointer; }
+.ledger-ops button:hover { border-color: var(--gold-bright); }
 
 /* ==================== 右侧区域档案卡（位于回合轮盘上方） ==================== */
 .region-detail {

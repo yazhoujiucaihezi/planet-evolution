@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planet.evolution.config.WorldStateLock;
 import com.planet.evolution.mapper.WorldMapper;
 import com.planet.evolution.model.Civilization;
+import com.planet.evolution.model.Planet;
 import com.planet.evolution.model.World;
 import com.planet.evolution.service.PlayerService;
 import com.planet.evolution.simulation.EventType;
@@ -42,8 +43,48 @@ public class InteractiveEventService implements GameplayTickHook {
     private InteractiveEvent pendingEvent;
     private int nextTriggerYear = 18;
     private int templateCursor = 0;
+    private String lastContextualCategory = "";
 
     private record Template(String category, String title, String description, List<ChoiceOption> options) {}
+
+    private static final List<Template> CONTEXTUAL_TEMPLATES = List.of(
+            new Template("CLIMATE_HEAT", "热浪炙烤",
+                    "全球变暖导致持续高温干旱，各地农田龟裂，百姓纷纷呼吁朝廷抗旱降碳。",
+                    List.of(
+                            new ChoiceOption("rain", "人工增雨", "紧急缓解旱情", "工业点 -10 · 农业点 +18 · 民生 +6"),
+                            new ChoiceOption("green", "限碳转绿", "压降排放保未来", "工业点 -14 · CO₂ -25ppm · 威望 +15"),
+                            new ChoiceOption("subsidy", "农耕补贴", "抚慰受损农户", "农业点 +14 · 民怨 -10 · 工业点 -6"))),
+            new Template("CLIMATE_COLD", "严冬寒潮",
+                    "凛冽寒潮席卷大陆，作物减产、柴薪紧缺，北方边民告急。",
+                    List.of(
+                            new ChoiceOption("coal", "燃煤保暖", "保障御寒但增排", "工业点 -8 · 民生 +10 · 民怨 -12 · CO₂ +18ppm"),
+                            new ChoiceOption("granary", "开仓渡冬", "稳住粮价与民心", "农业点 -12 · 民生 +8 · 威望 +10"),
+                            new ChoiceOption("expedition", "寒地练兵", "严寒砺剑整军", "军事点 +16 · 民怨 +5 · 军力 +5"))),
+            new Template("CLIMATE_CARBON", "碳排危机",
+                    "烟囱林立遮蔽晴空，大气 CO₂ 浓度突破警戒线，各国使节要求采取行动。",
+                    List.of(
+                            new ChoiceOption("decarbon", "强制减排", "赢得国际声望", "工业点 -15 · CO₂ -35ppm · 国际信誉 +8"),
+                            new ChoiceOption("tax", "征收碳税", "引导绿色转型", "工业点 +14 · 科学点 +10 · 民怨 +8"),
+                            new ChoiceOption("ignore", "加速重工", "短期冲高产能", "工业点 +24 · CO₂ +22ppm · 国际信誉 -6"))),
+            new Template("WAR_EXHAUSTION", "厌战思潮",
+                    "连年紧张对峙与兵役征召令民间怨声载道，主和派与主战派在朝堂激烈交锋。",
+                    List.of(
+                            new ChoiceOption("pension", "厚赏抚恤", "安抚军民降紧张", "农业点 -12 · 军力 +6 · 民怨 -18 · 紧张度 -8"),
+                            new ChoiceOption("rally", "誓师鼓舞", "提振士气重整军备", "文化点 -10 · 军事点 +18 · 威望 +15"),
+                            new ChoiceOption("truce", "密使议和", "暂缓剑拔弩张", "紧张度 -22 · 邻国关系 +8 · 国际信誉 +5"))),
+            new Template("CREDIBILITY_CRISIS", "盟邦疑云",
+                    "我国过往违约举动引发列强忌惮，商路与外交谈判频频受阻。",
+                    List.of(
+                            new ChoiceOption("apology", "守信誓言", "低头修好挽回信誉", "国际信誉 +18 · 邻国关系 +10 · 威望 -8"),
+                            new ChoiceOption("gift", "厚礼睦邻", "重金重修邦交", "工业点 -12 · 国际信誉 +12 · 邻国关系 +12"),
+                            new ChoiceOption("defiant", "强权自守", "以实力回应质疑", "军事点 +16 · 威望 +12 · 国际信誉 -8"))),
+            new Template("GOLDEN_OPPORTUNITY", "盛世良机",
+                    "风调雨顺、文教兴盛，四方来朝，正是规划千秋伟业的黄金窗口。",
+                    List.of(
+                            new ChoiceOption("expo", "万国博览", "扬名天下促交流", "文化 +40 · 国际信誉 +8 · 科学点 +14"),
+                            new ChoiceOption("frontier", "开疆筹资", "积蓄粮产备拓荒", "工业点 +16 · 农业点 +16"),
+                            new ChoiceOption("codex", "编修典籍", "总结前贤启后世", "科技 +40 · 威望 +20")))
+    );
 
     private static final List<Template> TEMPLATES = List.of(
             new Template("DROUGHT", "旱魃肆虐",
@@ -140,8 +181,14 @@ public class InteractiveEventService implements GameplayTickHook {
             Civilization player = findPlayer(null);
             if (player == null || player.getPopulation() <= 0) return null;
             nextTriggerYear = year + 18 + ThreadLocalRandom.current().nextInt(11);
-            Template tpl = TEMPLATES.get(templateCursor % TEMPLATES.size());
-            templateCursor++;
+            Template tpl = pickContextualTemplate(player);
+            if (tpl != null) {
+                lastContextualCategory = tpl.category();
+            } else {
+                lastContextualCategory = "";
+                tpl = TEMPLATES.get(templateCursor % TEMPLATES.size());
+                templateCursor++;
+            }
             InteractiveEvent ev = new InteractiveEvent(
                     "IEV-" + UUID.randomUUID().toString().substring(0, 8),
                     year, tpl.category(), tpl.title(), tpl.description(), tpl.options());
@@ -153,13 +200,55 @@ public class InteractiveEventService implements GameplayTickHook {
         }
     }
 
+    private Template pickContextualTemplate(Civilization player) {
+        Planet planet = world.getPlanet();
+        if (planet != null) {
+            String phase = planet.getClimatePhase();
+            if ((planet.isNuclearWinterActive() || planet.isIceAgeCrisisActive()
+                    || "ICE_AGE".equals(phase) || "COOLING".equals(phase))
+                    && !"CLIMATE_COLD".equals(lastContextualCategory)) {
+                return findContextual("CLIMATE_COLD");
+            }
+            if (("EXTREME_HEAT".equals(phase) || "WARMING".equals(phase))
+                    && !"CLIMATE_HEAT".equals(lastContextualCategory)) {
+                return findContextual("CLIMATE_HEAT");
+            }
+            if (planet.getCarbonLevel() >= 380.0
+                    && !"CLIMATE_CARBON".equals(lastContextualCategory)) {
+                return findContextual("CLIMATE_CARBON");
+            }
+        }
+        if (player.getCredibility() < 60 && !"CREDIBILITY_CRISIS".equals(lastContextualCategory)) {
+            return findContextual("CREDIBILITY_CRISIS");
+        }
+        if (player.getTension() >= 45 && !"WAR_EXHAUSTION".equals(lastContextualCategory)) {
+            return findContextual("WAR_EXHAUSTION");
+        }
+        boolean warmOptimum = planet != null && planet.getActiveClimateAnomaly().contains("大暖期");
+        if ((player.getCulture() >= 60 || warmOptimum)
+                && !"GOLDEN_OPPORTUNITY".equals(lastContextualCategory)) {
+            return findContextual("GOLDEN_OPPORTUNITY");
+        }
+        return null;
+    }
+
+    private static Template findContextual(String category) {
+        for (Template t : CONTEXTUAL_TEMPLATES) {
+            if (t.category().equalsIgnoreCase(category)) return t;
+        }
+        return null;
+    }
+
     /** 由 EvolutionEngine 在玩家文明触发重大涌现事件时优先拉起互动抉择卡。 */
     public boolean triggerForPlayer(String category, int year) {
         InteractiveEvent created = stateLock.withWriteLock(() -> {
             if (pendingEvent != null) return null;
-            Template tpl = TEMPLATES.stream()
-                    .filter(t -> t.category().equalsIgnoreCase(category))
-                    .findFirst().orElse(TEMPLATES.get(0));
+            Template tpl = findContextual(category);
+            if (tpl == null) {
+                tpl = TEMPLATES.stream()
+                        .filter(t -> t.category().equalsIgnoreCase(category))
+                        .findFirst().orElse(TEMPLATES.get(0));
+            }
             InteractiveEvent ev = new InteractiveEvent(
                     "IEV-" + UUID.randomUUID().toString().substring(0, 8),
                     year, tpl.category(), tpl.title(), tpl.description(), tpl.options());
@@ -251,7 +340,32 @@ public class InteractiveEventService implements GameplayTickHook {
             case "FAITH:embrace" -> { p.setWelfare(p.getWelfare() + 8); p.addCulture(30); p.addUnrest(-12); }
             case "FAITH:tolerate" -> { addPt(p, Civilization.POINT_FOOD, 10); p.addUnrest(-6); }
             case "FAITH:ban" -> { p.setMilitary(p.getMilitary() + 5); p.addPrestige(10); p.addUnrest(10); }
+            case "CLIMATE_HEAT:rain" -> { addPt(p, Civilization.POINT_PRODUCTION, -10); addPt(p, Civilization.POINT_FOOD, 18); p.setWelfare(p.getWelfare() + 6); }
+            case "CLIMATE_HEAT:green" -> { addPt(p, Civilization.POINT_PRODUCTION, -14); adjustCarbon(-25.0); p.addPrestige(15); }
+            case "CLIMATE_HEAT:subsidy" -> { addPt(p, Civilization.POINT_FOOD, 14); p.addUnrest(-10); addPt(p, Civilization.POINT_PRODUCTION, -6); }
+            case "CLIMATE_COLD:coal" -> { addPt(p, Civilization.POINT_PRODUCTION, -8); p.setWelfare(p.getWelfare() + 10); p.addUnrest(-12); adjustCarbon(18.0); }
+            case "CLIMATE_COLD:granary" -> { addPt(p, Civilization.POINT_FOOD, -12); p.setWelfare(p.getWelfare() + 8); p.addPrestige(10); }
+            case "CLIMATE_COLD:expedition" -> { addPt(p, Civilization.POINT_MILITARY, 16); p.addUnrest(5); p.setMilitary(p.getMilitary() + 5); }
+            case "CLIMATE_CARBON:decarbon" -> { addPt(p, Civilization.POINT_PRODUCTION, -15); adjustCarbon(-35.0); p.adjustCredibility(8); }
+            case "CLIMATE_CARBON:tax" -> { addPt(p, Civilization.POINT_PRODUCTION, 14); addPt(p, Civilization.POINT_SCIENCE, 10); p.addUnrest(8); }
+            case "CLIMATE_CARBON:ignore" -> { addPt(p, Civilization.POINT_PRODUCTION, 24); adjustCarbon(22.0); p.adjustCredibility(-6); }
+            case "WAR_EXHAUSTION:pension" -> { addPt(p, Civilization.POINT_FOOD, -12); p.setMilitary(p.getMilitary() + 6); p.addUnrest(-18); p.addTension(-8); }
+            case "WAR_EXHAUSTION:rally" -> { addPt(p, Civilization.POINT_CULTURE, -10); addPt(p, Civilization.POINT_MILITARY, 18); p.addPrestige(15); }
+            case "WAR_EXHAUSTION:truce" -> { p.addTension(-22); adjustNeighborRelations(p, 8); p.adjustCredibility(5); }
+            case "CREDIBILITY_CRISIS:apology" -> { p.adjustCredibility(18); adjustNeighborRelations(p, 10); p.addPrestige(-8); }
+            case "CREDIBILITY_CRISIS:gift" -> { addPt(p, Civilization.POINT_PRODUCTION, -12); p.adjustCredibility(12); adjustNeighborRelations(p, 12); }
+            case "CREDIBILITY_CRISIS:defiant" -> { addPt(p, Civilization.POINT_MILITARY, 16); p.addPrestige(12); p.adjustCredibility(-8); }
+            case "GOLDEN_OPPORTUNITY:expo" -> { p.addCulture(40); p.adjustCredibility(8); addPt(p, Civilization.POINT_SCIENCE, 14); }
+            case "GOLDEN_OPPORTUNITY:frontier" -> { addPt(p, Civilization.POINT_PRODUCTION, 16); addPt(p, Civilization.POINT_FOOD, 16); }
+            case "GOLDEN_OPPORTUNITY:codex" -> { p.gainTech(40); p.addPrestige(20); }
             default -> p.addPrestige(5);
+        }
+    }
+
+    private void adjustCarbon(double delta) {
+        Planet planet = world.getPlanet();
+        if (planet != null) {
+            planet.setCarbonLevel(planet.getCarbonLevel() + delta);
         }
     }
 
@@ -284,6 +398,7 @@ public class InteractiveEventService implements GameplayTickHook {
             pendingEvent = null;
             nextTriggerYear = 18;
             templateCursor = 0;
+            lastContextualCategory = "";
         });
     }
 
