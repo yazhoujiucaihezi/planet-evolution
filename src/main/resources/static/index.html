@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>星球演化</title>
-  <link rel="stylesheet" href="/styles.css?v=25">
+  <link rel="stylesheet" href="/styles.css?v=26">
   <link rel="stylesheet" href="/expansion.css?v=9">
 </head>
 <body>
@@ -1249,7 +1249,8 @@
       </div>
       <div class="exp-body">
         <div class="gov-tabs">
-          <button type="button" class="gov-tab active" data-gov-tab="policies">国策杠杆</button>
+          <button type="button" class="gov-tab gov-tab-sotu active" data-gov-tab="briefing">★ 国情总览</button>
+          <button type="button" class="gov-tab" data-gov-tab="policies">国策杠杆</button>
           <button type="button" class="gov-tab" data-gov-tab="decrees">自由政令</button>
           <button type="button" class="gov-tab" data-gov-tab="factions">国内民意</button>
           <button type="button" class="gov-tab" data-gov-tab="foreign">强权外交与附庸</button>
@@ -1263,8 +1264,45 @@
           <button type="button" class="gov-tab" data-gov-tab="military">国防与军工</button>
         </div>
 
+        <!-- 页签 0：国情总览、红灯风险雷达、六大内阁卡片与五年国情咨文 -->
+        <div id="govPaneBriefing" class="gov-pane">
+          <div class="sotu-hero">
+            <div id="sotuGradeBadge" class="sotu-grade-badge">B</div>
+            <div class="sotu-hero-meta">
+              <div class="sotu-hero-title">综合国力评级：<b id="sotuCompositeVal">60</b>/100</div>
+              <div id="sotuMetaLine" class="exp-hint">正在汇总国家 12 大治国系统实时数据...</div>
+              <div id="sotuActiveFocusBanner" class="exp-hint" style="color:var(--gold-bright);">当前无生效国情咨文施政纲领。</div>
+            </div>
+          </div>
+          <div id="sotuScorePills" class="sotu-score-pills"></div>
+
+          <div class="exp-section-title" style="margin-top:8px;">红灯风险与待办雷达（点击直达）</div>
+          <div id="sotuAlertsList" class="sotu-alerts-list"></div>
+
+          <div class="exp-section-title" style="margin-top:10px;">六大内阁部门执行简报（点击跳转）</div>
+          <div id="sotuCabinetGrid" class="sotu-cabinet-grid"></div>
+
+          <div class="treaty-box" style="margin-top:10px;">
+            <div class="exp-section-title">发表年度国情咨文（5 年国家施政纲领加成）</div>
+            <div class="gov-bloc-create" style="margin-bottom:6px;">
+              <input id="sotuThemeInput" type="text" maxlength="30" placeholder="可选：输入施政口号/主题（例如：星辰大海科教兴国）">
+            </div>
+            <div class="budget-presets">
+              <button type="button" data-sotu-focus="ECONOMIC_REVIVAL">📈 经济振兴</button>
+              <button type="button" data-sotu-focus="MILITARY_DETERRENCE">🛡 强军威慑</button>
+              <button type="button" data-sotu-focus="TECH_INNOVATION">🚀 科教兴国</button>
+              <button type="button" data-sotu-focus="GREEN_HARMONY">🌿 绿色和谐</button>
+              <button type="button" data-sotu-focus="DIPLOMATIC_LEADERSHIP">🌐 大国外交</button>
+            </div>
+            <div id="sotuCooldownHint" class="exp-hint"></div>
+          </div>
+
+          <div class="exp-section-title" style="margin-top:10px;">历届国情咨文档案</div>
+          <div id="sotuHistoryList" class="summit-history-list"></div>
+        </div>
+
         <!-- 页签 1：国策杠杆 & 国家身份 -->
-        <div id="govPanePolicies" class="gov-pane">
+        <div id="govPanePolicies" class="gov-pane" hidden>
           <div class="gov-identity-bar">
             <label class="gov-id-field">国号
               <input id="govRenameInput" type="text" maxlength="20" placeholder="输入新国号">
@@ -1781,7 +1819,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=25"></script>
-  <script src="/expansion.js?v=25"></script>
+  <script src="/app.js?v=26"></script>
+  <script src="/expansion.js?v=26"></script>
 </body>
 </html>

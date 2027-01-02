@@ -3912,6 +3912,9 @@ function initMapEvents() {
   $('milBaseBtn')?.addEventListener('click', () => runMilitaryAction('/api/military/expedition', {
     sessionId: sessionId || '', kind: 'DETERRENCE_BASE', targetCivId: Number($('milTargetSelect')?.value || 0),
   }));
+  document.querySelectorAll('[data-sotu-focus]').forEach((btn) => {
+    btn.addEventListener('click', () => deliverSotuAddress(btn.dataset.sotuFocus || 'ECONOMIC_REVIVAL'));
+  });
   $('ecoOpenTechBtn')?.addEventListener('click', () => {
     closeEconomyPopover();
     openTechTree();
@@ -5683,14 +5686,16 @@ let _summitState = null;
 let _programState = null;
 let _mediaState = null;
 let _militaryState = null;
-let _govTab = 'policies';
+let _sotuState = null;
+let _govTab = 'briefing';
 
 function switchGovTab(tab) {
-  _govTab = ['policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget', 'media', 'military'].includes(tab) ? tab : 'policies';
+  _govTab = ['briefing', 'policies', 'decrees', 'factions', 'foreign', 'bloc', 'sandbox', 'macro', 'market', 'summit', 'budget', 'media', 'military'].includes(tab) ? tab : 'briefing';
   document.querySelectorAll('.gov-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.govTab === _govTab);
   });
   const map = {
+    briefing: $('govPaneBriefing'),
     policies: $('govPanePolicies'),
     decrees: $('govPaneDecrees'),
     factions: $('govPaneFactions'),
@@ -5707,7 +5712,9 @@ function switchGovTab(tab) {
   Object.entries(map).forEach(([k, el]) => {
     if (el) el.hidden = k !== _govTab;
   });
-  if (_govTab === 'bloc' || _govTab === 'sandbox') {
+  if (_govTab === 'briefing') {
+    loadSotuState();
+  } else if (_govTab === 'bloc' || _govTab === 'sandbox') {
     loadBlocIntelState();
   } else if (_govTab === 'macro') {
     loadMacroState();
@@ -5730,7 +5737,7 @@ async function openGovernanceModal() {
   SoundFX.click();
   modal.hidden = false;
   switchGovTab(_govTab);
-  await Promise.all([loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
+  await Promise.all([loadSotuState(), loadGovernanceState(), loadBlocIntelState(), loadMacroState(), loadMarketState(), loadSummitState(), loadProgramState(), loadMediaState(), loadMilitaryState()]);
 }
 
 function closeGovernanceModal() {
@@ -7276,6 +7283,128 @@ function renderMilitaryPane() {
         div.className = 'summit-hist-item ok';
         div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.category)}]</b><div>${escapeHtml(h.summary)}</div>`;
         logBox.appendChild(div);
+      }
+    }
+  }
+}
+
+async function loadSotuState() {
+  try {
+    const data = await api(withSession('/api/state-of-union'), { cache: 'no-store' });
+    _sotuState = data;
+    renderSotuPane();
+  } catch (err) {
+    showError('读取国情总览失败：' + err.message);
+  }
+}
+
+async function deliverSotuAddress(focus) {
+  try {
+    const theme = ($('sotuThemeInput')?.value || '').trim();
+    const res = await post('/api/state-of-union/address', {
+      sessionId: sessionId || '',
+      focus,
+      theme,
+    });
+    if (res && res.state) {
+      _sotuState = res.state;
+      renderSotuPane();
+    }
+    if (res && res.ok) {
+      SoundFX.expand();
+      showNotice(res.message || '国情咨文已发表', 5000);
+      if ($('sotuThemeInput')) $('sotuThemeInput').value = '';
+      await refresh();
+    } else {
+      showError((res && res.message) || '发表失败');
+    }
+  } catch (err) {
+    showError('发表国情咨文失败：' + err.message);
+  }
+}
+
+function renderSotuPane() {
+  const st = _sotuState;
+  if (!st || !st.ok) return;
+  const sc = st.scores || {};
+  if ($('sotuGradeBadge')) $('sotuGradeBadge').textContent = sc.grade || 'B';
+  if ($('sotuCompositeVal')) $('sotuCompositeVal').textContent = String(sc.composite ?? 60);
+  if ($('sotuMetaLine')) {
+    const blocTxt = st.blocName ? ` · 集团：${st.blocName}` : '';
+    $('sotuMetaLine').textContent = `${st.civName} · Y${st.year} · 政体：${st.regimeLabel}${blocTxt}`;
+  }
+  const focusEl = $('sotuActiveFocusBanner');
+  if (focusEl) {
+    focusEl.textContent = st.activeFocus
+      ? `生效纲领：「${st.activeFocus.title}」— ${st.activeFocus.theme}（剩余 ${st.activeFocus.yearsLeft} 年）`
+      : '当前无生效国情咨文施政纲领。';
+  }
+  const pills = $('sotuScorePills');
+  if (pills) {
+    pills.textContent = '';
+    const items = [
+      ['经济', sc.economy],
+      ['军事', sc.military],
+      ['外交', sc.diplomacy],
+      ['稳定', sc.stability],
+      ['创新', sc.innovation],
+    ];
+    for (const [label, val] of items) {
+      const span = document.createElement('span');
+      span.className = 'sotu-score-pill';
+      span.textContent = `${label} ${val ?? 0}`;
+      pills.appendChild(span);
+    }
+  }
+  const alertBox = $('sotuAlertsList');
+  if (alertBox) {
+    alertBox.textContent = '';
+    for (const a of st.alerts || []) {
+      const row = document.createElement('div');
+      const sev = (a.severity || 'INFO').toLowerCase();
+      row.className = `sotu-alert-item ${sev}`;
+      row.innerHTML = `<div><b>${escapeHtml(a.title)}</b>：${escapeHtml(a.detail)}</div><span style="color:var(--gold-bright);white-space:nowrap;">${escapeHtml(a.actionLabel || '查看')} →</span>`;
+      row.addEventListener('click', () => {
+        if (a.targetTab) switchGovTab(a.targetTab);
+      });
+      alertBox.appendChild(row);
+    }
+  }
+  const grid = $('sotuCabinetGrid');
+  if (grid) {
+    grid.textContent = '';
+    for (const c of st.cabinetCards || []) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'sotu-card';
+      card.innerHTML = `<div class="sotu-card-minister">${escapeHtml(c.minister)}</div><div class="sotu-card-headline">${escapeHtml(c.headline)}</div><div class="sotu-card-metrics">${escapeHtml(c.metrics)}</div>`;
+      card.addEventListener('click', () => {
+        if (c.targetTab) switchGovTab(c.targetTab);
+      });
+      grid.appendChild(card);
+    }
+  }
+  const cd = st.addressCooldownLeft || 0;
+  document.querySelectorAll('[data-sotu-focus]').forEach((b) => {
+    b.disabled = cd > 0;
+  });
+  if ($('sotuCooldownHint')) {
+    $('sotuCooldownHint').textContent = cd > 0
+      ? `国情咨文冷却中：还需 ${cd} 年`
+      : '可立即发表年度国情咨文（民怨-5、威望+10、信誉+6，并开启 5 年纲领加成）。';
+  }
+  const hBox = $('sotuHistoryList');
+  if (hBox) {
+    hBox.textContent = '';
+    const hist = Array.isArray(st.history) ? st.history : [];
+    if (hist.length === 0) {
+      hBox.innerHTML = '<div class="exp-hint">暂无历史国情咨文记录。</div>';
+    } else {
+      for (const h of hist) {
+        const div = document.createElement('div');
+        div.className = 'summit-hist-item ok';
+        div.innerHTML = `<b>Y${h.year} [${escapeHtml(h.focusTitle)}]</b><div>${escapeHtml(h.summary)}</div>`;
+        hBox.appendChild(div);
       }
     }
   }

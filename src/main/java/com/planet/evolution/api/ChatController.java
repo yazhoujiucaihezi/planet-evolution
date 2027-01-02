@@ -36,6 +36,7 @@ import com.planet.evolution.gameplay.GovernanceService;
 import com.planet.evolution.gameplay.MacroEconomyService;
 import com.planet.evolution.gameplay.PublicOpinionMediaService;
 import com.planet.evolution.gameplay.MilitaryDoctrineService;
+import com.planet.evolution.gameplay.StateOfUnionService;
 import com.planet.evolution.gameplay.RegionalGovernanceService;
 import com.planet.evolution.gameplay.StrategicProgramService;
 import com.planet.evolution.gameplay.TradeGeoWarService;
@@ -117,6 +118,10 @@ public class ChatController {
             "^(?:兵役|征兵)(?:制度)?(?:切换为|设为|改为)(职业志愿兵|混合义务兵|战时总动员)$");
     private static final Pattern MIL_EXERCISE_PATTERN = Pattern.compile(
             "^(?:举行|开展|启动)(三军联合演习|联合军演|战略巡航|远洋巡航)$");
+    private static final Pattern SOTU_ADDRESS_PATTERN = Pattern.compile(
+            "^(?:发表|宣读)国情咨文(?:[:：\\s]+(经济振兴|强军威慑|科教兴国|绿色和谐|大国外交))?$");
+    private static final Pattern SOTU_BRIEFING_PATTERN = Pattern.compile(
+            "^(?:查看|汇报)(?:国情简报|每日简报|国家总览)$");
     private static final Pattern DIPLOMACY_FAST_PATH_PATTERN = Pattern.compile(
             "^(?:我想|请|帮我|我要|与|跟|向|对)?\\s*(?:与|跟|向|对)?\\s*([^\\s，,。！!]{1,16})\\s*(结盟|缔盟|同盟|通商|贸易|媾和|停战|求和|宣战|开战)$");
 
@@ -186,6 +191,7 @@ public class ChatController {
     @Autowired(required = false) private RegionalGovernanceService regionalGovernanceService;
     @Autowired(required = false) private PublicOpinionMediaService publicOpinionMediaService;
     @Autowired(required = false) private MilitaryDoctrineService militaryDoctrineService;
+    @Autowired(required = false) private StateOfUnionService stateOfUnionService;
 
     public void setChatRoomService(ChatRoomService s) { this.chatRoomService = s; }
     public void setBroadcaster(WorldBroadcaster b) { this.broadcaster = b; }
@@ -205,6 +211,7 @@ public class ChatController {
     public void setRegionalGovernanceService(RegionalGovernanceService r) { this.regionalGovernanceService = r; }
     public void setPublicOpinionMediaService(PublicOpinionMediaService p) { this.publicOpinionMediaService = p; }
     public void setMilitaryDoctrineService(MilitaryDoctrineService m) { this.militaryDoctrineService = m; }
+    public void setStateOfUnionService(StateOfUnionService s) { this.stateOfUnionService = s; }
 
     public ChatController(World world, EvolutionEngine engine, AiNarrator aiNarrator,
             WorldMapper worldMapper, ObjectMapper objectMapper, PlayerService playerService) {
@@ -617,6 +624,24 @@ public class ChatController {
                         ? MilitaryDoctrineService.EX_FONOP
                         : MilitaryDoctrineService.EX_WARGAME;
                 var res = militaryDoctrineService.conductExercise(sessionId, kind);
+                return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
+            }
+        }
+        if (stateOfUnionService != null) {
+            if (SOTU_BRIEFING_PATTERN.matcher(compact).matches()) {
+                return new CommandResult(stateOfUnionService.formatChatBriefing(sessionId), null);
+            }
+            Matcher sm = SOTU_ADDRESS_PATTERN.matcher(compact);
+            if (sm.matches()) {
+                String rawF = sm.group(1) == null ? "经济振兴" : sm.group(1);
+                String focus = switch (rawF) {
+                    case "强军威慑" -> StateOfUnionService.FOCUS_MILITARY;
+                    case "科教兴国" -> StateOfUnionService.FOCUS_TECH;
+                    case "绿色和谐" -> StateOfUnionService.FOCUS_GREEN;
+                    case "大国外交" -> StateOfUnionService.FOCUS_DIPLOMACY;
+                    default -> StateOfUnionService.FOCUS_ECONOMIC;
+                };
+                var res = stateOfUnionService.deliverAddress(sessionId, focus, rawF);
                 return new CommandResult(res.ok() ? res.message() : null, res.ok() ? null : res.message());
             }
         }

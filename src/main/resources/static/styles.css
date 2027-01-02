@@ -1175,26 +1175,109 @@ body.gfx-refined .selected-region-ring {
 .gov-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   margin-bottom: 10px;
   padding-bottom: 7px;
   border-bottom: 1px solid rgba(201, 162, 75, 0.24);
 }
 .gov-tab {
-  padding: 4px 11px;
+  padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid rgba(201, 162, 75, 0.34);
   background: rgba(14, 28, 47, 0.72);
   color: var(--civ-muted);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+}
+.gov-tab-sotu {
+  border-color: rgba(244, 208, 111, 0.65);
+  color: var(--gold-bright);
 }
 .gov-tab.active {
   background: linear-gradient(180deg, rgba(201, 162, 75, 0.34), rgba(138, 109, 48, 0.28));
   border-color: var(--gold-bright);
   color: var(--gold-bright);
 }
+.sotu-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(16, 33, 55, 0.92), rgba(28, 45, 70, 0.78));
+  border: 1px solid rgba(201, 162, 75, 0.35);
+}
+.sotu-grade-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 800;
+  color: #16130a;
+  background: linear-gradient(180deg, #f7dc8a, #c99d3b);
+  flex-shrink: 0;
+}
+.sotu-hero-meta { min-width: 0; flex: 1; }
+.sotu-hero-title { font-size: 14px; color: #f5ebd1; margin-bottom: 2px; }
+.sotu-score-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.sotu-score-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(8, 19, 34, 0.78);
+  border: 1px solid rgba(201, 162, 75, 0.25);
+  color: #d7e2f1;
+}
+.sotu-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 5px;
+}
+.sotu-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(8, 18, 32, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 3px solid #60a5fa;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sotu-alert-item.high { border-left-color: #f87171; }
+.sotu-alert-item.med { border-left-color: #fbbf24; }
+.sotu-alert-item:hover { background: rgba(20, 40, 68, 0.85); }
+.sotu-cabinet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  margin-top: 5px;
+}
+.sotu-card {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(8, 18, 32, 0.76);
+  border: 1px solid rgba(201, 162, 75, 0.24);
+  color: #e6ecf5;
+  cursor: pointer;
+}
+.sotu-card:hover { border-color: var(--gold-bright); background: rgba(18, 36, 62, 0.88); }
+.sotu-card-minister { font-size: 11px; color: var(--gold-bright); font-weight: 700; }
+.sotu-card-headline { font-size: 12.5px; font-weight: 600; margin: 2px 0; }
+.sotu-card-metrics { font-size: 11px; color: var(--civ-muted); }
 .gov-pane[hidden] { display: none; }
 .gov-identity-bar {
   display: flex;
